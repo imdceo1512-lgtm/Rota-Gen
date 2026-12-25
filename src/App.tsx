@@ -35,6 +35,7 @@ import {
   Location,
   MonthRecord,
   RotaGrid,
+  RotaMetadata,
   ShiftCode,
   TeamMember,
   WeekendConfig,
@@ -235,15 +236,39 @@ function createInitialRecord(
   // Copy spillover week cells & matching weekend config from previous month's saved record (if any).
   // This spillover week will be cleanly overridden when Generate Rota is clicked for the new month.
   const grid = buildEmptyGrid(roster, year, monthIndex);
+  let copiedMetadata: RotaMetadata | null = null;
   if (prevMonthRecord?.grid) {
+    const copiedRedeemed: Record<string, Record<string, boolean>> = {};
+    const copiedHolRef: Record<string, Record<string, string>> = {};
+    let hasMetaCopy = false;
     for (const m of roster) {
       const prevRow = prevMonthRecord.grid[m.id];
       if (!prevRow) continue;
+      copiedRedeemed[m.id] = {};
+      copiedHolRef[m.id] = {};
       for (const d of days) {
         if (prevRow[d.iso]) {
           grid[m.id][d.iso] = prevRow[d.iso];
+          if (prevMonthRecord.metadata?.redeemedCOCells?.[m.id]?.[d.iso]) {
+            copiedRedeemed[m.id][d.iso] = true;
+            hasMetaCopy = true;
+          }
+          const ref = prevMonthRecord.metadata?.holidayRefCells?.[m.id]?.[d.iso];
+          if (ref) {
+            copiedHolRef[m.id][d.iso] = ref;
+            hasMetaCopy = true;
+          }
         }
       }
+    }
+    if (hasMetaCopy) {
+      copiedMetadata = {
+        holidayWorkedCells: {},
+        redeemedCOCells: copiedRedeemed,
+        holidayRefCells: copiedHolRef,
+        warnings: [],
+        generatedAt: prevMonthRecord.metadata?.generatedAt ?? new Date().toISOString(),
+      };
     }
     if (prevMonthRecord.weekends?.length) {
       const prevBySat = new Map(prevMonthRecord.weekends.map((w) => [w.satDate, w]));
@@ -263,7 +288,7 @@ function createInitialRecord(
     leaveRequests,
     weekends,
     grid,
-    metadata: null,
+    metadata: copiedMetadata,
     hasGenerated: false,
     updatedAt: new Date().toISOString(),
   };
@@ -279,6 +304,7 @@ export function App() {
   const [isAccessModalOpen, setIsAccessModalOpen] = useState(false);
   const [isTeamModalOpen, setIsTeamModalOpen] = useState(false);
   const [isForceUnpublishOpen, setIsForceUnpublishOpen] = useState(false);
+  const [editLockedNotice, setEditLockedNotice] = useState(false);
 
   const [year, setYear] = useState<number>(DEFAULT_YEAR);
   const [monthIndex, setMonthIndex] = useState<number>(DEFAULT_MONTH_INDEX);
@@ -329,6 +355,22 @@ export function App() {
     const t = window.setTimeout(() => saveAuditLog(auditLog), 200);
     return () => window.clearTimeout(t);
   }, [auditLog]);
+
+  useEffect(() => {
+    if (!editLockedNotice) return;
+    const t = window.setTimeout(() => setEditLockedNotice(false), 5000);
+    return () => window.clearTimeout(t);
+  }, [editLockedNotice]);
+
+  useEffect(() => {
+    if (!isEditMode || bufferedEdits.length === 0) return;
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [isEditMode, bufferedEdits.length]);
 
   const appendAudit = (action: string, targetMonthKey = currentMonthKey) => {
     const actor = currentAdmin?.name ?? 'Editor';
@@ -455,6 +497,7 @@ export function App() {
     setDraftGrid(null);
     setBufferedEdits([]);
     setIsForceUnpublishOpen(false);
+    setEditLockedNotice(false);
     setYear(nextYear);
     setMonthIndex(nextMonth);
   };
@@ -728,6 +771,7 @@ export function App() {
     setDraftRedeemedCO(clonedRedeemed);
     setDraftHolidayRef(clonedHolRef);
     setBufferedEdits([]);
+    setEditLockedNotice(false);
     setIsEditMode(true);
   };
 
@@ -1011,6 +1055,8 @@ export function App() {
             holidayRefCells={activeRecord.metadata?.holidayRefCells}
             leaveRequests={activeRecord.leaveRequests}
             stats={stats}
+            hasGenerated={activeRecord.hasGenerated}
+            isPublished={Boolean(activeRecord.isPublished)}
           />
         ) : (
           <>
@@ -1159,6 +1205,56 @@ export function App() {
 
             {activeTab === 'grid' && (
               <>
+                {isEditMode && (
+                  <div className="sticky top-[62px] z-30 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs shadow-sm">
+                    <span className="font-medium text-amber-950">
+                      <strong>Manual Edit Mode Active</strong> ·{' '}
+                      {bufferedEdits.length === 0
+                        ? 'Click any date cell below to adjust shifts or mark H / CO.'
+                        : `${bufferedEdits.length} unsaved cell change(s) pending.`}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleSaveManualEdits}
+                        className="rounded-md bg-emerald-700 px-3 py-1 font-semibold text-white hover:bg-emerald-800"
+                      >
+                        Save Changes
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCancelManualEdits}
+                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {!isEditMode && editLockedNotice && activeRecord.hasGenerated && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-950">
+                    <span>
+                      Grid cells are locked to prevent accidental edits. Click{' '}
+                      <strong>Enable Manual Edit</strong> to modify individual cells.
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleToggleEditMode}
+                        className="rounded-md bg-slate-900 px-2.5 py-1 font-semibold text-white hover:bg-slate-800"
+                      >
+                        Enable Manual Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditLockedNotice(false)}
+                        className="text-slate-500 hover:text-slate-800"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <RotaGridTable
                   roster={roster}
                   days={days}
@@ -1170,6 +1266,9 @@ export function App() {
                   holidayRefCells={displayedMetadata?.holidayRefCells}
                   onCellChange={handleCellChange}
                   readOnly={!isEditMode}
+                  onLockedCellClick={() => {
+                    if (activeRecord.hasGenerated) setEditLockedNotice(true);
+                  }}
                 />
                 <FairnessSummaryTable stats={stats} />
               </>
@@ -1188,4 +1287,66 @@ export function App() {
                 auditLog={auditLog}
                 onSelectMonth={(y, m) => {
                   handleChangeMonthYear(y, m);
-                  setActiveTab('
+                  setActiveTab('grid');
+                }}
+                onDeleteMonth={handleDeleteMonth}
+                onExportBackup={handleExportBackup}
+                onImportBackup={handleImportBackup}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      <TeamManagerModal
+        isOpen={isTeamModalOpen && isAdmin}
+        onClose={() => setIsTeamModalOpen(false)}
+        roster={roster}
+        onChangeRoster={handleRosterChange}
+      />
+
+      <AccessModal
+        isOpen={isAccessModalOpen}
+        onClose={() => setIsAccessModalOpen(false)}
+        accessConfig={accessConfig}
+        currentAdmin={currentAdmin}
+        onLoginSuccess={(admin) => setCurrentAdmin(admin)}
+        onLogout={() => {
+          setCurrentAdmin(null);
+          setActiveTab('grid');
+          setIsEditMode(false);
+          setDraftGrid(null);
+          setBufferedEdits([]);
+          setIsForceUnpublishOpen(false);
+          setEditLockedNotice(false);
+        }}
+        onUpdateAccessConfig={(next) => {
+          setAccessConfig(next);
+          if (currentAdmin) {
+            const refreshed = next.admins.find((a) => a.id === currentAdmin.id);
+            if (refreshed) setCurrentAdmin(refreshed);
+          }
+          appendAudit('Updated authorized editor access settings');
+        }}
+      />
+
+      <ExtremeOverrideModal
+        proposals={pendingOverrides}
+        onAcceptSelected={handleAcceptExtremeOverrides}
+        onReject={handleRejectExtremeOverrides}
+      />
+
+      <EmergencyUnpublishModal
+        isOpen={isForceUnpublishOpen && isAdmin && Boolean(activeRecord.isPublished)}
+        monthLabel={`${MONTH_NAMES[monthIndex]} ${year}`}
+        publishedAt={activeRecord.publishedAt}
+        publishedBy={activeRecord.publishedBy}
+        currentAdmin={currentAdmin}
+        onClose={() => setIsForceUnpublishOpen(false)}
+        onConfirmUnpublish={handleForceUnpublish}
+      />
+    </div>
+  );
+}
+
+export default App;

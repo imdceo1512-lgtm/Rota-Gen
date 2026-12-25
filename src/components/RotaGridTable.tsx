@@ -36,6 +36,7 @@ interface RotaGridTableProps {
   ) => void;
   readOnly?: boolean;
   showAuditColumns?: boolean;
+  onLockedCellClick?: () => void;
 }
 
 interface ActiveEditor {
@@ -63,6 +64,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
   onCellChange,
   readOnly = false,
   showAuditColumns = true,
+  onLockedCellClick,
 }) => {
   const [activeEditor, setActiveEditor] = useState<ActiveEditor | null>(null);
   const [customHolRef, setCustomHolRef] = useState<string>('');
@@ -303,11 +305,18 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                       <td
                         key={day.iso}
                         onClick={() => {
-                          if (readOnly) return;
+                          if (readOnly) {
+                            onLockedCellClick?.();
+                            return;
+                          }
                           setCustomHolRef(
                             holidayRefCells?.[member.id]?.[day.iso] ?? ''
                           );
-                          setRedeemHolPCO(true);
+                          setRedeemHolPCO(
+                            code === 'H' && holidayRefCells?.[member.id]?.[day.iso]
+                              ? Boolean(redeemedCOCells?.[member.id]?.[day.iso])
+                              : true
+                          );
                           setActiveEditor({
                             memberId: member.id,
                             dateIso: day.iso,
@@ -336,7 +345,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                             : 'bg-white text-slate-300'
                         } ${isEditing ? 'ring-2 ring-inset ring-slate-900 z-10' : ''}`}
                       >
-                        <div className="flex h-6 items-center justify-center relative">
+                        <div className="flex min-h-[26px] items-center justify-center relative">
                           {hasAltHolidayRef && holRefIso ? (
                             <div className="flex flex-col items-center justify-center leading-none">
                               <span>H</span>
@@ -587,7 +596,11 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
               const st = SHIFT_STYLES[code];
               const current =
                 grid[activeEditor.memberId]?.[activeEditor.dateIso] ?? '';
-              const isSelected = current === code;
+              const currentRedeemed = Boolean(
+                redeemedCOCells?.[activeEditor.memberId]?.[activeEditor.dateIso]
+              );
+              const isSelected =
+                code === 'CO' ? current === 'CO' && !currentRedeemed : current === code;
               return (
                 <button
                   key={code || 'blank'}
@@ -625,7 +638,12 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                 setActiveEditor(null);
               }}
               title="Set CO and deduct 1 from Pending CO balance"
-              className="rounded-md border border-rose-400 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100"
+              className={`rounded-md border border-rose-400 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 ${
+                (grid[activeEditor.memberId]?.[activeEditor.dateIso] ?? '') === 'CO' &&
+                Boolean(redeemedCOCells?.[activeEditor.memberId]?.[activeEditor.dateIso])
+                  ? 'ring-2 ring-slate-900 ring-offset-1 scale-105'
+                  : ''
+              }`}
             >
               CO (Redeem PCO)
             </button>

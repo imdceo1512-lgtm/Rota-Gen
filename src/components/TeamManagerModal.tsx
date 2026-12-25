@@ -153,7 +153,7 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
               ))}
             </select>
           </div>
-          <div className="w-32">
+          <div className="w-36">
             <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
               Role
             </label>
@@ -202,6 +202,14 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
                           type="text"
                           value={editName}
                           onChange={(e) => setEditName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              saveEdit();
+                            } else if (e.key === 'Escape') {
+                              setEditingId(null);
+                            }
+                          }}
                           className="w-full max-w-[180px] rounded border border-slate-300 px-2 py-1 text-sm"
                           autoFocus
                         />

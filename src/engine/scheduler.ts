@@ -401,8 +401,20 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         (isHolidayForMember(thuOfSameWeek, b, holidays) ? 2 : 0);
       if (aHol !== bHol) return aHol - bHol;
 
-      // 13. Prefer members available ALL 5 weekdays (0 offs) over those with 1 weekday off
+      // 13. Prefer members available ALL 5 weekdays (0 offs) over those with 1 weekday off (Mon > Tue > Fri)
       if (aOff !== bOff) return aOff - bOff;
+      if (aOff === 1 && bOff === 1) {
+        const offPriority = (memberId: string): number => {
+          const monIso = addDaysIso(satIso, -5);
+          for (let offset = 0; offset < 5; offset++) {
+            const c = grid[memberId]?.[addDaysIso(monIso, offset)] ?? '';
+            if (c === 'CO' || c === 'CL' || c === 'FL' || c === 'SL') return offset; // 0=Mon, 1=Tue, 4=Fri
+          }
+          return 9;
+        };
+        const opDiff = offPriority(a.id) - offPriority(b.id);
+        if (opDiff !== 0) return opDiff;
+      }
 
       // 14. Prefer members who worked active weekdays in previous week
       const aPrevZero = hadZeroActiveWorkInPrevWeek(a.id, satIso) ? 1 : 0;
@@ -635,7 +647,6 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         );
         const placedMixed: string[] = [];
         for (const iso of mixedInWeek.slice(0, 2)) {
-          const k = leaveKey(m.id, iso);
           if (redeemedCOCells[m.id][iso]) {
             redeemedCOCells[m.id][iso] = false;
             availablePCO.set(m.id, (availablePCO.get(m.id) ?? 0) + 1);
@@ -1074,47 +1085,8 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     availablePCO.set(memberId, pcoLeft);
   }
 
-  // Pre-club any WEEKEND holiday-worked Comp-Offs AND any unredeemed carry-over Pending COs
-  // onto an adjacent non-Thursday weekday next to a subsequent weekend's CO BEFORE Step 3 runs!
+  // Track weekend week Mondays chronologically for Step 4 holiday comp-off clubbing
   const sortedWeekendMonList = [...weekendWorkersByWeekMon.keys()].sort();
-  for (const m of nonLeadRoster) {
-    const workedWkndHols = days
-      .filter((d) => d.isWeekend && holidayWorkedCells[m.id]?.[d.iso])
-      .map((d) => d.iso)
-      .sort();
-
-    // 1. Club weekend holiday-worked COs with subsequent weekend CO (only when coverage stays safe)
-    for (const holIso of workedWkndHols) {
-      const nextWkndMon = sortedWeekendMonList.find((wMon) => {
-        const wSat = addDaysIso(wMon, 5);
-        return wSat > holIso && weekendWorkersByWeekMon.get(wMon)?.has(m.id);
-      });
-      if (!nextWkndMon) continue;
-      const coWeekMon = addDaysIso(nextWkndMon, 7);
-      const coDays = nextWeekCOPairByMemberWeek.get(`${m.id}|${coWeekMon}`) ?? [];
-      if (coDays.length === 0) continue;
-
-      const candidates = [
-        addDaysIso(coDays[coDays.length - 1], 1),
-        addDaysIso(coDays[0], -1),
-      ].filter((iso) => {
-        const d = dayByIso.get(iso);
-        return (
-          d &&
-          !d.isWeekend &&
-          d.dow !== 4 &&
-          grid[m.id][iso] === '' &&
-          canSafelyPlaceUnrequestedCO(m, iso)
-        );
-      });
-      const pickIso = candidates[0];
-      if (pickIso) {
-        grid[m.id][pickIso] = 'CO';
-        coDaysByMember.get(m.id)?.add(pickIso);
-        redeemedCOCells[m.id][pickIso] = true;
-      }
-    }
-  }
 
   // -------------------------------------------------------
   // STEP 2: Assign Lead strictly to IA on weekdays (never weekends); H on city holiday
@@ -1762,63 +1734,123 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
   }
 
   // -------------------------------------------------------
-  // STEP 4: Safe Clubbing for WEEKDAY Holiday-Worked Comp-Offs
-  // Club onto blank/'Weekend' adjacent cell, OR safely downgrade a plain 'IM'/'IA' shift
-  // ONLY if removing them preserves minimum shift headcount AND at least 1 SME!
-  // Never overwrite SLM/SLA/IML/IAL, never Thursday. Otherwise stays +1 Pending CO.
+  // STEP 4: Auto Compensatory Holiday Offs ('H' with worked holiday ref tag)
+  // For anyone who worked an in-month city holiday (weekday, Weekend role, or weekend),
+  // place compensatory 'H' on a safe later weekday in the NEXT WEEK or SAME MONTH when possible:
+  //   Priority 1: Clubbed adjacent to a later weekend's recovery CO
+  //   Priority 2: Next calendar week (Mon–Fri after worked holiday week)
+  //   Priority 3: Elsewhere later in the same month
+  // Strictly skips Thursdays, never overwrites 'Weekend' or SLM/SLA/IML/IAL, and only downgrades
+  // plain IM/IA when removing them preserves min headcount (IM>=morningHeadcount, IA>=4) & >=1 SME.
+  // Any unplaced holiday comp-off cleanly remains +1 Pending CO.
   // -------------------------------------------------------
+  const countTeamOffLoadOn = (iso: string, excludeMemberId: string): number => {
+    let off = 0;
+    for (const o of nonLeadRoster) {
+      if (o.id === excludeMemberId) continue;
+      const c = grid[o.id]?.[iso] ?? '';
+      if (c === 'CO' || c === 'CL' || c === 'FL' || c === 'SL' || c === 'H') {
+        off++;
+      }
+    }
+    return off;
+  };
+
   for (const m of nonLeadRoster) {
-    const workedWeekdayHols = days
-      .filter((d) => !d.isWeekend && holidayWorkedCells[m.id]?.[d.iso])
+    const workedInMonthHols = days
+      .filter((d) => !d.isOverflow && holidayWorkedCells[m.id]?.[d.iso])
       .map((d) => d.iso)
       .sort();
+    if (workedInMonthHols.length === 0) continue;
 
-    for (const holIso of workedWeekdayHols) {
-      const nextWkndMon = sortedWeekendMonList.find((wMon) => {
+    // Never redeem more than total earned + carry-over + deferred PCO balance
+    const totalCreditCap =
+      (carryOver?.[m.id]?.pendingCO ?? 0) +
+      workedInMonthHols.length +
+      (deferredWeekendPendingCO[m.id] ?? 0);
+    let currentRedeemed = days.filter(
+      (d) =>
+        !d.isOverflow &&
+        (grid[m.id][d.iso] === 'CO' || grid[m.id][d.iso] === 'H') &&
+        Boolean(redeemedCOCells[m.id]?.[d.iso])
+    ).length;
+
+    const alreadyReferencedHols = new Set(Object.values(holidayRefCells[m.id] ?? {}));
+
+    for (const holIso of workedInMonthHols) {
+      if (currentRedeemed >= totalCreditCap) break;
+      if (alreadyReferencedHols.has(holIso)) continue;
+
+      const holNextWeekMon = addDaysIso(getWeekMondayIso(holIso), 7);
+
+      // Collect clubbing dates adjacent to any later weekend recovery CO for this member
+      const adjacentCODates = new Set<string>();
+      for (const wMon of sortedWeekendMonList) {
         const wSat = addDaysIso(wMon, 5);
-        return wSat > holIso && weekendWorkersByWeekMon.get(wMon)?.has(m.id);
-      });
-      if (!nextWkndMon) continue;
-      const coWeekMon = addDaysIso(nextWkndMon, 7);
-      const coDays = nextWeekCOPairByMemberWeek.get(`${m.id}|${coWeekMon}`) ?? [];
-      if (coDays.length === 0) continue;
+        if (wSat <= holIso || !weekendWorkersByWeekMon.get(wMon)?.has(m.id)) continue;
+        const coWeekMon = addDaysIso(wMon, 7);
+        const coDays = nextWeekCOPairByMemberWeek.get(`${m.id}|${coWeekMon}`) ?? [];
+        if (coDays.length === 0) continue;
+        adjacentCODates.add(addDaysIso(coDays[coDays.length - 1], 1));
+        adjacentCODates.add(addDaysIso(coDays[0], -1));
+      }
 
-      const candidates = [
-        addDaysIso(coDays[coDays.length - 1], 1),
-        addDaysIso(coDays[0], -1),
-      ];
+      const candidates: Array<{
+        iso: string;
+        tier: number;
+        spare: number;
+        offLoad: number;
+      }> = [];
 
-      let clubbedIso: string | null = null;
-      for (const iso of candidates) {
-        const d = dayByIso.get(iso);
-        if (!d || d.isWeekend || d.dow === 4) continue;
-        if (isHolidayForMember(iso, m, holidays) || isOnRequestedLeave(m.id, iso)) continue;
+      for (const d of days) {
+        if (d.isOverflow || d.isWeekend || d.iso <= holIso) continue;
+        if (d.dow === 4) continue; // Protect Thursday calls/releases
+        if (isHolidayForMember(d.iso, m, holidays) || isOnRequestedLeave(m.id, d.iso)) continue;
 
-        const cur = grid[m.id][iso];
-        if (cur === '' || cur === 'Weekend') {
-          clubbedIso = iso;
-          break;
-        }
-        // Check if safe to downgrade plain IM / IA to CO without breaking headcount (min 4 on IA) or SME rule
+        const cur = grid[m.id][d.iso];
+        let spare = 99;
+
         if (cur === 'IM' || cur === 'IA') {
           const isIM = cur === 'IM';
           const sideCodes: ShiftCode[] = isIM ? ['IM', 'SLM', 'IML'] : ['IA', 'SLA', 'IAL'];
           const minNeeded = isIM ? morningHeadcount : 4;
           const remainingOnSide = nonLeadRoster.filter(
-            (other) => other.id !== m.id && sideCodes.includes(grid[other.id][iso])
+            (other) => other.id !== m.id && sideCodes.includes(grid[other.id][d.iso])
           );
           const hasSME = remainingOnSide.some((other) => other.role === 'SME');
-          if (remainingOnSide.length >= minNeeded && hasSME) {
-            clubbedIso = iso;
-            break;
-          }
+          if (remainingOnSide.length < minNeeded || !hasSME) continue;
+          spare = remainingOnSide.length - minNeeded;
+        } else if (cur !== '') {
+          // Never overwrite SLM, SLA, IML, IAL, Weekend, CO, CL, FL, SL, H
+          continue;
         }
+
+        const isClubAdj = adjacentCODates.has(d.iso);
+        const isNextWeek = d.weekMonIso === holNextWeekMon;
+        const tier = isClubAdj ? 0 : isNextWeek ? 1 : 2;
+
+        candidates.push({
+          iso: d.iso,
+          tier,
+          spare,
+          offLoad: countTeamOffLoadOn(d.iso, m.id),
+        });
       }
 
-      if (clubbedIso) {
-        grid[m.id][clubbedIso] = 'CO';
-        coDaysByMember.get(m.id)?.add(clubbedIso);
-        redeemedCOCells[m.id][clubbedIso] = true;
+      candidates.sort((a, b) => {
+        if (a.tier !== b.tier) return a.tier - b.tier;
+        if (a.offLoad !== b.offLoad) return a.offLoad - b.offLoad;
+        if (a.spare !== b.spare) return b.spare - a.spare;
+        return a.iso.localeCompare(b.iso);
+      });
+
+      const pick = candidates[0];
+      if (pick) {
+        grid[m.id][pick.iso] = 'H';
+        holidayRefCells[m.id][pick.iso] = holIso;
+        redeemedCOCells[m.id][pick.iso] = true;
+        alreadyReferencedHols.add(holIso);
+        currentRedeemed++;
       }
     }
   }

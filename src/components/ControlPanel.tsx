@@ -1059,4 +1059,31 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       </button>
                     </div>
                     <label
-                      className="inline-flex cursor-pointer items-
+                      className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-slate-700"
+                      title="Auto-assign an eligible STANDBY backup on Sat/Sun"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={wk.enableStandby}
+                        onChange={(e) =>
+                          onUpdateWeekend(wk.id, { enableStandby: e.target.checked })
+                        }
+                        className="h-3.5 w-3.5 rounded border-slate-300 accent-red-600"
+                      />
+                      <span className={wk.enableStandby ? 'text-red-600 font-semibold' : 'text-slate-500'}>
+                        STANDBY
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              ))}
+              {weekends.length === 0 && (
+                <p className="text-xs text-slate-400">No weekends found in this month.</p>
+              )}
+            </div>
+          </div>
+        </fieldset>
+      )}
+    </section>
+  );
+};

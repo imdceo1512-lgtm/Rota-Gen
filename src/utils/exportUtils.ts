@@ -1,5 +1,5 @@
 import XLSX from 'xlsx-js-style';
-import { LOCATIONS, MONTH_NAMES, SHIFT_STYLES, getShiftStyle } from '../constants';
+import { LOCATIONS, MONTH_NAMES, getShiftStyle } from '../constants';
 import {
   AccessConfig,
   AuditEntry,

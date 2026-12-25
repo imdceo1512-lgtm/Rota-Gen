@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BookOpen, Calendar, CalendarOff, ChevronLeft, ChevronRight, Clock, MapPin } from 'lucide-react';
+import { BookOpen, Calendar, CalendarOff, ChevronLeft, ChevronRight, Clock, Lock, MapPin } from 'lucide-react';
 import { LOCATIONS, LOCATION_BADGE_STYLES, MONTH_NAMES, ROLE_BADGE_STYLES } from '../constants';
 import { DayInfo, HolidayMap, LeaveRequest, MemberStats, RotaGrid, TeamMember } from '../types';
 import { formatShortDate } from '../utils/dateUtils';
@@ -18,6 +18,8 @@ interface ViewerDashboardProps {
   holidayRefCells?: Record<string, Record<string, string>>;
   leaveRequests: LeaveRequest[];
   stats: MemberStats[];
+  hasGenerated: boolean;
+  isPublished: boolean;
 }
 
 const YEAR_OPTIONS = [2025, 2026, 2027, 2028, 2029];
@@ -33,6 +35,8 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
   holidayRefCells,
   leaveRequests,
   stats,
+  hasGenerated,
+  isPublished,
 }) => {
   const [showRules, setShowRules] = useState(false);
   const pendingCOMembers = stats.filter((s) => s.pendingCO > 0);
@@ -116,6 +120,25 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
+          <span
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+              isPublished
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                : hasGenerated
+                ? 'border-amber-300 bg-amber-50 text-amber-800'
+                : 'border-slate-200 bg-slate-100 text-slate-600'
+            }`}
+          >
+            {isPublished ? (
+              <>
+                <Lock className="h-3 w-3" /> Published
+              </>
+            ) : hasGenerated ? (
+              'Draft (Not Yet Published)'
+            ) : (
+              'Not Generated'
+            )}
+          </span>
           <span className="text-xs text-slate-500">
             Read-only team view · Contact an editor for any changes
           </span>

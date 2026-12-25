@@ -28,13 +28,14 @@ export const RotaRulesPanel: React.FC = () => {
           <ul className="list-disc pl-4 space-y-1.5 leading-relaxed">
             <li>
               <strong>Lead:</strong> Fixed strictly to <code>IA</code> on non-holiday weekdays for
-              management duties; excluded from workable coverage counts and never works weekends.
+              management duties; excluded from workable coverage counts, holiday credits, and
+              never works weekends.
             </li>
             <li>
               <strong>New Joinee (NJ):</strong> Onboarding/shadowing only — assigned weekday{' '}
               <code>IA</code> (<code>H</code> on city holidays), never works weekends,{' '}
-              <code>STANDBY</code>, Shift Lead, or Alerts, and excluded from workable headcount
-              counts (same as Lead).
+              <code>STANDBY</code>, Shift Lead, Alerts, or holiday credits, and excluded from
+              workable headcount counts (same as Lead).
             </li>
             <li>
               <strong>SME:</strong> At least <strong>1 SME mandatory</strong> on every shift (
@@ -85,9 +86,11 @@ export const RotaRulesPanel: React.FC = () => {
               Check and Scheduling Notices.
             </li>
             <li>
-              <strong>Weekly Continuity:</strong> <code>SLM</code>, <code>SLA</code>,{' '}
-              <code>IML</code>, and <code>IAL</code> holders stay continuous Mon–Fri across each week
-              when available, rotating fairly by cumulative counts and Morning/Afternoon balance.
+              <strong>Weekly Continuity &amp; Shift Totals:</strong> <code>SLM</code>,{' '}
+              <code>SLA</code>, <code>IML</code>, and <code>IAL</code> holders stay continuous
+              Mon–Fri across each week when available, rotating fairly by cumulative counts and
+              Morning/Afternoon balance. Active shifts plus weekday <code>Weekend</code> roles
+              all count toward <code>Total Shifts</code>.
             </li>
           </ul>
         </section>
@@ -100,10 +103,12 @@ export const RotaRulesPanel: React.FC = () => {
           </div>
           <ul className="list-disc pl-4 space-y-1.5 leading-relaxed">
             <li>
-              <strong>Weekend Modes:</strong> Default <strong>3 people</strong> (<code>IM</code>,{' '}
-              <code>IA</code>, <code>Gen</code> + <code>STANDBY</code> ON), or{' '}
+              <strong>Weekend Modes &amp; Colors:</strong> Default <strong>3 people</strong> (
+              <code>IM</code>, <code>IA</code>, <code>Gen</code> + <code>STANDBY</code> ON), or{' '}
               <strong>4 people</strong> (<code>IM</code>, <code>IML</code>, <code>IA</code>,{' '}
-              <code>IAL</code> + <code>STANDBY</code> OFF). Non-weekend workers stay blank on Sat/Sun.
+              <code>IAL</code> + <code>STANDBY</code> OFF). Weekend <code>IM</code>,{' '}
+              <code>IA</code>, and <code>Gen</code> use distinct weekend colors; non-weekend
+              workers (and anyone requesting leave on Sat/Sun) stay blank on Sat/Sun.
             </li>
             <li>
               <strong>Weekday <code>Weekend</code> Status:</strong> Active weekend DBAs have Mon–Fri of
@@ -114,15 +119,17 @@ export const RotaRulesPanel: React.FC = () => {
             <li>
               <strong>Weekend Spacing &amp; Eligibility:</strong> No continuous weekends or
               consecutive <code>STANDBY</code> (targets <strong>1 every 2–3 weekends</strong>{' '}
-              across months). DBAs with &ge;2 weekday offs or unavailable on Wed/Thu are deferred to
-              fallback only.
+              across months). Prefer all 5 weekdays free; DBAs with 1 off (rare Monday/Tuesday
+              preferred) must remain free Wed &amp; Thu, while &ge;2 offs or Wed/Thu unavailability
+              defers them to fallback only. Under heavy leaves, fallback prioritizes DBAs with a
+              following Monday city holiday (paired with Mon–Tue <code>CO</code>).
             </li>
             <li>
-              <strong>Staggered Next-Week <code>CO</code>:</strong> Weekend workers receive 2
-              consecutive <code>CO</code> days the next week (<code>Mon–Tue</code> to{' '}
-              <code>Thu–Fri</code>). If the following week is packed with leaves, unrequested{' '}
-              <code>CO</code> days are deferred to <code>Pending CO</code> instead of breaking
-              weekday coverage.
+              <strong>Month-End Spillover &amp; Recovery <code>CO</code>:</strong> Months ending
+              mid-week extend through Sunday for continuity (excluded from prior-month totals and
+              overridden when the next month is generated). Weekend workers receive 2 consecutive{' '}
+              <code>CO</code> days the next week (<code>Mon–Tue</code> to <code>Thu–Fri</code>),
+              or carry to <code>Pending CO</code> if packed with leaves.
             </li>
             <li>
               <strong>Extreme No-Go Overrides:</strong> Afternoon-only (<code>SLA</code>,{' '}
@@ -140,18 +147,22 @@ export const RotaRulesPanel: React.FC = () => {
           </div>
           <ul className="list-disc pl-4 space-y-1.5 leading-relaxed">
             <li>
-              <strong>Holiday Coverage Rule:</strong> Non-holiday cities cover shifts first. Holidays
-              (<code>H</code>) are granted to unscheduled holiday-city DBAs <strong>only after</strong>{' '}
-              all mandatory shift roles and headcounts are met (<code>CL</code>/<code>CO</code>{' '}
-              requests on holidays also default to <code>H</code>).
+              <strong>Holiday Coverage Rule:</strong> Supports per-city (<code>Chennai</code>,{' '}
+              <code>Pune</code>, <code>Bangalore</code>) or <strong>All-Cities</strong> holidays.
+              Non-holiday cities cover shifts first; holidays (<code>H</code>) are granted to
+              unscheduled holiday-city DBAs <strong>only after</strong> all mandatory shift roles
+              and headcounts are met. Any leave (<code>CL</code>/<code>FL</code>/<code>SL</code>/
+              <code>CO</code>) on a city holiday defaults to <code>H</code>.
             </li>
             <li>
-              <strong>Holiday Credits &amp; Alternate H Tagging:</strong> Working any active
+              <strong>Holiday Credits &amp; Auto Alternate H Tagging:</strong> Working any active
               shift—or working the <code>Weekend</code> role on a weekday city holiday without an
-              off—counts as a worked Holiday shift and grants <strong>+1 Pending CO</strong>.
-              When an <code>H</code> off is granted on another day (e.g. <code>20-Jan</code> for{' '}
-              <code>12-Jan</code>), the cell displays <code>H</code> with the small reference
-              holiday date and can redeem Pending CO.
+              off—counts as a worked Holiday shift. When coverage safely permits, the scheduler
+              auto-grants a compensatory <code>H</code> off (preferring clubbing near weekend
+              recovery <code>CO</code>, then the next week, then elsewhere in the month, avoiding
+              Thursdays) tagged with the worked holiday&apos;s date (e.g. <code>20-Jan</code>{' '}
+              marked <code>H</code> + <code>12-Jan</code>); otherwise it remains{' '}
+              <strong>+1 Pending CO</strong>.
             </li>
             <li>
               <strong>Leave Types &amp; Mixed Requests:</strong> Supports <code>CL</code>,{' '}
@@ -170,4 +181,13 @@ export const RotaRulesPanel: React.FC = () => {
               <strong>Final Publish</strong> to lock regeneration, and use explicit{' '}
               <strong>Manual Edit</strong> mode for ad-hoc cell changes (without unpublishing). On
               emergencies requiring full input edits or re-generation,{' '}
-              <strong>Force Unpublish (Emergency)</strong> unlocks a P
+              <strong>Force Unpublish (Emergency)</strong> unlocks a Published rota back to Draft
+              after PIN verification and a logged reason. Viewers see only the Rota, Pending CO,
+              Holidays, Leave list, and these rules.
+            </li>
+          </ul>
+        </section>
+      </div>
+    </div>
+  );
+};
