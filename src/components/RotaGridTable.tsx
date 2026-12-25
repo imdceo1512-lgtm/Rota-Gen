@@ -113,19 +113,19 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
             <tr className="bg-slate-800 text-slate-100">
               <th
                 rowSpan={2}
-                className="sticky left-0 z-30 w-[136px] min-w-[136px] border-b border-r border-slate-700 bg-slate-800 px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide"
+                className="sticky left-0 z-30 w-[104px] min-w-[104px] sm:w-[136px] sm:min-w-[136px] border-b border-r border-slate-700 bg-slate-800 px-2.5 sm:px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide sticky-left-shadow md:shadow-none"
               >
                 Member
               </th>
               <th
                 rowSpan={2}
-                className="sticky left-[136px] z-30 w-[92px] min-w-[92px] border-b border-r border-slate-700 bg-slate-800 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide"
+                className="md:sticky md:left-[136px] md:z-30 w-[88px] min-w-[88px] sm:w-[92px] sm:min-w-[92px] border-b border-r border-slate-700 bg-slate-800 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide"
               >
                 Location
               </th>
               <th
                 rowSpan={2}
-                className="sticky left-[228px] z-30 w-[72px] min-w-[72px] border-b border-r border-slate-600 bg-slate-800 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide sticky-left-shadow"
+                className="md:sticky md:left-[228px] md:z-30 w-[72px] min-w-[72px] border-b border-r border-slate-600 bg-slate-800 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide md:sticky-left-shadow"
               >
                 Role
               </th>
@@ -162,7 +162,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                 <>
                   <th
                     rowSpan={2}
-                    className="sticky right-[290px] z-30 w-[56px] min-w-[56px] border-b border-l border-r border-slate-600 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight sticky-right-shadow"
+                    className="lg:sticky lg:right-[290px] lg:z-30 w-[56px] min-w-[56px] border-b border-l border-r border-slate-600 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight lg:sticky-right-shadow"
                     title="Total Working Shifts"
                   >
                     Total
@@ -171,7 +171,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   </th>
                   <th
                     rowSpan={2}
-                    className="sticky right-[232px] z-30 w-[58px] min-w-[58px] border-b border-r border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
+                    className="lg:sticky lg:right-[232px] lg:z-30 w-[58px] min-w-[58px] border-b border-r border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
                     title="Weekend Shifts Worked"
                   >
                     Wknd
@@ -180,7 +180,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   </th>
                   <th
                     rowSpan={2}
-                    className="sticky right-[174px] z-30 w-[58px] min-w-[58px] border-b border-r border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
+                    className="lg:sticky lg:right-[174px] lg:z-30 w-[58px] min-w-[58px] border-b border-r border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
                     title="Holiday Shifts Worked"
                   >
                     Hol
@@ -189,7 +189,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   </th>
                   <th
                     rowSpan={2}
-                    className="sticky right-[116px] z-30 w-[58px] min-w-[58px] border-b border-r border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
+                    className="lg:sticky lg:right-[116px] lg:z-30 w-[58px] min-w-[58px] border-b border-r border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
                     title="Cumulative Pending Comp Offs (incl. carry-over)"
                   >
                     Pending
@@ -198,7 +198,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   </th>
                   <th
                     rowSpan={2}
-                    className="sticky right-[58px] z-30 w-[58px] min-w-[58px] border-b border-r border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
+                    className="lg:sticky lg:right-[58px] lg:z-30 w-[58px] min-w-[58px] border-b border-r border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
                     title="Shift Lead Count (SLM + SLA)"
                   >
                     SLM/
@@ -207,7 +207,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   </th>
                   <th
                     rowSpan={2}
-                    className="sticky right-0 z-30 w-[58px] min-w-[58px] border-b border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
+                    className="lg:sticky lg:right-0 lg:z-30 w-[58px] min-w-[58px] border-b border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
                     title="Alerts Count (IML + IAL)"
                   >
                     IML/
@@ -218,7 +218,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
               ) : (
                 <th
                   rowSpan={2}
-                  className="sticky right-0 z-30 w-[68px] min-w-[68px] border-b border-l border-slate-600 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight sticky-right-shadow"
+                  className="lg:sticky lg:right-0 lg:z-30 w-[68px] min-w-[68px] border-b border-l border-slate-600 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight lg:sticky-right-shadow"
                   title="Pending Comp Offs (incl. carry-over)"
                 >
                   Pending
@@ -256,7 +256,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                 <tr key={member.id} className="group hover:bg-slate-50/70">
                   {/* Sticky Left: Member */}
                   <td
-                    className={`sticky left-0 z-20 border-r border-slate-200 px-3 py-1.5 font-semibold text-slate-800 whitespace-nowrap ${
+                    className={`sticky left-0 z-20 border-r border-slate-200 px-2.5 sm:px-3 py-1.5 font-semibold text-slate-800 whitespace-nowrap sticky-left-shadow md:shadow-none ${
                       isLead ? 'bg-purple-50/70' : 'bg-white group-hover:bg-slate-50'
                     }`}
                   >
@@ -264,7 +264,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   </td>
                   {/* Sticky Left: Location */}
                   <td
-                    className={`sticky left-[136px] z-20 border-r border-slate-200 px-2 py-1.5 whitespace-nowrap ${
+                    className={`md:sticky md:left-[136px] md:z-20 border-r border-slate-200 px-2 py-1.5 whitespace-nowrap ${
                       isLead ? 'bg-purple-50/70' : 'bg-white group-hover:bg-slate-50'
                     }`}
                   >
@@ -276,7 +276,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   </td>
                   {/* Sticky Left: Role */}
                   <td
-                    className={`sticky left-[228px] z-20 border-r border-slate-300 px-2 py-1.5 whitespace-nowrap sticky-left-shadow ${
+                    className={`md:sticky md:left-[228px] md:z-20 border-r border-slate-300 px-2 py-1.5 whitespace-nowrap md:sticky-left-shadow ${
                       isLead ? 'bg-purple-50/70' : 'bg-white group-hover:bg-slate-50'
                     }`}
                   >
@@ -345,7 +345,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                             : 'bg-white text-slate-300'
                         } ${isEditing ? 'ring-2 ring-inset ring-slate-900 z-10' : ''}`}
                       >
-                        <div className="flex min-h-[26px] items-center justify-center relative">
+                        <div className="flex min-h-[34px] sm:min-h-[26px] items-center justify-center relative">
                           {hasAltHolidayRef && holRefIso ? (
                             <div className="flex flex-col items-center justify-center leading-none">
                               <span>H</span>
@@ -378,16 +378,16 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   {/* Sticky Right Summary Columns */}
                   {showAuditColumns ? (
                     <>
-                      <td className="sticky right-[290px] z-20 border-l border-r border-slate-300 bg-white px-1 py-1 text-center font-bold text-slate-900 sticky-right-shadow group-hover:bg-slate-50">
+                      <td className="lg:sticky lg:right-[290px] lg:z-20 border-l border-r border-slate-300 bg-white px-1 py-1 text-center font-bold text-slate-900 lg:sticky-right-shadow group-hover:bg-slate-50">
                         {s?.totalShifts ?? 0}
                       </td>
-                      <td className="sticky right-[232px] z-20 border-r border-slate-200 bg-white px-1 py-1 text-center font-medium text-slate-700 group-hover:bg-slate-50">
+                      <td className="lg:sticky lg:right-[232px] lg:z-20 border-r border-slate-200 bg-white px-1 py-1 text-center font-medium text-slate-700 group-hover:bg-slate-50">
                         {s?.weekendShifts ?? 0}
                       </td>
-                      <td className="sticky right-[174px] z-20 border-r border-slate-200 bg-white px-1 py-1 text-center font-medium text-slate-700 group-hover:bg-slate-50">
+                      <td className="lg:sticky lg:right-[174px] lg:z-20 border-r border-slate-200 bg-white px-1 py-1 text-center font-medium text-slate-700 group-hover:bg-slate-50">
                         {s?.holidayShifts ?? 0}
                       </td>
-                      <td className="sticky right-[116px] z-20 border-r border-slate-200 bg-white px-1 py-1 text-center group-hover:bg-slate-50">
+                      <td className="lg:sticky lg:right-[116px] lg:z-20 border-r border-slate-200 bg-white px-1 py-1 text-center group-hover:bg-slate-50">
                         {(s?.pendingCO ?? 0) > 0 ? (
                           <span
                             className="inline-flex min-w-[1.5rem] justify-center rounded-full bg-rose-100 px-1 py-0.5 text-[10px] font-bold text-rose-700"
@@ -403,15 +403,15 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                           <span className="text-slate-400">0</span>
                         )}
                       </td>
-                      <td className="sticky right-[58px] z-20 border-r border-slate-200 bg-white px-1 py-1 text-center font-semibold text-emerald-800 group-hover:bg-slate-50">
+                      <td className="lg:sticky lg:right-[58px] lg:z-20 border-r border-slate-200 bg-white px-1 py-1 text-center font-semibold text-emerald-800 group-hover:bg-slate-50">
                         {s?.slmSlaCount ?? 0}
                       </td>
-                      <td className="sticky right-0 z-20 bg-white px-1 py-1 text-center font-semibold text-teal-800 group-hover:bg-slate-50">
+                      <td className="lg:sticky lg:right-0 lg:z-20 bg-white px-1 py-1 text-center font-semibold text-teal-800 group-hover:bg-slate-50">
                         {s?.imlIalCount ?? 0}
                       </td>
                     </>
                   ) : (
-                    <td className="sticky right-0 z-20 border-l border-slate-300 bg-white px-1 py-1 text-center sticky-right-shadow group-hover:bg-slate-50">
+                    <td className="lg:sticky lg:right-0 lg:z-20 border-l border-slate-300 bg-white px-1 py-1 text-center lg:sticky-right-shadow group-hover:bg-slate-50">
                       {(s?.pendingCO ?? 0) > 0 ? (
                         <span className="inline-flex min-w-[1.5rem] justify-center rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
                           +{s?.pendingCO}
@@ -571,7 +571,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
       {activeEditor && (
         <div
           ref={popoverRef}
-          className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-slate-300 bg-white px-4 py-3 shadow-2xl"
+          className="fixed inset-x-2 bottom-2 sm:inset-x-auto sm:bottom-5 sm:left-1/2 z-50 sm:-translate-x-1/2 rounded-xl border border-slate-300 bg-white px-4 py-3 shadow-2xl max-h-[75vh] overflow-y-auto"
         >
           <div className="mb-2 flex items-center justify-between gap-6">
             <div>

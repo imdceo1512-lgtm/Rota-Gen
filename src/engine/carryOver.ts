@@ -2,6 +2,7 @@ import {
   CarryOverMap,
   MemberCarryOver,
   MonthRecord,
+  ShiftCode,
   TeamMember,
 } from '../types';
 import { addDaysIso, getExtendedMonthDays, getMonthDays } from '../utils/dateUtils';
@@ -24,6 +25,9 @@ export function emptyCarryOver(): MemberCarryOver {
     lastWeekendSatIso: null,
     lastStandbySatIso: null,
     prevSpilloverCODates: [],
+    prevBoundaryCells: {},
+    prevBoundaryRedeemed: {},
+    prevBoundaryHolidayRef: {},
   };
 }
 
@@ -110,14 +114,37 @@ export function computeCarryOver(
       const lastDay = strictDays[strictDays.length - 1];
       const finalSat = [...extDays].reverse().find((d) => d.isSaturday);
 
-      // 1. Preserve any CO placed on overflow weekdays of target month (e.g., Fri 1-Jan from Dec 26-27 weekend)
-      const overflowWeekdays = extDays.filter((d) => d.isOverflow && !d.isWeekend);
+      // 1. Preserve ALL assigned cells on overflow days of target month (e.g. Fri 1-Jan, Sat 2-Jan, Sun 3-Jan)
+      // so a month-straddling week (Mon Dec 28 – Sun Jan 3) stays seamless and intact.
+      const overflowDays = extDays.filter((d) => d.isOverflow);
       for (const m of roster) {
-        const coDates = overflowWeekdays
-          .filter((d) => rec.grid[m.id]?.[d.iso] === 'CO')
-          .map((d) => d.iso);
-        if (coDates.length > 0 && result[m.id]) {
+        const boundaryMap: Record<string, ShiftCode> = {};
+        const boundaryRedeem: Record<string, boolean> = {};
+        const boundaryHolRef: Record<string, string> = {};
+        const coDates: string[] = [];
+
+        for (const d of overflowDays) {
+          const code = rec.grid[m.id]?.[d.iso] ?? '';
+          if (code) {
+            boundaryMap[d.iso] = code;
+            if (rec.metadata?.redeemedCOCells?.[m.id]?.[d.iso]) {
+              boundaryRedeem[d.iso] = true;
+            }
+            const ref = rec.metadata?.holidayRefCells?.[m.id]?.[d.iso];
+            if (ref) {
+              boundaryHolRef[d.iso] = ref;
+            }
+            if (!d.isWeekend && code === 'CO') {
+              coDates.push(d.iso);
+            }
+          }
+        }
+
+        if (result[m.id]) {
           result[m.id].prevSpilloverCODates = coDates;
+          result[m.id].prevBoundaryCells = boundaryMap;
+          result[m.id].prevBoundaryRedeemed = boundaryRedeem;
+          result[m.id].prevBoundaryHolidayRef = boundaryHolRef;
         }
       }
 
@@ -141,6 +168,7 @@ export function computeCarryOver(
           }
         } else if (isImmediateOverflow) {
           // 3. If month ended mid-week (Mon-Thu), carry preference for who was already marked 'Weekend' on Mon-Thu
+          // (or already scheduled on Sat/Sun overflow days)
           const finalWeekPrevDays = strictDays.filter(
             (d) => d.weekMonIso === finalSat.weekMonIso && !d.isWeekend
           );
@@ -148,7 +176,10 @@ export function computeCarryOver(
             const wasMarked = finalWeekPrevDays.some(
               (d) => rec.grid[m.id]?.[d.iso] === 'Weekend'
             );
-            if (wasMarked && result[m.id]) {
+            const workedOverflowWknd =
+              isActiveWorkingShift(rec.grid[m.id]?.[finalSat.iso] ?? '') ||
+              isActiveWorkingShift(rec.grid[m.id]?.[finalSunIso] ?? '');
+            if ((wasMarked || workedOverflowWknd) && result[m.id]) {
               result[m.id].workedPrevOverflowWeekdays = true;
             }
           }

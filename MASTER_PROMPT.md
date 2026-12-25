@@ -136,17 +136,20 @@ Supported Roles: `Lead`, `SME`, `Mid`, `Junior`, `Sub Junior` (0 seeded), `New J
 - `src/utils/dateUtils.ts` — Date ISO helpers, `getExtendedMonthDays`, `buildWeekendsForMonth`, `formatShortDate`
 - `src/utils/storage.ts` — Versioned `localStorage` persistence & migration helpers
 - `src/utils/exportUtils.ts` — Styled Excel (`.xlsx`), `.csv`, and `.json` backup export/import
-- `src/components/ControlPanel.tsx` — Pre-generation inputs, draft/publish/edit/emergency-unlock toolbar, and export triggers
-- `src/components/RotaGridTable.tsx` — Sticky Excel-style rota grid, coverage footer, and click-to-edit shift/H popover
-- `src/components/ViewerDashboard.tsx` — Read-only team dashboard (`Published`/`Draft` status, Pending CO, Holidays, Leave list, Rules toggle)
-- `src/components/FairnessSummaryTable.tsx` — Sortable fairness metrics table and fairness alert flags banner
-- `src/components/HistoryView.tsx` — Saved monthly rotas, carry-over preview table, JSON backup/import, and Audit Log
+- `src/data/december2026Seed.ts` — Photo-transcribed December 2026 seed grid (`buildDecember2026SeedRecord`) and flagged blurry cells (`DECEMBER_2026_FLAGGED_CELLS`)
+- `src/components/ControlPanel.tsx` — Pre-generation inputs (responsive collapsible drawer on mobile), draft/publish/edit/emergency-unlock toolbar, and export triggers
+- `src/components/RotaGridTable.tsx` — Sticky Excel-style rota grid (responsive sticky left `Member` on mobile), coverage footer, and click-to-edit shift/H popover
+- `src/components/DayCardView.tsx` — Mobile/tablet-friendly Day-by-Day Card View toggle grouping shifts cleanly per day with tap-to-edit support
+- `src/components/ViewerDashboard.tsx` — Read-only team dashboard (`Published`/`Draft` status, Grid/Day Cards toggle, Pending CO, Holidays, Leave list, Rules toggle)
+- `src/components/FairnessSummaryTable.tsx` — Sortable fairness metrics (`This Month` vs `Cumulative (with Prev Month)` tabs) and fairness alert flags banner
+- `src/components/HistoryView.tsx` — Saved monthly rotas, carry-over preview table, Dec seed editor trigger, JSON backup/import, and Audit Log
 - `src/components/RotaRulesPanel.tsx` — Interactive in-app reference of active rules and constraints
 - `src/components/ShiftLegend.tsx` — Color-coded legend including `Wknd IM`, `Wknd IA`, `Wknd Gen`
 - `src/components/TeamManagerModal.tsx` — Add/edit/delete/restore roster modal
 - `src/components/AccessModal.tsx` — Editor PIN login and multi-editor access management modal
-- `src/components/ExtremeOverrideModal.tsx` — Approval modal for Afternoon-only Weekend DBA fallback proposals
+- `src/components/ExtremeOverrideModal.tsx` — Approval modal for Weekend weekday-off exceptions & Afternoon-only fallback proposals
 - `src/components/EmergencyUnpublishModal.tsx` — PIN + reason-gated emergency unlock modal for Published months
+- `src/components/DecSeedImportModal.tsx` — Interactive flagged blurry-cell editor and raw JSON import/export modal for December 2026 seed
 - `src/App.tsx` — Application state orchestration, edit buffers, audit logging, and modal wiring
 - `vite.config.ts` — Vite + Tailwind v4 config (`base: './'` on production builds for subpath/GitHub Pages hosting)
 - `.github/workflows/deploy.yml` — Automated GitHub Actions build & GitHub Pages deployment on push to `main`

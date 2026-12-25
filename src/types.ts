@@ -133,13 +133,17 @@ export interface GenerationWarning {
 
 export interface ExtremeOverrideProposal {
   id: string;
+  kind?: 'weekday-role' | 'weekend-shift' | 'weekend-standby';
   dateIso: string;
+  satDate?: string;
+  sunDate?: string;
   dateLabel: string;
-  role: 'SLA' | 'IAL' | 'IA';
+  role: 'SLA' | 'IAL' | 'IA' | 'IM' | 'Gen' | 'IML' | 'STANDBY';
   memberId: string;
   memberName: string;
   memberLocation: Location;
   memberRole: Role;
+  weekdayOffDetails?: string;
   reason: string;
 }
 
@@ -196,6 +200,12 @@ export interface MemberCarryOver {
   lastStandbySatIso?: string | null;
   /** Specific dates in Week 1 of the new month where prev month already placed recovery CO */
   prevSpilloverCODates?: string[];
+  /** Preserved boundary-week shift cells spilling from prev month's extended week (e.g. Jan 1–3 from Dec 28–Jan 3) */
+  prevBoundaryCells?: Record<string, ShiftCode>;
+  /** Preserved Pending CO redemption flags on boundary-week dates */
+  prevBoundaryRedeemed?: Record<string, boolean>;
+  /** Preserved holiday reference date tags on boundary-week dates */
+  prevBoundaryHolidayRef?: Record<string, string>;
 }
 
 export type CarryOverMap = Record<string, MemberCarryOver>;

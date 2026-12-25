@@ -117,19 +117,20 @@ export const RotaRulesPanel: React.FC = () => {
               roles. Any off/leave on their Mon–Fri is flagged.
             </li>
             <li>
-              <strong>Weekend Spacing &amp; Eligibility:</strong> No continuous weekends or
-              consecutive <code>STANDBY</code> (targets <strong>1 every 2–3 weekends</strong>{' '}
-              across months). Prefer all 5 weekdays free; DBAs with 1 off (rare Monday/Tuesday
-              preferred) must remain free Wed &amp; Thu, while &ge;2 offs or Wed/Thu unavailability
-              defers them to fallback only. Under heavy leaves, fallback prioritizes DBAs with a
-              following Monday city holiday (paired with Mon–Tue <code>CO</code>).
+              <strong>Weekend Spacing &amp; Weekday-Off Exclusion:</strong> Target{' '}
+              <strong>1 every 2–3 weekends</strong> (no continuous weekends or consecutive{' '}
+              <code>STANDBY</code>). DBAs with <strong>any weekday off</strong> (<code>CL</code>,{' '}
+              <code>CO</code>, <code>FL</code>, <code>SL</code>, <code>H</code>) on Mon–Fri of a
+              weekend week are excluded by default from that weekend &amp; <code>STANDBY</code>,
+              and are only proposed via an explicit approval popup when no valid 5-day-available
+              coverage exists. Under heavy leaves, fallback prioritizes DBAs with a following Monday
+              city holiday (paired with Mon–Tue <code>CO</code>).
             </li>
             <li>
-              <strong>Month-End Spillover &amp; Recovery <code>CO</code>:</strong> Months ending
-              mid-week extend through Sunday for continuity (excluded from prior-month totals and
-              overridden when the next month is generated). Weekend workers receive 2 consecutive{' '}
-              <code>CO</code> days the next week (<code>Mon–Tue</code> to <code>Thu–Fri</code>),
-              or carry to <code>Pending CO</code> if packed with leaves.
+              <strong>Month-End Spillover &amp; Boundary Continuity:</strong> Months ending
+              mid-week extend through Sunday (`Mon–Sun` boundary week). Assigned shifts and
+              recovery <code>CO</code> from a straddling boundary week (e.g., <code>Dec 28 – Jan 3</code>)
+              carry seamlessly into the next month without breaking the week mid-way or double-counting totals.
             </li>
             <li>
               <strong>Extreme No-Go Overrides:</strong> Afternoon-only (<code>SLA</code>,{' '}

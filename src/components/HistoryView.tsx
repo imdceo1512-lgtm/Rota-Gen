@@ -8,6 +8,7 @@ import {
   Download,
   Upload,
   Lock,
+  FileCode2,
 } from 'lucide-react';
 import { LOCATION_BADGE_STYLES, MONTH_NAMES, ROLE_BADGE_STYLES } from '../constants';
 import { AuditEntry, CarryOverMap, MonthRecord, TeamMember } from '../types';
@@ -22,6 +23,7 @@ interface HistoryViewProps {
   onDeleteMonth: (monthKey: string) => void;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
+  onOpenDecSeedModal: () => void;
 }
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
@@ -34,6 +36,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onDeleteMonth,
   onExportBackup,
   onImportBackup,
+  onOpenDecSeedModal,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const savedMonths = Object.values(allRecords).sort((a, b) =>
@@ -52,6 +55,15 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             </h3>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenDecSeedModal}
+              className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              title="Edit flagged December 2026 cells or import JSON seed"
+            >
+              <FileCode2 className="h-3.5 w-3.5" />
+              Edit Dec Seed / JSON
+            </button>
             <button
               type="button"
               onClick={onExportBackup}

@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { BookOpen, Calendar, CalendarOff, ChevronLeft, ChevronRight, Clock, Lock, MapPin } from 'lucide-react';
+import { BookOpen, Calendar, CalendarOff, ChevronLeft, ChevronRight, Clock, LayoutGrid, List, Lock, MapPin } from 'lucide-react';
 import { LOCATIONS, LOCATION_BADGE_STYLES, MONTH_NAMES, ROLE_BADGE_STYLES } from '../constants';
 import { DayInfo, HolidayMap, LeaveRequest, MemberStats, RotaGrid, TeamMember } from '../types';
 import { formatShortDate } from '../utils/dateUtils';
+import { DayCardView } from './DayCardView';
 import { RotaGridTable } from './RotaGridTable';
 import { RotaRulesPanel } from './RotaRulesPanel';
 import { ShiftLegend } from './ShiftLegend';
@@ -39,6 +40,9 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
   isPublished,
 }) => {
   const [showRules, setShowRules] = useState(false);
+  const [viewMode, setViewMode] = useState<'grid' | 'cards'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'grid'
+  );
   const pendingCOMembers = stats.filter((s) => s.pendingCO > 0);
   const memberById = new Map(roster.map((m) => [m.id, m]));
 
@@ -143,18 +147,46 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
             Read-only team view · Contact an editor for any changes
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowRules((v) => !v)}
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
-            showRules
-              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-          }`}
-        >
-          <BookOpen className="h-3.5 w-3.5" />
-          {showRules ? 'Hide Rota Rules' : 'Rota Rules'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg border border-slate-300 bg-slate-50 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition ${
+                viewMode === 'grid'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-white'
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              Grid
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition ${
+                viewMode === 'cards'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-white'
+              }`}
+            >
+              <List className="h-3.5 w-3.5" />
+              Day Cards
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowRules((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+              showRules
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            {showRules ? 'Hide Rota Rules' : 'Rota Rules'}
+          </button>
+        </div>
       </div>
 
       {showRules && <RotaRulesPanel />}
@@ -162,19 +194,33 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
       {/* Legend */}
       <ShiftLegend />
 
-      {/* Read-only Rota Grid (NO audit columns, NO coverage warnings) */}
-      <RotaGridTable
-        roster={roster}
-        days={days}
-        grid={grid}
-        holidays={holidays}
-        holidayRefCells={holidayRefCells}
-        stats={stats}
-        coverage={[]}
-        onCellChange={() => {}}
-        readOnly
-        showAuditColumns={false}
-      />
+      {/* Read-only Rota View (Grid OR Day-by-Day Cards, NO audit columns) */}
+      {viewMode === 'cards' ? (
+        <DayCardView
+          roster={roster}
+          days={days}
+          grid={grid}
+          holidays={holidays}
+          holidayRefCells={holidayRefCells}
+          coverage={[]}
+          onCellChange={() => {}}
+          readOnly
+          showAuditColumns={false}
+        />
+      ) : (
+        <RotaGridTable
+          roster={roster}
+          days={days}
+          grid={grid}
+          holidays={holidays}
+          holidayRefCells={holidayRefCells}
+          stats={stats}
+          coverage={[]}
+          onCellChange={() => {}}
+          readOnly
+          showAuditColumns={false}
+        />
+      )}
 
       {/* 3 Simple Read-Only Lists: Pending CO, Holidays, CL */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">

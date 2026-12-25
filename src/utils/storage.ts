@@ -9,7 +9,7 @@ import { pad2 } from './dateUtils';
 
 const KEYS = {
   roster: 'dba_rota_roster_v3',
-  months: 'dba_rota_months_v7',
+  months: 'dba_rota_months_v8',
   access: 'dba_rota_access_v2',
   audit: 'dba_rota_audit_v2',
 };
@@ -66,6 +66,7 @@ export function loadMonthRecords(): Record<string, MonthRecord> {
   const current = safeRead<Record<string, MonthRecord> | null>(KEYS.months, null);
   if (current && Object.keys(current).length > 0) return current;
   const prev =
+    safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v7', null) ??
     safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v6', null) ??
     safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v5', null) ??
     safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v4', null) ??
@@ -73,7 +74,7 @@ export function loadMonthRecords(): Record<string, MonthRecord> {
   if (prev && Object.keys(prev).length > 0) {
     const preserved: Record<string, MonthRecord> = {};
     for (const [k, rec] of Object.entries(prev)) {
-      if ((k !== '2026-12' && k !== '2027-01') || rec.isPublished) {
+      if (k !== '2026-12' || rec.publishedBy?.includes('Dec 2026 Seed')) {
         preserved[k] = rec;
       }
     }

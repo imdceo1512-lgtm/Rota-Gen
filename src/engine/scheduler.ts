@@ -12,8 +12,8 @@ import {
   TeamMember,
   WeekendConfig,
 } from '../types';
-import { addDaysIso, getWeekMondayIso } from '../utils/dateUtils';
-import { isHolidayForMember } from './stats';
+import { addDaysIso, formatShortDate, getWeekMondayIso } from '../utils/dateUtils';
+import { isActiveWorkingShift, isAfternoonShift, isHolidayForMember, isMorningShift } from './stats';
 
 export interface GenerateRotaInput {
   roster: TeamMember[];
@@ -239,6 +239,27 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     return false;
   };
 
+  // Helper: list explicit weekday offs (CO/CL/FL/SL/H) on Mon-Fri of `satIso`'s week
+  const getWeekdayOffDetailsInWeek = (memberId: string, satIso: string): string[] => {
+    const monIso = addDaysIso(satIso, -5);
+    const details: string[] = [];
+    for (let offset = 0; offset < 5; offset++) {
+      const wdIso = addDaysIso(monIso, offset);
+      const code = grid[memberId]?.[wdIso] ?? '';
+      if (
+        code === 'CO' ||
+        code === 'CL' ||
+        code === 'FL' ||
+        code === 'SL' ||
+        code === 'H'
+      ) {
+        const dowName = dayByIso.get(wdIso)?.dowLabel ?? '';
+        details.push(`${code} on ${dowName ? `${dowName} ` : ''}${formatShortDate(wdIso)}`);
+      }
+    }
+    return details;
+  };
+
   // Helper: count how many weekday offs (CO/CL/FL/SL) a member already has in the Mon-Fri week of `satIso`
   const getWeekdayOffCountInWeek = (memberId: string, satIso: string): number => {
     const monIso = addDaysIso(satIso, -5);
@@ -246,7 +267,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     for (let offset = 0; offset < 5; offset++) {
       const wdIso = addDaysIso(monIso, offset);
       const code = grid[memberId]?.[wdIso] ?? '';
-      if (code === 'CO' || code === 'CL' || code === 'FL' || code === 'SL') {
+      if (code === 'CO' || code === 'CL' || code === 'FL' || code === 'SL' || code === 'H') {
         count++;
       }
     }
@@ -712,6 +733,36 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       .map((m) => m.id)
   );
 
+  // Restore any preserved boundary-week cells spilling over from the previous month (e.g. Fri 1-Jan, Sat 2-Jan, Sun 3-Jan)
+  const preservedBoundaryWeekdayIsos = new Set<string>();
+  const preservedBoundaryWeekendSats = new Set<string>();
+  for (const m of roster) {
+    const bCells = carryOver?.[m.id]?.prevBoundaryCells ?? {};
+    const bRedeemed = carryOver?.[m.id]?.prevBoundaryRedeemed ?? {};
+    const bHolRef = carryOver?.[m.id]?.prevBoundaryHolidayRef ?? {};
+    for (const [iso, code] of Object.entries(bCells)) {
+      if (!code || !dayIsoSet.has(iso)) continue;
+      const dObj = dayByIso.get(iso);
+      if (!dObj) continue;
+      const k = leaveKey(m.id, iso);
+      if (isOnRequestedLeave(m.id, iso) && !mixedAutoWeekdays.has(k)) continue;
+      if (mixedAutoWeekdays.has(k) && redeemedCOCells[m.id][iso]) {
+        redeemedCOCells[m.id][iso] = false;
+        availablePCO.set(m.id, (availablePCO.get(m.id) ?? 0) + 1);
+      }
+      grid[m.id][iso] = code;
+      if (bRedeemed[iso]) redeemedCOCells[m.id][iso] = true;
+      if (bHolRef[iso]) holidayRefCells[m.id][iso] = bHolRef[iso];
+      if (code === 'CO') coDaysByMember.get(m.id)?.add(iso);
+      if (dObj.isWeekend) {
+        const satIso = dObj.isSaturday ? dObj.iso : addDaysIso(dObj.iso, -1);
+        preservedBoundaryWeekendSats.add(satIso);
+      } else {
+        preservedBoundaryWeekdayIsos.add(iso);
+      }
+    }
+  }
+
   // Carry over staggered 2-day CO into Week 1 for workers from previous month's final weekend
   if (prevWeekendWorkerIds.size > 0 && days.length > 0) {
     const firstMonIso = getWeekMondayIso(days[0].iso);
@@ -745,58 +796,67 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
 
     const isSpilloverFirstWeekend =
       wi === 0 &&
-      weekendRoster.some((m) => carryOver?.[m.id]?.workedPrevOverflowWeekdays);
+      (preservedBoundaryWeekendSats.has(wk.satDate) ||
+        weekendRoster.some((m) => carryOver?.[m.id]?.workedPrevOverflowWeekdays));
 
-    const nextMonIso = addDaysIso(wk.sunDate, 1);
+    const nextWkndSatIso = sortedWeekends[wi + 1]?.satDate;
 
-    const eligible = weekendRoster.filter(
+    const availWeekendStaff = weekendRoster.filter(
       (m) =>
         (!satInMonth || !isOnRequestedLeave(m.id, wk.satDate)) &&
         (!sunInMonth || !isOnRequestedLeave(m.id, wk.sunDate))
     );
 
-    // Fallback pool when leaves leave too few members: prefer those with a Monday holiday first
-    const mondayHolidayFallback = weekendRoster.filter(
-      (m) => !eligible.some((e) => e.id === m.id) && isHolidayForMember(nextMonIso, m, holidays)
+    // HARD DEFAULT RULE: Exclude DBAs who have ANY weekday off (CL/CO/FL/SL/H) in Mon–Fri of this week
+    const strictEligible = availWeekendStaff.filter(
+      (m) => getWeekdayOffDetailsInWeek(m.id, wk.satDate).length === 0
     );
-    const nextWkndSatIso = sortedWeekends[wi + 1]?.satDate;
-
-    const emergencyPool = [
-      ...sortByWeekendFairness(
-        eligible,
-        prevWeekendWorkerIds,
-        wk.satDate,
-        wk.sunDate,
-        isSpilloverFirstWeekend,
-        nextWkndSatIso
+    const weekdayOffPool = sortByWeekendFairness(
+      availWeekendStaff.filter(
+        (m) => getWeekdayOffDetailsInWeek(m.id, wk.satDate).length > 0
       ),
-      ...sortByWeekendFairness(
-        mondayHolidayFallback,
-        prevWeekendWorkerIds,
-        wk.satDate,
-        wk.sunDate,
-        isSpilloverFirstWeekend,
-        nextWkndSatIso
-      ),
-    ];
+      prevWeekendWorkerIds,
+      wk.satDate,
+      wk.sunDate,
+      isSpilloverFirstWeekend,
+      nextWkndSatIso
+    );
 
     const usedIds = new Set<string>();
     const chosenIM: TeamMember[] = [];
     const chosenIA: TeamMember[] = [];
     const chosenGen: TeamMember[] = [];
-    const fallbackUsedIds = new Set<string>();
+    const preservedSideCodes = new Map<string, { sat?: ShiftCode; sun?: ShiftCode }>();
+    const preservedStandbyMembers: TeamMember[] = [];
 
-    const pickOne = (pool: TeamMember[], isFallback = false): TeamMember | null => {
-      const found = pool.find((m) => !usedIds.has(m.id));
-      if (found) {
-        usedIds.add(found.id);
-        if (isFallback) fallbackUsedIds.add(found.id);
+    // Seed any boundary-week weekend cells preserved from the previous month (e.g. Jan 2–3 from Dec 28–Jan 3)
+    if (preservedBoundaryWeekendSats.has(wk.satDate)) {
+      for (const m of roster) {
+        const satC = satInMonth ? grid[m.id]?.[wk.satDate] ?? '' : '';
+        const sunC = sunInMonth ? grid[m.id]?.[wk.sunDate] ?? '' : '';
+        if (satC === 'STANDBY' || sunC === 'STANDBY') {
+          preservedStandbyMembers.push(m);
+          usedIds.add(m.id);
+          continue;
+        }
+        if (isActiveWorkingShift(satC) || isActiveWorkingShift(sunC)) {
+          usedIds.add(m.id);
+          preservedSideCodes.set(m.id, { sat: satC, sun: sunC });
+          if (isMorningShift(satC) || isMorningShift(sunC)) chosenIM.push(m);
+          else if (isAfternoonShift(satC) || isAfternoonShift(sunC)) chosenIA.push(m);
+          else chosenGen.push(m);
+        }
       }
+    }
+
+    const pickOne = (pool: TeamMember[]): TeamMember | null => {
+      const found = pool.find((m) => !usedIds.has(m.id));
+      if (found) usedIds.add(found.id);
       return found ?? null;
     };
 
     const eligibleSMEs = sortByWeekendFairness(
-      eligible.filter((m) => m.role === 'SME'),
+      strictEligible.filter((m) => m.role === 'SME'),
       prevWeekendWorkerIds,
       wk.satDate,
       wk.sunDate,
@@ -804,7 +864,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       nextWkndSatIso
     );
     const eligibleMidOrJunior = sortByWeekendFairness(
-      eligible.filter((m) => m.role === 'Mid' || m.role === 'Junior'),
+      strictEligible.filter((m) => m.role === 'Mid' || m.role === 'Junior'),
       prevWeekendWorkerIds,
       wk.satDate,
       wk.sunDate,
@@ -812,7 +872,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       nextWkndSatIso
     );
     const eligibleNonSME = sortByWeekendFairness(
-      eligible.filter((m) => m.role !== 'SME'),
+      strictEligible.filter((m) => m.role !== 'SME'),
       prevWeekendWorkerIds,
       wk.satDate,
       wk.sunDate,
@@ -820,63 +880,120 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       nextWkndSatIso
     );
 
-    // HARD RULE: At least 1 SME on IM and 1 SME on IA
-    const imSme = pickOne(eligibleSMEs);
-    if (imSme) chosenIM.push(imSme);
-    const iaSme = pickOne(eligibleSMEs);
-    if (iaSme) chosenIA.push(iaSme);
+    // HARD RULE: At least 1 SME on IM and 1 SME on IA (unless already filled by preserved boundary week)
+    if (!chosenIM.some((m) => m.role === 'SME')) {
+      const imSme = pickOne(eligibleSMEs);
+      if (imSme) chosenIM.push(imSme);
+    }
+    if (!chosenIA.some((m) => m.role === 'SME')) {
+      const iaSme = pickOne(eligibleSMEs);
+      if (iaSme) chosenIA.push(iaSme);
+    }
 
     if (wk.mode === 'reduced') {
       // Default 3 people: IM, IA, Gen
       if (chosenIM.length === 0) {
-        const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME) ?? pickOne(emergencyPool, true);
+        const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME);
         if (fb) chosenIM.push(fb);
       }
       if (chosenIA.length === 0) {
-        const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME) ?? pickOne(emergencyPool, true);
+        const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME);
         if (fb) chosenIA.push(fb);
       }
-      const genPick = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME) ?? pickOne(eligibleSMEs) ?? pickOne(emergencyPool, true);
-      if (genPick) chosenGen.push(genPick);
+      if (chosenGen.length === 0) {
+        const genPick =
+          pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME) ?? pickOne(eligibleSMEs);
+        if (genPick) chosenGen.push(genPick);
+      }
     } else {
-      // 4 people: IM, IML, IA, IAL — rotate evenly across Mid & Junior (never force single Mid every week!)
+      // 4 people: IM, IML, IA, IAL — rotate evenly across Mid & Junior
       if (chosenIM.length === 0) {
-        const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME) ?? pickOne(emergencyPool, true);
+        const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME);
         if (fb) chosenIM.push(fb);
       }
       if (chosenIA.length === 0) {
-        const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME) ?? pickOne(emergencyPool, true);
+        const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME);
         if (fb) chosenIA.push(fb);
       }
-      const imPartner =
-        pickOne(eligibleMidOrJunior) ??
-        pickOne(eligibleNonSME) ??
-        pickOne(eligibleSMEs) ??
-        pickOne(emergencyPool, true);
-      if (imPartner) chosenIM.push(imPartner);
-      const iaPartner =
-        pickOne(eligibleMidOrJunior) ??
-        pickOne(eligibleNonSME) ??
-        pickOne(eligibleSMEs) ??
-        pickOne(emergencyPool, true);
-      if (iaPartner) chosenIA.push(iaPartner);
+      if (chosenIM.length < 2) {
+        const imPartner =
+          pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME) ?? pickOne(eligibleSMEs);
+        if (imPartner) chosenIM.push(imPartner);
+      }
+      if (chosenIA.length < 2) {
+        const iaPartner =
+          pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME) ?? pickOne(eligibleSMEs);
+        if (iaPartner) chosenIA.push(iaPartner);
+      }
     }
 
-    if (fallbackUsedIds.size > 0) {
-      warnings.push({
+    // Propose explicit approval popup overrides ONLY when zero-weekday-off coverage could not fill slots
+    const proposedWeekendIds = new Set<string>();
+    const proposeWeekdayOffWeekendSlot = (
+      missingRole: 'IM' | 'IA' | 'Gen' | 'IML' | 'IAL',
+      requireSME: boolean,
+      desc: string
+    ) => {
+      const pool = weekdayOffPool.filter(
+        (m) =>
+          !usedIds.has(m.id) &&
+          !proposedWeekendIds.has(m.id) &&
+          (!requireSME || m.role === 'SME')
+      );
+      const fallbackPool =
+        pool.length > 0
+          ? pool
+          : weekdayOffPool.filter((m) => !usedIds.has(m.id) && !proposedWeekendIds.has(m.id));
+      const cand = fallbackPool[0];
+      if (!cand) return;
+      proposedWeekendIds.add(cand.id);
+      const offDetails = getWeekdayOffDetailsInWeek(cand.id, wk.satDate).join(', ');
+      extremeOverrides.push({
+        id: `eo-wknd-${wk.satDate}-${missingRole}-${cand.id}`,
+        kind: 'weekend-shift',
         dateIso: wk.satDate,
-        message: `${wk.label}: Heavy leaves — used Monday-holiday fallback for ${fallbackUsedIds.size} weekend slot(s) (prioritized Mon–Tue CO next week).`,
-        severity: 'info',
+        satDate: wk.satDate,
+        sunDate: wk.sunDate,
+        dateLabel: wk.label,
+        role: missingRole,
+        memberId: cand.id,
+        memberName: cand.name,
+        memberLocation: cand.location,
+        memberRole: cand.role,
+        weekdayOffDetails: offDetails,
+        reason: `${wk.label}: ${desc} without assigning a DBA who has a weekday off (${offDetails}).`,
       });
+    };
+
+    if (!chosenIM.some((m) => m.role === 'SME')) {
+      proposeWeekdayOffWeekendSlot('IM', true, 'Missing SME for IM shift');
+    }
+    if (!chosenIA.some((m) => m.role === 'SME')) {
+      proposeWeekdayOffWeekendSlot('IA', true, 'Missing SME for IA shift');
+    }
+    if (chosenIM.length === 0) {
+      proposeWeekdayOffWeekendSlot('IM', false, 'Missing IM slot');
+    }
+    if (chosenIA.length === 0) {
+      proposeWeekdayOffWeekendSlot('IA', false, 'Missing IA slot');
+    }
+    if (wk.mode === 'reduced' && chosenGen.length === 0) {
+      proposeWeekdayOffWeekendSlot('Gen', false, 'Missing Gen slot (3-person mode)');
+    }
+    if (wk.mode === 'normal') {
+      if (chosenIM.length < 2) {
+        proposeWeekdayOffWeekendSlot('IML', false, 'Missing 2nd IM/IML slot (4-person mode)');
+      }
+      if (chosenIA.length < 2) {
+        proposeWeekdayOffWeekendSlot('IAL', false, 'Missing 2nd IA/IAL slot (4-person mode)');
+      }
     }
 
     const activeWeekendMembers = [...chosenIM, ...chosenIA, ...chosenGen];
     const activeIds = new Set(activeWeekendMembers.map((m) => m.id));
     weekendWorkersByWeekMon.set(wk.weekMonDate, activeIds);
 
-    // Assign Sat & Sun shift codes
-    // 3-person (reduced/default): IM, IA, Gen
-    // 4-person (normal): IM, IML, IA, IAL (IML/IAL strictly Mid or Junior!)
+    // Assign Sat & Sun shift codes (preserving any already-assigned boundary cells verbatim!)
     const assignWeekendSide = (members: TeamMember[], side: 'IM' | 'IA' | 'Gen') => {
       if (members.length === 0) return;
 
@@ -888,26 +1005,33 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
               .sort((a, b) => counters[a.id].imlIal - counters[b.id].imlIal)[0] ?? null;
 
       for (const m of members) {
-        let code: ShiftCode = side;
+        const preserved = preservedSideCodes.get(m.id);
+        let defaultCode: ShiftCode = side;
         if (side === 'IM' && alertCandidate && m.id === alertCandidate.id) {
-          code = 'IML';
-          counters[m.id].imlIal += (satInMonth ? 1 : 0) + (sunInMonth ? 1 : 0);
+          defaultCode = 'IML';
         } else if (side === 'IA' && alertCandidate && m.id === alertCandidate.id) {
-          code = 'IAL';
-          counters[m.id].imlIal += (satInMonth ? 1 : 0) + (sunInMonth ? 1 : 0);
+          defaultCode = 'IAL';
         }
 
-        const datesToSet = [satInMonth ? wk.satDate : null, sunInMonth ? wk.sunDate : null].filter(
-          (x): x is string => Boolean(x)
-        );
-        for (const dt of datesToSet) {
-          grid[m.id][dt] = code;
+        const datesToSet: Array<{ dt: string; code: ShiftCode }> = [];
+        if (satInMonth) {
+          const c = preserved?.sat && isActiveWorkingShift(preserved.sat) ? preserved.sat : defaultCode;
+          datesToSet.push({ dt: wk.satDate, code: c });
+        }
+        if (sunInMonth) {
+          const c = preserved?.sun && isActiveWorkingShift(preserved.sun) ? preserved.sun : defaultCode;
+          datesToSet.push({ dt: wk.sunDate, code: c });
+        }
+
+        for (const item of datesToSet) {
+          grid[m.id][item.dt] = item.code;
           counters[m.id].weekendDays++;
           counters[m.id].totalShifts++;
-          if (side === 'IM') counters[m.id].imShifts++;
-          if (side === 'IA') counters[m.id].iaShifts++;
-          if (isHolidayForMember(dt, m, holidays)) {
-            holidayWorkedCells[m.id][dt] = true;
+          if (item.code === 'IML' || item.code === 'IAL') counters[m.id].imlIal++;
+          if (isMorningShift(item.code)) counters[m.id].imShifts++;
+          if (isAfternoonShift(item.code)) counters[m.id].iaShifts++;
+          if (isHolidayForMember(item.dt, m, holidays)) {
+            holidayWorkedCells[m.id][item.dt] = true;
             counters[m.id].holidayShifts++;
           }
         }
@@ -951,11 +1075,24 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       }
     }
 
-    // STANDBY backup on Sat/Sun (avoids consecutive standby, adjacent weekend work, holidays, and next-week reserved)
-    if (wk.enableStandby) {
+    // STANDBY backup on Sat/Sun (strictly excludes weekday-off DBAs unless approved)
+    if (preservedStandbyMembers.length > 0) {
+      for (const sm of preservedStandbyMembers) {
+        if (satInMonth) {
+          grid[sm.id][wk.satDate] = 'STANDBY';
+          counters[sm.id].standbyDays++;
+        }
+        if (sunInMonth) {
+          grid[sm.id][wk.sunDate] = 'STANDBY';
+          counters[sm.id].standbyDays++;
+        }
+        counters[sm.id].lastStandbyWeekendId = wk.id;
+        counters[sm.id].lastStandbySatIso = wk.satDate;
+      }
+    } else if (wk.enableStandby) {
       const thuOfSameWeek = addDaysIso(wk.satDate, -2);
       const nextWkndRes = nextWkndSatIso ? reservedMixedBySat.get(nextWkndSatIso) : undefined;
-      const standbyPool = eligible
+      const standbyPool = strictEligible
         .filter((m) => !activeIds.has(m.id))
         .sort((a, b) => {
           const ca = counters[a.id];
@@ -972,7 +1109,6 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
               : 0;
           if (aConsecStd !== bConsecStd) return aConsecStd - bConsecStd;
 
-          // Avoid back-to-back weekend duty (STANDBY right after working previous weekend)
           const aWorkedPrev =
             prevWeekendWorkerIds.has(a.id) ||
             weekendGapWeeks(ca.lastWorkedWeekendSatIso, wk.satDate) === 0
@@ -985,7 +1121,6 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
               : 0;
           if (aWorkedPrev !== bWorkedPrev) return aWorkedPrev - bWorkedPrev;
 
-          // Avoid picking someone who is reserved for next weekend
           if (nextWkndRes) {
             const aResNext = nextWkndRes.has(a.id) ? 1 : 0;
             const bResNext = nextWkndRes.has(b.id) ? 1 : 0;
@@ -1004,7 +1139,6 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
 
           if (ca.standbyDays !== cb.standbyDays) return ca.standbyDays - cb.standbyDays;
 
-          // Prefer longest rest since last weekend work or standby
           const aDutyGap = Math.min(
             weekendGapWeeks(ca.lastWorkedWeekendSatIso, wk.satDate),
             weekendGapWeeks(ca.lastStandbySatIso, wk.satDate)
@@ -1036,9 +1170,30 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         counters[standbyPick.id].lastStandbyWeekendId = wk.id;
         counters[standbyPick.id].lastStandbySatIso = wk.satDate;
       } else {
+        const stdFallback = weekdayOffPool.find(
+          (m) => !activeIds.has(m.id) && !proposedWeekendIds.has(m.id)
+        );
+        if (stdFallback) {
+          const offDetails = getWeekdayOffDetailsInWeek(stdFallback.id, wk.satDate).join(', ');
+          extremeOverrides.push({
+            id: `eo-wknd-${wk.satDate}-STANDBY-${stdFallback.id}`,
+            kind: 'weekend-standby',
+            dateIso: wk.satDate,
+            satDate: wk.satDate,
+            sunDate: wk.sunDate,
+            dateLabel: wk.label,
+            role: 'STANDBY',
+            memberId: stdFallback.id,
+            memberName: stdFallback.name,
+            memberLocation: stdFallback.location,
+            memberRole: stdFallback.role,
+            weekdayOffDetails: offDetails,
+            reason: `${wk.label}: No 5-day-available DBA free for STANDBY without using someone who has a weekday off (${offDetails}).`,
+          });
+        }
         warnings.push({
           dateIso: wk.satDate,
-          message: `${wk.label}: No eligible member available for STANDBY.`,
+          message: `${wk.label}: No 5-day-available DBA free for STANDBY.`,
           severity: 'warning',
         });
       }
@@ -1050,6 +1205,16 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       const wdIso = addDaysIso(wk.weekMonDate, offset);
       if (!dayIsoSet.has(wdIso)) continue;
       for (const m of activeWeekendMembers) {
+        if (preservedBoundaryWeekdayIsos.has(wdIso)) {
+          if (grid[m.id][wdIso] === 'Weekend') {
+            counters[m.id].totalShifts++;
+            if (isHolidayForMember(wdIso, m, holidays)) {
+              holidayWorkedCells[m.id][wdIso] = true;
+              counters[m.id].holidayShifts++;
+            }
+          }
+          continue;
+        }
         if (isOnRequestedLeave(m.id, wdIso)) continue;
         if (requestedAnyDates.has(leaveKey(m.id, wdIso))) continue;
         if (coDaysByMember.get(m.id)?.has(wdIso)) continue;
@@ -1065,7 +1230,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
 
     // Assign 2 consecutive staggered CO days in the FOLLOWING week (Mon–Tue, Tue–Wed, Wed–Thu, or Thu–Fri)
     const nextWeekMon = addDaysIso(wk.weekMonDate, 7);
-    assignStaggeredCO(activeWeekendMembers, nextWeekMon, fallbackUsedIds);
+    assignStaggeredCO(activeWeekendMembers, nextWeekMon);
 
     prevWeekendWorkerIds = activeIds;
   }
@@ -1094,6 +1259,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
   for (const day of days) {
     if (day.isWeekend) continue;
     for (const lead of leadRoster) {
+      if (preservedBoundaryWeekdayIsos.has(day.iso) && grid[lead.id][day.iso]) continue;
       if (isOnRequestedLeave(lead.id, day.iso)) continue;
       if (
         grid[lead.id][day.iso] === 'CO' ||
@@ -1127,6 +1293,29 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       weeklyHolders.set(day.weekMonIso, {});
     }
     const holders = weeklyHolders.get(day.weekMonIso)!;
+
+    // If this weekday belongs to a boundary week preserved from the previous month (e.g. Fri 1-Jan from Dec 28–Jan 3),
+    // count the preserved assignments directly without overwriting or breaking the week mid-way.
+    if (preservedBoundaryWeekdayIsos.has(day.iso)) {
+      for (const m of nonLeadRoster) {
+        const c = grid[m.id][day.iso];
+        if (!isActiveWorkingShift(c)) continue;
+        counters[m.id].totalShifts++;
+        if (c === 'SLM' || c === 'SLA') counters[m.id].slmSla++;
+        if (c === 'IML' || c === 'IAL') counters[m.id].imlIal++;
+        if (isMorningShift(c)) counters[m.id].imShifts++;
+        if (isAfternoonShift(c)) counters[m.id].iaShifts++;
+        if (c === 'SLM') holders.SLM = m.id;
+        if (c === 'SLA') holders.SLA = m.id;
+        if (c === 'IML') holders.IML = m.id;
+        if (c === 'IAL') holders.IAL = m.id;
+        if (isHolidayForMember(day.iso, m, holidays)) {
+          holidayWorkedCells[m.id][day.iso] = true;
+          counters[m.id].holidayShifts++;
+        }
+      }
+      continue;
+    }
 
     const thisWeekWeekendIds = weekendWorkersByWeekMon.get(day.weekMonIso) ?? new Set<string>();
     const available = nonLeadRoster.filter(

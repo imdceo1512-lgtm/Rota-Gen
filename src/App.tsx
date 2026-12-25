@@ -6,12 +6,16 @@ import {
   CheckCircle2,
   Database,
   History,
+  LayoutGrid,
+  List,
   Lock,
   ShieldCheck,
   Users,
 } from 'lucide-react';
 import { AccessModal } from './components/AccessModal';
 import { ControlPanel } from './components/ControlPanel';
+import { DayCardView } from './components/DayCardView';
+import { DecSeedImportModal } from './components/DecSeedImportModal';
 import { EmergencyUnpublishModal } from './components/EmergencyUnpublishModal';
 import { ExtremeOverrideModal } from './components/ExtremeOverrideModal';
 import { FairnessSummaryTable } from './components/FairnessSummaryTable';
@@ -22,6 +26,7 @@ import { ShiftLegend } from './components/ShiftLegend';
 import { TeamManagerModal } from './components/TeamManagerModal';
 import { ViewerDashboard } from './components/ViewerDashboard';
 import { MONTH_NAMES } from './constants';
+import { buildDecember2026SeedRecord } from './data/december2026Seed';
 import { computeCarryOver } from './engine/carryOver';
 import { generateRota } from './engine/scheduler';
 import { computeDayCoverage, computeFairnessAlerts, computeMemberStats } from './engine/stats';
@@ -40,7 +45,7 @@ import {
   TeamMember,
   WeekendConfig,
 } from './types';
-import { buildWeekendsForMonth, getExtendedMonthDays } from './utils/dateUtils';
+import { addDaysIso, buildWeekendsForMonth, getExtendedMonthDays } from './utils/dateUtils';
 import {
   exportBackupJson,
   exportToCsv,
@@ -114,32 +119,8 @@ const JAN_2027_SEED_LEAVES: LeaveRequest[] = [
 ];
 
 function createSeedRecords(roster: TeamMember[]): Record<string, MonthRecord> {
-  // 1. Seed Dec 2026 baseline
-  const decDays = getExtendedMonthDays(2026, 11);
-  const decWeekends = buildWeekendsForMonth(2026, 11);
-  const decHolidays: HolidayMap = { Chennai: [], Pune: [], Bangalore: [] };
-  const decOut = generateRota({
-    roster,
-    days: decDays,
-    holidays: decHolidays,
-    leaveRequests: [],
-    weekends: decWeekends,
-    morningHeadcount: 2,
-  });
-  const decRecord: MonthRecord = {
-    monthKey: '2026-12',
-    year: 2026,
-    monthIndex: 11,
-    morningHeadcount: 2,
-    rosterSnapshot: roster.map((m) => ({ ...m })),
-    holidays: decHolidays,
-    leaveRequests: [],
-    weekends: decWeekends,
-    grid: decOut.grid,
-    metadata: decOut.metadata,
-    hasGenerated: true,
-    updatedAt: new Date().toISOString(),
-  };
+  // 1. Pre-seed December 2026 directly from the photo-transcribed published rota
+  const decRecord = buildDecember2026SeedRecord(roster);
 
   // 2. Seed Jan 2027 using Dec 2026 carry-over + Jan leave & holiday inputs
   const janDays = getExtendedMonthDays(2027, 0);
@@ -304,7 +285,11 @@ export function App() {
   const [isAccessModalOpen, setIsAccessModalOpen] = useState(false);
   const [isTeamModalOpen, setIsTeamModalOpen] = useState(false);
   const [isForceUnpublishOpen, setIsForceUnpublishOpen] = useState(false);
+  const [isDecSeedModalOpen, setIsDecSeedModalOpen] = useState(false);
   const [editLockedNotice, setEditLockedNotice] = useState(false);
+  const [gridViewMode, setGridViewMode] = useState<'grid' | 'cards'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'grid'
+  );
 
   const [year, setYear] = useState<number>(DEFAULT_YEAR);
   const [monthIndex, setMonthIndex] = useState<number>(DEFAULT_MONTH_INDEX);
@@ -312,15 +297,12 @@ export function App() {
 
   const [allRecords, setAllRecords] = useState<Record<string, MonthRecord>>(() => {
     const loaded = loadMonthRecords();
-    if (!loaded['2026-12'] || !loaded['2027-01']) {
-      const initialRoster = loadRoster();
-      const seeded = createSeedRecords(initialRoster);
-      return {
-        ...seeded,
-        ...loaded,
-      };
-    }
-    return loaded;
+    const initialRoster = loadRoster();
+    const seeded = createSeedRecords(initialRoster);
+    return {
+      ...seeded,
+      ...loaded,
+    };
   });
 
   const [activeTab, setActiveTab] = useState<'grid' | 'fairness' | 'history' | 'rules'>('grid');
@@ -628,17 +610,39 @@ export function App() {
 
     updateActiveRecord((rec) => {
       const nextGrid: RotaGrid = { ...rec.grid };
+      const nextDeferred = { ...(rec.metadata?.deferredWeekendPendingCO ?? {}) };
       const resolvedKeys = new Set<string>();
       const resolvedSmeSides = new Set<string>();
 
       for (const p of selected) {
-        nextGrid[p.memberId] = {
-          ...(nextGrid[p.memberId] ?? {}),
-          [p.dateIso]: p.role,
-        };
-        resolvedKeys.add(`${p.dateIso}|${p.role}`);
-        if (p.memberRole === 'SME' && (p.role === 'SLA' || p.role === 'IA')) {
-          resolvedSmeSides.add(`${p.dateIso}|IA`);
+        if (p.kind === 'weekend-shift' || p.kind === 'weekend-standby') {
+          const sat = p.satDate ?? p.dateIso;
+          const sun = p.sunDate ?? addDaysIso(sat, 1);
+          const row = { ...(nextGrid[p.memberId] ?? {}) };
+          if (sat in row) row[sat] = p.role;
+          if (sun in row) row[sun] = p.role;
+          if (p.kind === 'weekend-shift') {
+            const monIso = addDaysIso(sat, -5);
+            for (let offset = 0; offset < 5; offset++) {
+              const wdIso = addDaysIso(monIso, offset);
+              if (wdIso in row && (row[wdIso] === '' || row[wdIso] === 'H')) {
+                row[wdIso] = 'Weekend';
+              }
+            }
+            // Grant 2 Pending CO recovery days cleanly without silently forcing weekday offs
+            nextDeferred[p.memberId] = (nextDeferred[p.memberId] ?? 0) + 2;
+          }
+          nextGrid[p.memberId] = row;
+          resolvedKeys.add(`${sat}|${p.role}`);
+        } else {
+          nextGrid[p.memberId] = {
+            ...(nextGrid[p.memberId] ?? {}),
+            [p.dateIso]: p.role,
+          };
+          resolvedKeys.add(`${p.dateIso}|${p.role}`);
+          if (p.memberRole === 'SME' && (p.role === 'SLA' || p.role === 'IA')) {
+            resolvedSmeSides.add(`${p.dateIso}|IA`);
+          }
         }
       }
 
@@ -646,6 +650,7 @@ export function App() {
         for (const rk of resolvedKeys) {
           const [dIso, role] = rk.split('|');
           if (w.dateIso === dIso && w.message.includes(role)) return false;
+          if (w.dateIso === dIso && role === 'STANDBY' && w.message.includes('STANDBY')) return false;
         }
         for (const sk of resolvedSmeSides) {
           const [dIso, side] = sk.split('|');
@@ -662,7 +667,7 @@ export function App() {
           ...nextWarnings,
           {
             dateIso: r.dateIso,
-            message: `${r.dateLabel}: ${r.role} left unfilled (extreme override rejected).`,
+            message: `${r.dateLabel}: ${r.role} left unfilled (exception cancelled).`,
             severity: 'warning',
           },
         ];
@@ -671,13 +676,19 @@ export function App() {
       return {
         ...rec,
         grid: nextGrid,
-        metadata: rec.metadata ? { ...rec.metadata, warnings: nextWarnings } : null,
+        metadata: rec.metadata
+          ? {
+              ...rec.metadata,
+              deferredWeekendPendingCO: nextDeferred,
+              warnings: nextWarnings,
+            }
+          : null,
       };
     });
 
     if (selected.length > 0) {
       appendAudit(
-        `Approved ${selected.length} extreme Weekend DBA override(s): ${selected
+        `Approved ${selected.length} override(s): ${selected
           .map((p) => `${p.dateLabel} ${p.role}→${p.memberName}`)
           .join(', ')}`
       );
@@ -691,6 +702,14 @@ export function App() {
     } else {
       setPendingOverrides([]);
     }
+  };
+
+  const handleApplyDecSeedRecord = (nextDecRecord: MonthRecord, auditSummary: string) => {
+    setAllRecords((prev) => ({
+      ...prev,
+      '2026-12': nextDecRecord,
+    }));
+    appendAudit(auditSummary, '2026-12');
   };
 
   const handlePublish = () => {
@@ -1097,6 +1116,7 @@ export function App() {
               onToggleEditMode={handleToggleEditMode}
               onSaveManualEdits={handleSaveManualEdits}
               onCancelManualEdits={handleCancelManualEdits}
+              onOpenDecSeedModal={() => setIsDecSeedModalOpen(true)}
             />
 
             {activeRecord.hasGenerated &&
@@ -1137,69 +1157,99 @@ export function App() {
               )}
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-[280px] flex-1">
+              <div className="min-w-[240px] flex-1">
                 <ShiftLegend />
               </div>
-              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 shadow-xs">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('grid')}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                    activeTab === 'grid'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <CalendarRange className="h-3.5 w-3.5" />
-                  Rota Grid
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('fairness')}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                    activeTab === 'fairness'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <Users className="h-3.5 w-3.5" />
-                  Fairness
-                  {fairnessAlerts.length > 0 && (
-                    <span
-                      className={`ml-0.5 rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
-                        activeTab === 'fairness'
-                          ? 'bg-amber-400 text-slate-900'
-                          : 'bg-amber-100 text-amber-800'
+              <div className="flex flex-wrap items-center gap-2">
+                {activeTab === 'grid' && (
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 shadow-xs">
+                    <button
+                      type="button"
+                      onClick={() => setGridViewMode('grid')}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
+                        gridViewMode === 'grid'
+                          ? 'bg-emerald-700 text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
                       }`}
                     >
-                      {fairnessAlerts.length}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('history')}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                    activeTab === 'history'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <History className="h-3.5 w-3.5" />
-                  History &amp; Audit
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('rules')}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                    activeTab === 'rules'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <BookOpen className="h-3.5 w-3.5" />
-                  Rota Rules
-                </button>
+                      <LayoutGrid className="h-3.5 w-3.5" />
+                      Grid
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGridViewMode('cards')}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
+                        gridViewMode === 'cards'
+                          ? 'bg-emerald-700 text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <List className="h-3.5 w-3.5" />
+                      Day Cards
+                    </button>
+                  </div>
+                )}
+                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 shadow-xs overflow-x-auto max-w-full">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('grid')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                      activeTab === 'grid'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <CalendarRange className="h-3.5 w-3.5" />
+                    Rota View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('fairness')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                      activeTab === 'fairness'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Users className="h-3.5 w-3.5" />
+                    Fairness
+                    {fairnessAlerts.length > 0 && (
+                      <span
+                        className={`ml-0.5 rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
+                          activeTab === 'fairness'
+                            ? 'bg-amber-400 text-slate-900'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {fairnessAlerts.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('history')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                      activeTab === 'history'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    History &amp; Audit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('rules')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                      activeTab === 'rules'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    Rota Rules
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1255,26 +1305,45 @@ export function App() {
                     </div>
                   </div>
                 )}
-                <RotaGridTable
-                  roster={roster}
-                  days={days}
-                  grid={displayedGrid}
-                  holidays={activeRecord.holidays}
-                  stats={stats}
-                  coverage={coverage}
-                  redeemedCOCells={displayedMetadata?.redeemedCOCells}
-                  holidayRefCells={displayedMetadata?.holidayRefCells}
-                  onCellChange={handleCellChange}
-                  readOnly={!isEditMode}
-                  onLockedCellClick={() => {
-                    if (activeRecord.hasGenerated) setEditLockedNotice(true);
-                  }}
-                />
-                <FairnessSummaryTable stats={stats} />
+                {gridViewMode === 'cards' ? (
+                  <DayCardView
+                    roster={roster}
+                    days={days}
+                    grid={displayedGrid}
+                    holidays={activeRecord.holidays}
+                    coverage={coverage}
+                    redeemedCOCells={displayedMetadata?.redeemedCOCells}
+                    holidayRefCells={displayedMetadata?.holidayRefCells}
+                    readOnly={!isEditMode}
+                    onCellChange={handleCellChange}
+                    onLockedCellClick={() => {
+                      if (activeRecord.hasGenerated) setEditLockedNotice(true);
+                    }}
+                  />
+                ) : (
+                  <RotaGridTable
+                    roster={roster}
+                    days={days}
+                    grid={displayedGrid}
+                    holidays={activeRecord.holidays}
+                    stats={stats}
+                    coverage={coverage}
+                    redeemedCOCells={displayedMetadata?.redeemedCOCells}
+                    holidayRefCells={displayedMetadata?.holidayRefCells}
+                    onCellChange={handleCellChange}
+                    readOnly={!isEditMode}
+                    onLockedCellClick={() => {
+                      if (activeRecord.hasGenerated) setEditLockedNotice(true);
+                    }}
+                  />
+                )}
+                <FairnessSummaryTable stats={stats} carryOver={carryOver} />
               </>
             )}
 
-            {activeTab === 'fairness' && <FairnessSummaryTable stats={stats} />}
+            {activeTab === 'fairness' && (
+              <FairnessSummaryTable stats={stats} carryOver={carryOver} />
+            )}
 
             {activeTab === 'rules' && <RotaRulesPanel />}
 
@@ -1292,6 +1361,7 @@ export function App() {
                 onDeleteMonth={handleDeleteMonth}
                 onExportBackup={handleExportBackup}
                 onImportBackup={handleImportBackup}
+                onOpenDecSeedModal={() => setIsDecSeedModalOpen(true)}
               />
             )}
           </>
@@ -1318,6 +1388,7 @@ export function App() {
           setDraftGrid(null);
           setBufferedEdits([]);
           setIsForceUnpublishOpen(false);
+          setIsDecSeedModalOpen(false);
           setEditLockedNotice(false);
         }}
         onUpdateAccessConfig={(next) => {
@@ -1344,6 +1415,14 @@ export function App() {
         currentAdmin={currentAdmin}
         onClose={() => setIsForceUnpublishOpen(false)}
         onConfirmUnpublish={handleForceUnpublish}
+      />
+
+      <DecSeedImportModal
+        isOpen={isDecSeedModalOpen && isAdmin}
+        onClose={() => setIsDecSeedModalOpen(false)}
+        roster={roster}
+        decRecord={allRecords['2026-12'] ?? buildDecember2026SeedRecord(roster)}
+        onApplyDecRecord={handleApplyDecSeedRecord}
       />
     </div>
   );
