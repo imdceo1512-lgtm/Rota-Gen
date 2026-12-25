@@ -9,6 +9,8 @@ import {
 } from '../types';
 import { buildWeekendsForMonth } from '../utils/dateUtils';
 
+export const DEC_2026_PHOTO_SEED_VERSION = 'dec-2026-photos-v1';
+
 export interface FlaggedDecCell {
   memberId: string;
   memberName: string;
@@ -50,6 +52,17 @@ export const DECEMBER_2026_FLAGGED_CELLS: FlaggedDecCell[] = [
   { memberId: 'm-1', memberName: 'Niveththa', dateIso: '2027-01-02', dateLabel: 'Sat 2-Jan', note: 'Red-on-blue blurry: IA vs IM' },
   { memberId: 'm-1', memberName: 'Niveththa', dateIso: '2027-01-03', dateLabel: 'Sun 3-Jan', note: 'Red-on-blue blurry: IAL vs IML' },
 ];
+
+const FLAGGED_CELL_MAP = new Map<string, FlaggedDecCell>(
+  DECEMBER_2026_FLAGGED_CELLS.map((f) => [`${f.memberId}|${f.dateIso}`, f])
+);
+
+export function getFlaggedDecCell(
+  memberId: string,
+  dateIso: string
+): FlaggedDecCell | undefined {
+  return FLAGGED_CELL_MAP.get(`${memberId}|${dateIso}`);
+}
 
 export const DECEMBER_2026_HOLIDAYS: HolidayMap = {
   Chennai: ['2026-12-25'],
@@ -244,6 +257,7 @@ export function buildDecember2026SeedRecord(roster: TeamMember[]): MonthRecord {
     isPublished: true,
     publishedBy: 'Transcribed Dec 2026 Seed',
     publishedAt: '2026-12-26T00:00:00.000Z',
+    seedSource: DEC_2026_PHOTO_SEED_VERSION,
     rosterSnapshot: roster.map((m) => ({ ...m })),
     holidays: {
       Chennai: [...DECEMBER_2026_HOLIDAYS.Chennai],

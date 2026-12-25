@@ -18,6 +18,7 @@ import {
   SHIFT_STYLES,
   getShiftStyle,
 } from '../constants';
+import { getFlaggedDecCell } from '../data/december2026Seed';
 import {
   DayCoverage,
   DayInfo,
@@ -37,6 +38,7 @@ interface DayCardViewProps {
   holidayRefCells?: Record<string, Record<string, string>>;
   readOnly?: boolean;
   showAuditColumns?: boolean;
+  highlightDecFlagged?: boolean;
   onCellChange: (
     memberId: string,
     dateIso: string,
@@ -57,6 +59,7 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
   holidayRefCells,
   readOnly = false,
   showAuditColumns = true,
+  highlightDecFlagged = false,
   onCellChange,
   onLockedCellClick,
 }) => {
@@ -82,9 +85,11 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
 
   const entries = roster.map((member) => {
     const code = grid[member.id]?.[activeDay.iso] ?? '';
+    const flaggedDec =
+      highlightDecFlagged && code === '' ? getFlaggedDecCell(member.id, activeDay.iso) : undefined;
     const holRef = code === 'H' ? holidayRefCells?.[member.id]?.[activeDay.iso] : undefined;
     const isPCO = code === 'CO' && Boolean(redeemedCOCells?.[member.id]?.[activeDay.iso]);
-    return { member, code, holRef, isPCO };
+    return { member, code, flaggedDec, holRef, isPCO };
   });
 
   const morning = entries.filter((e) => e.code === 'SLM' || e.code === 'IML' || e.code === 'IM');
@@ -131,13 +136,14 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
         {items.length === 0 ? (
           <p className="py-2 text-center text-xs text-slate-400">{emptyText}</p>
         ) : (
-          items.map(({ member, code, holRef, isPCO }) => {
+          items.map(({ member, code, flaggedDec, holRef, isPCO }) => {
             const st = getShiftStyle(code, activeDay.isWeekend);
             return (
               <button
                 key={member.id}
                 type="button"
                 onClick={() => handleMemberTap(member)}
+                title={flaggedDec ? `Blurry in Dec 2026 photo: ${flaggedDec.note}` : undefined}
                 className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2.5 text-left transition ${
                   readOnly ? 'cursor-default' : 'active:scale-[0.99] hover:bg-slate-50'
                 }`}
@@ -158,10 +164,14 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
                   </div>
                 </div>
                 <span
-                  className={`inline-flex min-w-[3.25rem] flex-col items-center justify-center rounded-md px-2.5 py-1 text-xs leading-tight shrink-0 ${st.badgeClass}`}
+                  className={`inline-flex min-w-[3.25rem] flex-col items-center justify-center rounded-md px-2.5 py-1 text-xs leading-tight shrink-0 ${
+                    flaggedDec
+                      ? 'border border-dashed border-amber-400 bg-amber-50 text-amber-800 font-bold'
+                      : st.badgeClass
+                  }`}
                 >
                   <span>
-                    {code || 'Blank'}
+                    {flaggedDec ? '? Blurry' : code || 'Blank'}
                     {isPCO ? '•' : ''}
                   </span>
                   {holRef && holRef !== activeDay.iso && (

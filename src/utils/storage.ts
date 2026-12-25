@@ -1,3 +1,4 @@
+import { DEC_2026_PHOTO_SEED_VERSION } from '../data/december2026Seed';
 import { SEED_ROSTER } from '../constants';
 import {
   AccessConfig,
@@ -9,7 +10,7 @@ import { pad2 } from './dateUtils';
 
 const KEYS = {
   roster: 'dba_rota_roster_v3',
-  months: 'dba_rota_months_v8',
+  months: 'dba_rota_months_v9',
   access: 'dba_rota_access_v2',
   audit: 'dba_rota_audit_v2',
 };
@@ -62,21 +63,33 @@ export function saveRoster(roster: TeamMember[]): void {
   safeWrite(KEYS.roster, roster);
 }
 
+export function isPhotoSeededDecRecord(rec: MonthRecord | undefined | null): boolean {
+  if (!rec) return false;
+  return (
+    rec.seedSource === DEC_2026_PHOTO_SEED_VERSION ||
+    Boolean(rec.publishedBy?.includes('Dec 2026 Seed')) ||
+    Boolean(rec.publishedBy?.includes('Imported Dec 2026'))
+  );
+}
+
 export function loadMonthRecords(): Record<string, MonthRecord> {
   const current = safeRead<Record<string, MonthRecord> | null>(KEYS.months, null);
   if (current && Object.keys(current).length > 0) return current;
   const prev =
+    safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v8', null) ??
     safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v7', null) ??
     safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v6', null) ??
     safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v5', null) ??
     safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v4', null) ??
     safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v3', null);
   if (prev && Object.keys(prev).length > 0) {
+    const hasPhotoDec = isPhotoSeededDecRecord(prev['2026-12']);
     const preserved: Record<string, MonthRecord> = {};
     for (const [k, rec] of Object.entries(prev)) {
-      if (k !== '2026-12' || rec.publishedBy?.includes('Dec 2026 Seed')) {
-        preserved[k] = rec;
-      }
+      if (k === '2026-12' && !hasPhotoDec) continue;
+      // Rebuild unpublished Jan 2027 automatically when upgrading Dec 2026 from generated -> photo seed
+      if (k === '2027-01' && !hasPhotoDec && !rec.isPublished) continue;
+      preserved[k] = rec;
     }
     return preserved;
   }

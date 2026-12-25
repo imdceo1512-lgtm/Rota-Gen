@@ -7,6 +7,7 @@ import {
   SHIFT_STYLES,
   getShiftStyle,
 } from '../constants';
+import { getFlaggedDecCell } from '../data/december2026Seed';
 import {
   DayCoverage,
   DayInfo,
@@ -36,6 +37,7 @@ interface RotaGridTableProps {
   ) => void;
   readOnly?: boolean;
   showAuditColumns?: boolean;
+  highlightDecFlagged?: boolean;
   onLockedCellClick?: () => void;
 }
 
@@ -64,6 +66,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
   onCellChange,
   readOnly = false,
   showAuditColumns = true,
+  highlightDecFlagged = false,
   onLockedCellClick,
 }) => {
   const [activeEditor, setActiveEditor] = useState<ActiveEditor | null>(null);
@@ -290,6 +293,10 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   {/* Date Cells */}
                   {days.map((day) => {
                     const code = grid[member.id]?.[day.iso] ?? '';
+                    const flaggedDec =
+                      highlightDecFlagged && code === ''
+                        ? getFlaggedDecCell(member.id, day.iso)
+                        : undefined;
                     const st = getShiftStyle(code, day.isWeekend);
                     const isMemberHoliday = holidays[member.location]?.includes(day.iso);
                     const holRefIso =
@@ -327,7 +334,9 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                         title={`${member.name} (${member.location}, ${member.role}) · ${day.dowLabel} ${day.shortLabel}${
                           isMemberHoliday ? ' · City Holiday' : ''
                         }${
-                          hasAltHolidayRef && holRefIso
+                          flaggedDec
+                            ? ` · Flagged blurry in Dec 2026 photo (${flaggedDec.note}) — confirm manually`
+                            : hasAltHolidayRef && holRefIso
                             ? ` · Holiday off in lieu of ${formatShortDate(holRefIso)}`
                             : isRedeemedPCO
                             ? ' · Comp Off (Redeeming Pending CO)'
@@ -340,6 +349,8 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                         } ${
                           code
                             ? st.cellClass
+                            : flaggedDec
+                            ? 'bg-amber-50/90 text-amber-800 border border-dashed border-amber-300 font-bold'
                             : day.isWeekend
                             ? 'bg-blue-50/90 text-slate-300'
                             : 'bg-white text-slate-300'
@@ -353,6 +364,8 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                                 {formatShortDate(holRefIso)}
                               </span>
                             </div>
+                          ) : flaggedDec ? (
+                            <span title={flaggedDec.note}>?</span>
                           ) : (
                             <span>{code || ''}</span>
                           )}

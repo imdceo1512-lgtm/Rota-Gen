@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { BookOpen, Calendar, CalendarOff, ChevronLeft, ChevronRight, Clock, LayoutGrid, List, Lock, MapPin } from 'lucide-react';
+import { AlertTriangle, BookOpen, Calendar, CalendarOff, ChevronLeft, ChevronRight, Clock, LayoutGrid, List, Lock, MapPin } from 'lucide-react';
 import { LOCATIONS, LOCATION_BADGE_STYLES, MONTH_NAMES, ROLE_BADGE_STYLES } from '../constants';
+import { DECEMBER_2026_FLAGGED_CELLS } from '../data/december2026Seed';
 import { DayInfo, HolidayMap, LeaveRequest, MemberStats, RotaGrid, TeamMember } from '../types';
 import { formatShortDate } from '../utils/dateUtils';
 import { DayCardView } from './DayCardView';
@@ -40,9 +41,14 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
   isPublished,
 }) => {
   const [showRules, setShowRules] = useState(false);
+  const [showFlaggedDetails, setShowFlaggedDetails] = useState(false);
   const [viewMode, setViewMode] = useState<'grid' | 'cards'>(() =>
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'grid'
   );
+  const isDec2026 = year === 2026 && monthIndex === 11;
+  const unconfirmedDecFlags = isDec2026
+    ? DECEMBER_2026_FLAGGED_CELLS.filter((f) => !(grid[f.memberId]?.[f.dateIso] ?? ''))
+    : [];
   const pendingCOMembers = stats.filter((s) => s.pendingCO > 0);
   const memberById = new Map(roster.map((m) => [m.id, m]));
 
@@ -194,6 +200,45 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
       {/* Legend */}
       <ShiftLegend />
 
+      {isDec2026 && unconfirmedDecFlags.length > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-950">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+              <span>
+                <strong>December 2026 seeded from photo sheets.</strong>{' '}
+                {unconfirmedDecFlags.length} blurry/unreadable cell(s) marked{' '}
+                <span className="inline-flex rounded border border-dashed border-amber-400 bg-white px-1.5 py-0.2 font-bold text-amber-800">
+                  ?
+                </span>{' '}
+                are awaiting Editor confirmation.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowFlaggedDetails((v) => !v)}
+              className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+            >
+              {showFlaggedDetails ? 'Hide List' : 'View Flagged Cells'}
+            </button>
+          </div>
+          {showFlaggedDetails && (
+            <div className="mt-2 grid grid-cols-1 gap-1.5 border-t border-amber-200 pt-2 sm:grid-cols-2 lg:grid-cols-3">
+              {unconfirmedDecFlags.map((f) => (
+                <div
+                  key={`${f.memberId}-${f.dateIso}`}
+                  className="rounded border border-amber-200 bg-white/80 px-2.5 py-1 text-[11px]"
+                >
+                  <span className="font-semibold text-slate-900">{f.memberName}</span> ·{' '}
+                  <span className="font-medium text-amber-900">{f.dateLabel}</span>{' '}
+                  <span className="text-slate-500">({f.note})</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Read-only Rota View (Grid OR Day-by-Day Cards, NO audit columns) */}
       {viewMode === 'cards' ? (
         <DayCardView
@@ -206,6 +251,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
           onCellChange={() => {}}
           readOnly
           showAuditColumns={false}
+          highlightDecFlagged={isDec2026}
         />
       ) : (
         <RotaGridTable
@@ -219,6 +265,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
           onCellChange={() => {}}
           readOnly
           showAuditColumns={false}
+          highlightDecFlagged={isDec2026}
         />
       )}
 

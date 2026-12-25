@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Check, Copy, FileCode2, RotateCcw, Upload, X } from 'lucide-react';
 import { ALL_SHIFT_CODES } from '../constants';
 import {
+  DEC_2026_PHOTO_SEED_VERSION,
   DECEMBER_2026_FLAGGED_CELLS,
   buildDecember2026SeedRecord,
 } from '../data/december2026Seed';
@@ -76,6 +77,7 @@ export const DecSeedImportModal: React.FC<DecSeedImportModalProps> = ({
         hasGenerated: true,
         isPublished: true,
         publishedBy: decRecord.publishedBy ?? 'Transcribed Dec 2026 Seed',
+        seedSource: decRecord.seedSource ?? DEC_2026_PHOTO_SEED_VERSION,
         metadata: decRecord.metadata
           ? { ...decRecord.metadata, warnings: nextWarnings }
           : {
@@ -108,6 +110,7 @@ export const DecSeedImportModal: React.FC<DecSeedImportModalProps> = ({
         hasGenerated: true,
         isPublished: parsed.isPublished ?? true,
         publishedBy: parsed.publishedBy ?? 'Imported Dec 2026 JSON',
+        seedSource: parsed.seedSource ?? DEC_2026_PHOTO_SEED_VERSION,
         grid: parsed.grid as MonthRecord['grid'],
         holidays: parsed.holidays ?? decRecord.holidays ?? base.holidays,
         weekends: parsed.weekends ?? decRecord.weekends ?? base.weekends,

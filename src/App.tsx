@@ -26,7 +26,10 @@ import { ShiftLegend } from './components/ShiftLegend';
 import { TeamManagerModal } from './components/TeamManagerModal';
 import { ViewerDashboard } from './components/ViewerDashboard';
 import { MONTH_NAMES } from './constants';
-import { buildDecember2026SeedRecord } from './data/december2026Seed';
+import {
+  DECEMBER_2026_FLAGGED_CELLS,
+  buildDecember2026SeedRecord,
+} from './data/december2026Seed';
 import { computeCarryOver } from './engine/carryOver';
 import { generateRota } from './engine/scheduler';
 import { computeDayCoverage, computeFairnessAlerts, computeMemberStats } from './engine/stats';
@@ -53,6 +56,7 @@ import {
   parseBackupJson,
 } from './utils/exportUtils';
 import {
+  isPhotoSeededDecRecord,
   loadAccessConfig,
   loadAuditLog,
   loadMonthRecords,
@@ -300,10 +304,18 @@ export function App() {
     const loaded = loadMonthRecords();
     const initialRoster = loadRoster();
     const seeded = createSeedRecords(initialRoster);
-    return {
+    const merged: Record<string, MonthRecord> = {
       ...seeded,
       ...loaded,
     };
+    // Always upgrade any non-photo-seeded (auto-generated) Dec 2026 cache to the photo-transcribed Dec 2026 seed
+    if (!isPhotoSeededDecRecord(loaded['2026-12'])) {
+      merged['2026-12'] = seeded['2026-12'];
+      if (!loaded['2027-01']?.isPublished) {
+        merged['2027-01'] = seeded['2027-01'];
+      }
+    }
+    return merged;
   });
 
   const [activeTab, setActiveTab] = useState<'grid' | 'fairness' | 'history' | 'rules'>('grid');
@@ -1120,6 +1132,35 @@ export function App() {
               onOpenDecSeedModal={() => setIsDecSeedModalOpen(true)}
             />
 
+            {year === 2026 && monthIndex === 11 && (() => {
+              const unconfirmedCount = DECEMBER_2026_FLAGGED_CELLS.filter(
+                (f) => !(displayedGrid[f.memberId]?.[f.dateIso] ?? '')
+              ).length;
+              if (unconfirmedCount === 0) return null;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/90 px-4 py-2 text-xs text-amber-950">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                    <span>
+                      <strong>December 2026 Photo Seed:</strong> {unconfirmedCount} blurry
+                      cell(s) marked{' '}
+                      <span className="inline-flex rounded border border-dashed border-amber-400 bg-white px-1.5 py-0.2 font-bold text-amber-800">
+                        ?
+                      </span>{' '}
+                      need manual confirmation.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsDecSeedModalOpen(true)}
+                    className="rounded-md bg-emerald-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                  >
+                    Confirm Blurry Cells / Import JSON
+                  </button>
+                </div>
+              );
+            })()}
+
             {activeRecord.hasGenerated &&
               activeRecord.metadata &&
               activeRecord.metadata.warnings.length > 0 && (
@@ -1316,6 +1357,7 @@ export function App() {
                     redeemedCOCells={displayedMetadata?.redeemedCOCells}
                     holidayRefCells={displayedMetadata?.holidayRefCells}
                     readOnly={!isEditMode}
+                    highlightDecFlagged={year === 2026 && monthIndex === 11}
                     onCellChange={handleCellChange}
                     onLockedCellClick={() => {
                       if (activeRecord.hasGenerated) setEditLockedNotice(true);
@@ -1331,8 +1373,9 @@ export function App() {
                     coverage={coverage}
                     redeemedCOCells={displayedMetadata?.redeemedCOCells}
                     holidayRefCells={displayedMetadata?.holidayRefCells}
-                    onCellChange={handleCellChange}
                     readOnly={!isEditMode}
+                    highlightDecFlagged={year === 2026 && monthIndex === 11}
+                    onCellChange={handleCellChange}
                     onLockedCellClick={() => {
                       if (activeRecord.hasGenerated) setEditLockedNotice(true);
                     }}

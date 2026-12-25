@@ -170,6 +170,8 @@ export interface MonthRecord {
   isPublished?: boolean;
   publishedAt?: string;
   publishedBy?: string;
+  /** Identifies curated photo-seeded months so old auto-generated caches upgrade cleanly */
+  seedSource?: string;
   /** Snapshot of team roster at generation/publish time so later edits don't alter historical stats */
   rosterSnapshot?: TeamMember[];
   holidays: HolidayMap;
