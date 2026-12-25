@@ -64,8 +64,9 @@ import {
   toMonthKey,
 } from './utils/storage';
 
-const DEFAULT_YEAR = 2027;
-const DEFAULT_MONTH_INDEX = 0; // January 2027
+const CURRENT_DATE = new Date();
+const DEFAULT_YEAR = CURRENT_DATE.getFullYear();
+const DEFAULT_MONTH_INDEX = CURRENT_DATE.getMonth();
 
 const JAN_2027_SEED_HOLIDAYS: HolidayMap = {
   Chennai: ['2027-01-12', '2027-01-26'],
