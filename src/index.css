@@ -1,0 +1,35 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+}
+
+/* Custom subtle scrollbars for the Excel-style grid */
+.rota-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 10px;
+}
+
+.rota-scroll::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+
+.rota-scroll::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 5px;
+}
+
+.rota-scroll::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Sticky cell shadows */
+.sticky-left-shadow {
+  box-shadow: 2px 0 6px -2px rgba(15, 23, 42, 0.08);
+}
+
+.sticky-right-shadow {
+  box-shadow: -2px 0 6px -2px rgba(15, 23, 42, 0.08);
+}

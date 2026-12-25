@@ -1,0 +1,704 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2 } from 'lucide-react';
+import {
+  ALL_SHIFT_CODES,
+  LOCATION_BADGE_STYLES,
+  ROLE_BADGE_STYLES,
+  SHIFT_STYLES,
+  getShiftStyle,
+} from '../constants';
+import {
+  DayCoverage,
+  DayInfo,
+  HolidayMap,
+  MemberStats,
+  RotaGrid,
+  ShiftCode,
+  TeamMember,
+} from '../types';
+import { formatShortDate } from '../utils/dateUtils';
+
+interface RotaGridTableProps {
+  roster: TeamMember[];
+  days: DayInfo[];
+  grid: RotaGrid;
+  holidays: HolidayMap;
+  stats: MemberStats[];
+  coverage: DayCoverage[];
+  redeemedCOCells?: Record<string, Record<string, boolean>>;
+  holidayRefCells?: Record<string, Record<string, string>>;
+  onCellChange: (
+    memberId: string,
+    dateIso: string,
+    nextCode: ShiftCode,
+    redeemPCO?: boolean,
+    holidayRefDate?: string
+  ) => void;
+  readOnly?: boolean;
+  showAuditColumns?: boolean;
+}
+
+interface ActiveEditor {
+  memberId: string;
+  dateIso: string;
+  memberName: string;
+  dateLabel: string;
+}
+
+const CITY_HOLIDAY_COLORS: Record<string, string> = {
+  Chennai: 'bg-orange-500',
+  Pune: 'bg-indigo-500',
+  Bangalore: 'bg-cyan-500',
+};
+
+export const RotaGridTable: React.FC<RotaGridTableProps> = ({
+  roster,
+  days,
+  grid,
+  holidays,
+  stats,
+  coverage,
+  redeemedCOCells,
+  holidayRefCells,
+  onCellChange,
+  readOnly = false,
+  showAuditColumns = true,
+}) => {
+  const [activeEditor, setActiveEditor] = useState<ActiveEditor | null>(null);
+  const [customHolRef, setCustomHolRef] = useState<string>('');
+  const [redeemHolPCO, setRedeemHolPCO] = useState<boolean>(true);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  const statsById = new Map(stats.map((s) => [s.memberId, s]));
+  const coverageByIso = new Map(coverage.map((c) => [c.iso, c]));
+
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActiveEditor(null);
+    };
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        popoverRef.current &&
+        !popoverRef.current.contains(e.target as Node)
+      ) {
+        setActiveEditor(null);
+      }
+    };
+    if (activeEditor) {
+      document.addEventListener('keydown', handleKey);
+      document.addEventListener('mousedown', handleClickOutside);
+    }
+    return () => {
+      document.removeEventListener('keydown', handleKey);
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [activeEditor]);
+
+  const getHolidayCities = (iso: string): Array<'Chennai' | 'Pune' | 'Bangalore'> => {
+    const cities: Array<'Chennai' | 'Pune' | 'Bangalore'> = [];
+    if (holidays.Chennai.includes(iso)) cities.push('Chennai');
+    if (holidays.Pune.includes(iso)) cities.push('Pune');
+    if (holidays.Bangalore.includes(iso)) cities.push('Bangalore');
+    return cities;
+  };
+
+  return (
+    <div className="relative rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+      <div className="rota-scroll overflow-x-auto">
+        <table className="w-max min-w-full border-collapse text-xs">
+          <thead>
+            {/* Row 1: Day of Week */}
+            <tr className="bg-slate-800 text-slate-100">
+              <th
+                rowSpan={2}
+                className="sticky left-0 z-30 w-[136px] min-w-[136px] border-b border-r border-slate-700 bg-slate-800 px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide"
+              >
+                Member
+              </th>
+              <th
+                rowSpan={2}
+                className="sticky left-[136px] z-30 w-[92px] min-w-[92px] border-b border-r border-slate-700 bg-slate-800 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide"
+              >
+                Location
+              </th>
+              <th
+                rowSpan={2}
+                className="sticky left-[228px] z-30 w-[72px] min-w-[72px] border-b border-r border-slate-600 bg-slate-800 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide sticky-left-shadow"
+              >
+                Role
+              </th>
+              {days.map((d) => {
+                const holCities = getHolidayCities(d.iso);
+                return (
+                  <th
+                    key={d.iso}
+                    title={
+                      holCities.length > 0
+                        ? `Holiday: ${holCities.join(', ')}`
+                        : `${d.dowLabel}, ${d.shortLabel}`
+                    }
+                    className={`w-[58px] min-w-[58px] border-b border-r border-slate-700 px-1 py-1 text-center text-[10px] font-semibold uppercase tracking-wide ${
+                      d.isWeekend ? 'bg-slate-900 text-amber-300' : 'bg-slate-800 text-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-center gap-0.5">
+                      <span>{d.dowLabel}</span>
+                      {holCities.map((c) => (
+                        <span
+                          key={c}
+                          className={`inline-block h-1.5 w-1.5 rounded-full ${CITY_HOLIDAY_COLORS[c]}`}
+                          title={`${c} Holiday`}
+                        />
+                      ))}
+                    </div>
+                  </th>
+                );
+              })}
+
+              {/* Summary Header Group */}
+              {showAuditColumns ? (
+                <>
+                  <th
+                    rowSpan={2}
+                    className="sticky right-[290px] z-30 w-[56px] min-w-[56px] border-b border-l border-r border-slate-600 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight sticky-right-shadow"
+                    title="Total Working Shifts"
+                  >
+                    Total
+                    <br />
+                    Shifts
+                  </th>
+                  <th
+                    rowSpan={2}
+                    className="sticky right-[232px] z-30 w-[58px] min-w-[58px] border-b border-r border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
+                    title="Weekend Shifts Worked"
+                  >
+                    Wknd
+                    <br />
+                    Shifts
+                  </th>
+                  <th
+                    rowSpan={2}
+                    className="sticky right-[174px] z-30 w-[58px] min-w-[58px] border-b border-r border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
+                    title="Holiday Shifts Worked"
+                  >
+                    Hol
+                    <br />
+                    Shifts
+                  </th>
+                  <th
+                    rowSpan={2}
+                    className="sticky right-[116px] z-30 w-[58px] min-w-[58px] border-b border-r border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
+                    title="Cumulative Pending Comp Offs (incl. carry-over)"
+                  >
+                    Pending
+                    <br />
+                    CO
+                  </th>
+                  <th
+                    rowSpan={2}
+                    className="sticky right-[58px] z-30 w-[58px] min-w-[58px] border-b border-r border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
+                    title="Shift Lead Count (SLM + SLA)"
+                  >
+                    SLM/
+                    <br />
+                    SLA
+                  </th>
+                  <th
+                    rowSpan={2}
+                    className="sticky right-0 z-30 w-[58px] min-w-[58px] border-b border-slate-700 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight"
+                    title="Alerts Count (IML + IAL)"
+                  >
+                    IML/
+                    <br />
+                    IAL
+                  </th>
+                </>
+              ) : (
+                <th
+                  rowSpan={2}
+                  className="sticky right-0 z-30 w-[68px] min-w-[68px] border-b border-l border-slate-600 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight sticky-right-shadow"
+                  title="Pending Comp Offs (incl. carry-over)"
+                >
+                  Pending
+                  <br />
+                  CO
+                </th>
+              )}
+            </tr>
+
+            {/* Row 2: Date (e.g. 1-Dec) */}
+            <tr className="bg-slate-700 text-white">
+              {days.map((d) => (
+                <th
+                  key={d.iso}
+                  title={d.isOverflow ? `${d.shortLabel} (extended from month end to Sunday)` : d.shortLabel}
+                  className={`border-b border-r border-slate-600 px-1 py-1 text-center text-[11px] font-medium ${
+                    d.isOverflow
+                      ? 'bg-slate-600/80 text-sky-200 italic'
+                      : d.isWeekend
+                      ? 'bg-slate-800 text-amber-200'
+                      : 'bg-slate-700 text-slate-100'
+                  }`}
+                >
+                  {d.shortLabel}
+                </th>
+              ))}
+            </tr>
+          </thead>
+
+          <tbody className="divide-y divide-slate-200">
+            {roster.map((member) => {
+              const s = statsById.get(member.id);
+              const isLead = member.role === 'Lead';
+              return (
+                <tr key={member.id} className="group hover:bg-slate-50/70">
+                  {/* Sticky Left: Member */}
+                  <td
+                    className={`sticky left-0 z-20 border-r border-slate-200 px-3 py-1.5 font-semibold text-slate-800 whitespace-nowrap ${
+                      isLead ? 'bg-purple-50/70' : 'bg-white group-hover:bg-slate-50'
+                    }`}
+                  >
+                    {member.name}
+                  </td>
+                  {/* Sticky Left: Location */}
+                  <td
+                    className={`sticky left-[136px] z-20 border-r border-slate-200 px-2 py-1.5 whitespace-nowrap ${
+                      isLead ? 'bg-purple-50/70' : 'bg-white group-hover:bg-slate-50'
+                    }`}
+                  >
+                    <span
+                      className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none ${LOCATION_BADGE_STYLES[member.location]}`}
+                    >
+                      {member.location}
+                    </span>
+                  </td>
+                  {/* Sticky Left: Role */}
+                  <td
+                    className={`sticky left-[228px] z-20 border-r border-slate-300 px-2 py-1.5 whitespace-nowrap sticky-left-shadow ${
+                      isLead ? 'bg-purple-50/70' : 'bg-white group-hover:bg-slate-50'
+                    }`}
+                  >
+                    <span
+                      className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${ROLE_BADGE_STYLES[member.role]}`}
+                    >
+                      {member.role}
+                    </span>
+                  </td>
+
+                  {/* Date Cells */}
+                  {days.map((day) => {
+                    const code = grid[member.id]?.[day.iso] ?? '';
+                    const st = getShiftStyle(code, day.isWeekend);
+                    const isMemberHoliday = holidays[member.location]?.includes(day.iso);
+                    const holRefIso =
+                      code === 'H' ? holidayRefCells?.[member.id]?.[day.iso] : undefined;
+                    const hasAltHolidayRef = Boolean(holRefIso && holRefIso !== day.iso);
+                    const isRedeemedPCO =
+                      code === 'CO' && Boolean(redeemedCOCells?.[member.id]?.[day.iso]);
+                    const isEditing =
+                      activeEditor?.memberId === member.id &&
+                      activeEditor?.dateIso === day.iso;
+
+                    return (
+                      <td
+                        key={day.iso}
+                        onClick={() => {
+                          if (readOnly) return;
+                          setCustomHolRef(
+                            holidayRefCells?.[member.id]?.[day.iso] ?? ''
+                          );
+                          setRedeemHolPCO(true);
+                          setActiveEditor({
+                            memberId: member.id,
+                            dateIso: day.iso,
+                            memberName: member.name,
+                            dateLabel: `${day.dowLabel} ${day.shortLabel}`,
+                          });
+                        }}
+                        title={`${member.name} (${member.location}, ${member.role}) · ${day.dowLabel} ${day.shortLabel}${
+                          isMemberHoliday ? ' · City Holiday' : ''
+                        }${
+                          hasAltHolidayRef && holRefIso
+                            ? ` · Holiday off in lieu of ${formatShortDate(holRefIso)}`
+                            : isRedeemedPCO
+                            ? ' · Comp Off (Redeeming Pending CO)'
+                            : code
+                            ? ` · ${st.description}`
+                            : ' · Blank / Off'
+                        }${readOnly ? '' : ' — click to edit'}`}
+                        className={`relative border-r border-slate-200 px-0.5 py-1 text-center text-[11px] transition select-none ${
+                          readOnly ? '' : 'cursor-pointer hover:brightness-95'
+                        } ${
+                          code
+                            ? st.cellClass
+                            : day.isWeekend
+                            ? 'bg-blue-50/90 text-slate-300'
+                            : 'bg-white text-slate-300'
+                        } ${isEditing ? 'ring-2 ring-inset ring-slate-900 z-10' : ''}`}
+                      >
+                        <div className="flex h-6 items-center justify-center relative">
+                          {hasAltHolidayRef && holRefIso ? (
+                            <div className="flex flex-col items-center justify-center leading-none">
+                              <span>H</span>
+                              <span className="text-[8px] font-medium text-purple-100">
+                                {formatShortDate(holRefIso)}
+                              </span>
+                            </div>
+                          ) : (
+                            <span>{code || ''}</span>
+                          )}
+                          {isRedeemedPCO && (
+                            <span
+                              className="ml-0.5 text-[9px] font-bold text-rose-900"
+                              title="Redeeming Pending CO"
+                            >
+                              •
+                            </span>
+                          )}
+                          {isMemberHoliday && (
+                            <span
+                              className={`absolute -top-0.5 right-0 h-1.5 w-1.5 rounded-full ${CITY_HOLIDAY_COLORS[member.location]}`}
+                              title={`${member.location} holiday`}
+                            />
+                          )}
+                        </div>
+                      </td>
+                    );
+                  })}
+
+                  {/* Sticky Right Summary Columns */}
+                  {showAuditColumns ? (
+                    <>
+                      <td className="sticky right-[290px] z-20 border-l border-r border-slate-300 bg-white px-1 py-1 text-center font-bold text-slate-900 sticky-right-shadow group-hover:bg-slate-50">
+                        {s?.totalShifts ?? 0}
+                      </td>
+                      <td className="sticky right-[232px] z-20 border-r border-slate-200 bg-white px-1 py-1 text-center font-medium text-slate-700 group-hover:bg-slate-50">
+                        {s?.weekendShifts ?? 0}
+                      </td>
+                      <td className="sticky right-[174px] z-20 border-r border-slate-200 bg-white px-1 py-1 text-center font-medium text-slate-700 group-hover:bg-slate-50">
+                        {s?.holidayShifts ?? 0}
+                      </td>
+                      <td className="sticky right-[116px] z-20 border-r border-slate-200 bg-white px-1 py-1 text-center group-hover:bg-slate-50">
+                        {(s?.pendingCO ?? 0) > 0 ? (
+                          <span
+                            className="inline-flex min-w-[1.5rem] justify-center rounded-full bg-rose-100 px-1 py-0.5 text-[10px] font-bold text-rose-700"
+                            title={
+                              s?.carryOverPendingCO
+                                ? `Carry-over: ${s.carryOverPendingCO}, This month net: ${s.monthNetPendingCO}`
+                                : 'Earned this month'
+                            }
+                          >
+                            +{s?.pendingCO}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">0</span>
+                        )}
+                      </td>
+                      <td className="sticky right-[58px] z-20 border-r border-slate-200 bg-white px-1 py-1 text-center font-semibold text-emerald-800 group-hover:bg-slate-50">
+                        {s?.slmSlaCount ?? 0}
+                      </td>
+                      <td className="sticky right-0 z-20 bg-white px-1 py-1 text-center font-semibold text-teal-800 group-hover:bg-slate-50">
+                        {s?.imlIalCount ?? 0}
+                      </td>
+                    </>
+                  ) : (
+                    <td className="sticky right-0 z-20 border-l border-slate-300 bg-white px-1 py-1 text-center sticky-right-shadow group-hover:bg-slate-50">
+                      {(s?.pendingCO ?? 0) > 0 ? (
+                        <span className="inline-flex min-w-[1.5rem] justify-center rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                          +{s?.pendingCO}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">0</span>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
+          </tbody>
+
+          {/* Bottom Coverage Check Rows (Admin/Editor only) */}
+          {showAuditColumns && (
+            <tfoot className="border-t-2 border-slate-300 bg-slate-50 text-[11px]">
+            {/* IM Coverage */}
+            <tr>
+              <td
+                colSpan={3}
+                className="sticky left-0 z-20 border-b border-r border-slate-300 bg-sky-50 px-3 py-1.5 font-semibold text-sky-900 sticky-left-shadow"
+              >
+                IM Count <span className="font-normal text-sky-700">(excl. Lead/NJ)</span>
+              </td>
+              {days.map((d) => {
+                const c = coverageByIso.get(d.iso);
+                const bad = !c || c.imCount === 0 || !c.imHasSME;
+                return (
+                  <td
+                    key={d.iso}
+                    title={
+                      c
+                        ? `IM: ${c.imCount} · SME: ${c.imHasSME ? 'Yes' : 'NO'}${
+                            c.warnings.length ? ` · ${c.warnings.join('; ')}` : ''
+                          }`
+                        : ''
+                    }
+                    className={`border-b border-r border-slate-200 px-1 py-1 text-center font-bold ${
+                      bad
+                        ? 'bg-red-100 text-red-700'
+                        : 'bg-sky-50/70 text-sky-900'
+                    }`}
+                  >
+                    {c?.imCount ?? 0}
+                    {bad && <span className="ml-0.5 text-[9px]">!</span>}
+                  </td>
+                );
+              })}
+              <td colSpan={6} className="sticky right-0 z-20 border-b border-l border-slate-300 bg-slate-100 px-2 py-1 text-center text-[10px] text-slate-500 sticky-right-shadow">
+                Daily Coverage Check
+              </td>
+            </tr>
+
+            {/* IA Coverage */}
+            <tr>
+              <td
+                colSpan={3}
+                className="sticky left-0 z-20 border-b border-r border-slate-300 bg-slate-100 px-3 py-1.5 font-semibold text-slate-800 sticky-left-shadow"
+              >
+                IA Count <span className="font-normal text-slate-500">(excl. Lead/NJ)</span>
+              </td>
+              {days.map((d) => {
+                const c = coverageByIso.get(d.iso);
+                const bad = !c || c.iaCount === 0 || !c.iaHasSME;
+                return (
+                  <td
+                    key={d.iso}
+                    title={
+                      c
+                        ? `IA: ${c.iaCount} · SME: ${c.iaHasSME ? 'Yes' : 'NO'}${
+                            c.warnings.length ? ` · ${c.warnings.join('; ')}` : ''
+                          }`
+                        : ''
+                    }
+                    className={`border-b border-r border-slate-200 px-1 py-1 text-center font-bold ${
+                      bad
+                        ? 'bg-red-100 text-red-700'
+                        : 'bg-slate-100/80 text-slate-800'
+                    }`}
+                  >
+                    {c?.iaCount ?? 0}
+                    {bad && <span className="ml-0.5 text-[9px]">!</span>}
+                  </td>
+                );
+              })}
+              <td colSpan={6} className="sticky right-0 z-20 border-b border-l border-slate-300 bg-slate-100 px-2 py-1 text-center text-[10px] text-slate-500 sticky-right-shadow">
+                SME Required / Shift
+              </td>
+            </tr>
+
+            {/* Gen + Status Row */}
+            <tr>
+              <td
+                colSpan={3}
+                className="sticky left-0 z-20 border-r border-slate-300 bg-indigo-50/70 px-3 py-1.5 font-semibold text-indigo-900 sticky-left-shadow"
+              >
+                Gen / Status
+              </td>
+              {days.map((d) => {
+                const c = coverageByIso.get(d.iso);
+                const hasWarn = (c?.warnings.length ?? 0) > 0;
+                return (
+                  <td
+                    key={d.iso}
+                    title={
+                      hasWarn
+                        ? c?.warnings.join(' | ')
+                        : `OK · Gen: ${c?.genCount ?? 0}${
+                            c?.standbyCount ? ` · Standby: ${c.standbyCount}` : ''
+                          }`
+                    }
+                    className={`border-r border-slate-200 px-1 py-1 text-center ${
+                      hasWarn ? 'bg-red-50' : 'bg-indigo-50/30'
+                    }`}
+                  >
+                    <div className="flex items-center justify-center gap-0.5">
+                      {(c?.genCount ?? 0) > 0 && (
+                        <span className="font-semibold text-indigo-700">{c?.genCount}</span>
+                      )}
+                      {hasWarn ? (
+                        <AlertTriangle className="h-3.5 w-3.5 text-red-600" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                      )}
+                    </div>
+                  </td>
+                );
+              })}
+              <td colSpan={6} className="sticky right-0 z-20 border-l border-slate-300 bg-slate-100 px-2 py-1 text-center text-[10px] font-medium text-slate-600 sticky-right-shadow">
+                {coverage.filter((c) => c.warnings.length > 0).length === 0 ? (
+                  <span className="text-emerald-700 font-semibold">All Days OK</span>
+                ) : (
+                  <span className="text-red-700 font-semibold">
+                    {coverage.filter((c) => c.warnings.length > 0).length} day(s) flagged
+                  </span>
+                )}
+              </td>
+            </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500">
+        <span>
+          Totals reflect in-month calendar days only (italic blue dates are month-end spillover through Sunday).
+        </span>
+        {showAuditColumns && (
+          <span>
+            <strong className="text-rose-700">CO•</strong> redeems Pending CO ·{' '}
+            <strong className="text-purple-700">H + date</strong> marks holiday off for that date
+          </span>
+        )}
+      </div>
+
+      {/* Click-to-Edit Shift Selector Modal / Floating Bar */}
+      {activeEditor && (
+        <div
+          ref={popoverRef}
+          className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-slate-300 bg-white px-4 py-3 shadow-2xl"
+        >
+          <div className="mb-2 flex items-center justify-between gap-6">
+            <div>
+              <span className="text-xs font-semibold text-slate-900">
+                {activeEditor.memberName}
+              </span>
+              <span className="mx-1.5 text-slate-300">•</span>
+              <span className="text-xs font-medium text-slate-600">
+                {activeEditor.dateLabel}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveEditor(null)}
+              className="text-xs font-medium text-slate-400 hover:text-slate-800"
+            >
+              Close (Esc)
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 max-w-[580px]">
+            {ALL_SHIFT_CODES.map((code) => {
+              const st = SHIFT_STYLES[code];
+              const current =
+                grid[activeEditor.memberId]?.[activeEditor.dateIso] ?? '';
+              const isSelected = current === code;
+              return (
+                <button
+                  key={code || 'blank'}
+                  type="button"
+                  onClick={() => {
+                    onCellChange(
+                      activeEditor.memberId,
+                      activeEditor.dateIso,
+                      code
+                    );
+                    setActiveEditor(null);
+                  }}
+                  title={st.description}
+                  className={`rounded-md px-2.5 py-1.5 text-xs transition ${
+                    st.badgeClass
+                  } ${
+                    isSelected
+                      ? 'ring-2 ring-slate-900 ring-offset-1 scale-105'
+                      : 'hover:brightness-95'
+                  }`}
+                >
+                  {code || 'Blank'}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => {
+                onCellChange(
+                  activeEditor.memberId,
+                  activeEditor.dateIso,
+                  'CO',
+                  true
+                );
+                setActiveEditor(null);
+              }}
+              title="Set CO and deduct 1 from Pending CO balance"
+              className="rounded-md border border-rose-400 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100"
+            >
+              CO (Redeem PCO)
+            </button>
+          </div>
+          {/* Give H on this day referencing another holiday date (e.g. 20-Jan marked H for 15-Jan/12-Jan) */}
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-200 pt-2 text-[11px]">
+            <span className="font-semibold text-purple-800">Give H for holiday:</span>
+            {Array.from(
+              new Set([
+                ...holidays.Chennai,
+                ...holidays.Pune,
+                ...holidays.Bangalore,
+              ])
+            )
+              .filter((d) => d !== activeEditor.dateIso)
+              .sort()
+              .map((holIso) => (
+                <button
+                  key={holIso}
+                  type="button"
+                  onClick={() => {
+                    onCellChange(
+                      activeEditor.memberId,
+                      activeEditor.dateIso,
+                      'H',
+                      redeemHolPCO,
+                      holIso
+                    );
+                    setActiveEditor(null);
+                  }}
+                  title={`Mark ${activeEditor.dateLabel} as H in lieu of ${formatShortDate(holIso)}`}
+                  className="rounded bg-purple-100 border border-purple-300 px-2 py-0.5 font-semibold text-purple-900 hover:bg-purple-200"
+                >
+                  H ({formatShortDate(holIso)})
+                </button>
+              ))}
+            <input
+              type="date"
+              value={customHolRef}
+              onChange={(e) => setCustomHolRef(e.target.value)}
+              className="rounded border border-slate-300 px-1.5 py-0.5 text-[11px]"
+              title="Pick any holiday date"
+            />
+            <button
+              type="button"
+              disabled={!customHolRef}
+              onClick={() => {
+                if (!customHolRef) return;
+                onCellChange(
+                  activeEditor.memberId,
+                  activeEditor.dateIso,
+                  'H',
+                  redeemHolPCO,
+                  customHolRef
+                );
+                setActiveEditor(null);
+              }}
+              className="rounded bg-purple-700 px-2 py-0.5 font-semibold text-white hover:bg-purple-800 disabled:opacity-40"
+            >
+              Set H
+            </button>
+            <label className="ml-1 inline-flex items-center gap-1 text-[10px] text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={redeemHolPCO}
+                onChange={(e) => setRedeemHolPCO(e.target.checked)}
+                className="rounded border-slate-300 text-purple-700"
+              />
+              Redeem PCO
+            </label>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

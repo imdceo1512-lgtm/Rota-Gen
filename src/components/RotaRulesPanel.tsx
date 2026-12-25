@@ -1,0 +1,173 @@
+import React from 'react';
+import { BookOpen, Calendar, Clock, ShieldCheck, Users } from 'lucide-react';
+
+export const RotaRulesPanel: React.FC = () => {
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+        <div className="flex items-center gap-2.5">
+          <BookOpen className="h-4 w-4 text-emerald-700" />
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              DB2 / Oracle DBA Rota Rules &amp; Constraints
+            </h2>
+            <p className="text-xs text-slate-500">
+              Active scheduling logic enforced automatically during rota generation and coverage checks
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 p-5 lg:grid-cols-2 text-xs text-slate-700">
+        {/* 1. Team Roles & Eligibility */}
+        <section className="rounded-lg border border-slate-200 bg-slate-50/60 p-4 space-y-2">
+          <div className="flex items-center gap-2 font-semibold text-slate-900 text-sm">
+            <Users className="h-4 w-4 text-indigo-600" />
+            <span>1. Team Roles &amp; Eligibility</span>
+          </div>
+          <ul className="list-disc pl-4 space-y-1.5 leading-relaxed">
+            <li>
+              <strong>Lead:</strong> Fixed strictly to <code>IA</code> on non-holiday weekdays for
+              management duties; excluded from workable coverage counts and never works weekends.
+            </li>
+            <li>
+              <strong>New Joinee (NJ):</strong> Onboarding/shadowing only — assigned weekday{' '}
+              <code>IA</code> (<code>H</code> on city holidays), never works weekends,{' '}
+              <code>STANDBY</code>, Shift Lead, or Alerts, and excluded from workable headcount
+              counts (same as Lead).
+            </li>
+            <li>
+              <strong>SME:</strong> At least <strong>1 SME mandatory</strong> on every shift (
+              <code>IM</code> and <code>IA</code>, weekdays &amp; weekends). <code>SLM</code>{' '}
+              (Morning Shift Lead) is strictly <strong>SME only</strong>.
+            </li>
+            <li>
+              <strong>Mid:</strong> Rotates regular shifts, Alerts (<code>IML</code> /{' '}
+              <code>IAL</code>), and weekends. Eligible for <strong><code>SLA</code></strong> only
+              when another <code>SME</code> is also on <code>IA</code> and enough Alert DBAs
+              remain free for <code>IML</code>/<code>IAL</code> (never <code>SLM</code>).
+            </li>
+            <li>
+              <strong>Junior:</strong> Rotates regular shifts, Alerts (<code>IML</code> /{' '}
+              <code>IAL</code>), and weekend duty (<code>IM</code>, <code>IA</code>,{' '}
+              <code>Gen</code>, <code>IML</code>, <code>IAL</code>).
+            </li>
+            <li>
+              <strong>Sub Junior:</strong> Never scheduled on weekends or <code>STANDBY</code>{' '}
+              (Sat/Sun blank); eligible on weekdays for Alerts (<code>IML</code> /{' '}
+              <code>IAL</code>) and regular <code>IM</code> / <code>IA</code> (never{' '}
+              <code>SLM</code> / <code>SLA</code>).
+            </li>
+          </ul>
+        </section>
+
+        {/* 2. Weekday Shifts & Mandatory Headcount */}
+        <section className="rounded-lg border border-slate-200 bg-slate-50/60 p-4 space-y-2">
+          <div className="flex items-center gap-2 font-semibold text-slate-900 text-sm">
+            <Clock className="h-4 w-4 text-sky-700" />
+            <span>2. Weekday Shifts &amp; Coverage Minimums</span>
+          </div>
+          <ul className="list-disc pl-4 space-y-1.5 leading-relaxed">
+            <li>
+              <strong>Morning (<code>IM</code>):</strong> Mandatory <code>SLM</code> (SME only) +{' '}
+              <code>IML</code> (Mid / Junior / Sub Junior). Default headcount is <strong>2</strong>;
+              admins can toggle to <strong>3 (+IM)</strong>.
+            </li>
+            <li>
+              <strong>Afternoon (<code>IA</code>):</strong> Mandatory <code>SLA</code> +{' '}
+              <code>IAL</code> + <strong>at least 2 plain <code>IA</code></strong> (target{' '}
+              <strong>4 workable DBAs</strong> excluding Lead &amp; New Joinee).
+            </li>
+            <li>
+              <strong>Exception Bargaining:</strong> Under heavy leaves/holidays where fewer than 4
+              workable DBAs remain for Afternoon, <code>IA</code> headcount may drop to 3 (1{' '}
+              <code>IA</code>) or 2 (<code>SLA + IAL</code>) and is explicitly flagged in Coverage
+              Check and Scheduling Notices.
+            </li>
+            <li>
+              <strong>Weekly Continuity:</strong> <code>SLM</code>, <code>SLA</code>,{' '}
+              <code>IML</code>, and <code>IAL</code> holders stay continuous Mon–Fri across each week
+              when available, rotating fairly by cumulative counts and Morning/Afternoon balance.
+            </li>
+          </ul>
+        </section>
+
+        {/* 3. Weekend Rotation & Recovery CO */}
+        <section className="rounded-lg border border-slate-200 bg-slate-50/60 p-4 space-y-2">
+          <div className="flex items-center gap-2 font-semibold text-slate-900 text-sm">
+            <Calendar className="h-4 w-4 text-emerald-700" />
+            <span>3. Weekend Shifts, Standby &amp; Recovery CO</span>
+          </div>
+          <ul className="list-disc pl-4 space-y-1.5 leading-relaxed">
+            <li>
+              <strong>Weekend Modes:</strong> Default <strong>3 people</strong> (<code>IM</code>,{' '}
+              <code>IA</code>, <code>Gen</code> + <code>STANDBY</code> ON), or{' '}
+              <strong>4 people</strong> (<code>IM</code>, <code>IML</code>, <code>IA</code>,{' '}
+              <code>IAL</code> + <code>STANDBY</code> OFF). Non-weekend workers stay blank on Sat/Sun.
+            </li>
+            <li>
+              <strong>Weekday <code>Weekend</code> Status:</strong> Active weekend DBAs have Mon–Fri of
+              that week marked <code>Weekend</code> (counted as working shifts in Total Shifts), do
+              not receive default city holidays (<code>H</code>), and cannot hold Morning weekday
+              roles. Any off/leave on their Mon–Fri is flagged.
+            </li>
+            <li>
+              <strong>Weekend Spacing &amp; Eligibility:</strong> No continuous weekends or
+              consecutive <code>STANDBY</code> (targets <strong>1 every 2–3 weekends</strong>{' '}
+              across months). DBAs with &ge;2 weekday offs or unavailable on Wed/Thu are deferred to
+              fallback only.
+            </li>
+            <li>
+              <strong>Staggered Next-Week <code>CO</code>:</strong> Weekend workers receive 2
+              consecutive <code>CO</code> days the next week (<code>Mon–Tue</code> to{' '}
+              <code>Thu–Fri</code>). If the following week is packed with leaves, unrequested{' '}
+              <code>CO</code> days are deferred to <code>Pending CO</code> instead of breaking
+              weekday coverage.
+            </li>
+            <li>
+              <strong>Extreme No-Go Overrides:</strong> Afternoon-only (<code>SLA</code>,{' '}
+              <code>IAL</code>, <code>IA</code>) on non-Thursday weekdays (strictly blocked on
+              Thursdays and all Morning roles), requiring admin approval.
+            </li>
+          </ul>
+        </section>
+
+        {/* 4. Holidays, Leaves, Fairness & Publishing */}
+        <section className="rounded-lg border border-slate-200 bg-slate-50/60 p-4 space-y-2">
+          <div className="flex items-center gap-2 font-semibold text-slate-900 text-sm">
+            <ShieldCheck className="h-4 w-4 text-rose-600" />
+            <span>4. Holidays, Pending CO, Fairness &amp; Access</span>
+          </div>
+          <ul className="list-disc pl-4 space-y-1.5 leading-relaxed">
+            <li>
+              <strong>Holiday Coverage Rule:</strong> Non-holiday cities cover shifts first. Holidays
+              (<code>H</code>) are granted to unscheduled holiday-city DBAs <strong>only after</strong>{' '}
+              all mandatory shift roles and headcounts are met (<code>CL</code>/<code>CO</code>{' '}
+              requests on holidays also default to <code>H</code>).
+            </li>
+            <li>
+              <strong>Holiday Credits &amp; Alternate H Tagging:</strong> Working any active
+              shift—or working the <code>Weekend</code> role on a weekday city holiday without an
+              off—counts as a worked Holiday shift and grants <strong>+1 Pending CO</strong>.
+              When an <code>H</code> off is granted on another day (e.g. <code>20-Jan</code> for{' '}
+              <code>12-Jan</code>), the cell displays <code>H</code> with the small reference
+              holiday date and can redeem Pending CO.
+            </li>
+            <li>
+              <strong>Leave Types &amp; Mixed Requests:</strong> Supports <code>CL</code>,{' '}
+              <code>FL</code>, <code>SL</code>, <code>CO</code>, <code>Redeem Pending CO</code>, and{' '}
+              <code>Mixed (Auto: H &rarr; PCO &rarr; CL)</code> with preceding-weekend &amp;
+              explicit-CO pairing.
+            </li>
+            <li>
+              <strong>Fairness &amp; Multi-Month Carry-Over:</strong> Cumulative Shifts, Weekends,
+              Holidays, Pending CO, <code>SLM/SLA</code>, <code>IML/IAL</code>, <code>IM/IA</code>{' '}
+              split, and <code>STANDBY</code> carry across months. Imbalances are auto-flagged under{' '}
+              <strong>Fairness</strong>.
+            </li>
+            <li>
+              <strong>Draft vs Publish &amp; Access:</strong> Authorized Editors manage Drafts, click{' '}
+              <strong>Final Publish</strong> to lock regeneration, and use explicit{' '}
+              <strong>Manual Edit</strong> mode for ad-hoc cell changes (without unpublishing). On
+              emergencies requiring full input edits or re-generation,{' '}
+              <strong>Force Unpublish (Emergency)</strong> unlocks a P

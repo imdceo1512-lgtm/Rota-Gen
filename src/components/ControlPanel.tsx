@@ -1,0 +1,1062 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Calendar,
+  CalendarOff,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  FileSpreadsheet,
+  Download,
+  MapPin,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  X,
+  Shield,
+  Lock,
+  Unlock,
+  CheckCircle2,
+} from 'lucide-react';
+import { LOCATIONS, LOCATION_BADGE_STYLES, MONTH_NAMES } from '../constants';
+import {
+  HolidayMap,
+  LeaveRequest,
+  LeaveRequestType,
+  Location,
+  MemberStats,
+  RotaGrid,
+  TeamMember,
+  WeekendConfig,
+} from '../types';
+import { addDaysIso, expandDateRange, formatShortDate, pad2 } from '../utils/dateUtils';
+
+function formatDateRangesSummary(dates: string[]): string {
+  const sorted = Array.from(new Set(dates)).sort();
+  if (sorted.length === 0) return '';
+  const groups: Array<[string, string]> = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    if (cur === addDaysIso(prev, 1)) {
+      prev = cur;
+    } else {
+      groups.push([start, prev]);
+      start = cur;
+      prev = cur;
+    }
+  }
+  groups.push([start, prev]);
+  const text = groups
+    .map(([s, e]) => (s === e ? formatShortDate(s) : `${formatShortDate(s)}–${formatShortDate(e)}`))
+    .join(', ');
+  return sorted.length === 1 ? text : `${text} (${sorted.length}d)`;
+}
+
+interface ControlPanelProps {
+  year: number;
+  monthIndex: number;
+  maxDateIso: string;
+  onChangeMonthYear: (year: number, monthIndex: number) => void;
+  morningHeadcount: 2 | 3;
+  onChangeMorningHeadcount: (count: 2 | 3) => void;
+  roster: TeamMember[];
+  stats: MemberStats[];
+  holidays: HolidayMap;
+  grid: RotaGrid;
+  redeemedCOCells?: Record<string, Record<string, boolean>>;
+  onAddHoliday: (location: Location, dateIso: string) => void;
+  onAddHolidayAll: (dateIso: string) => void;
+  onRemoveHoliday: (location: Location, dateIso: string) => void;
+  leaveRequests: LeaveRequest[];
+  onAddLeaveRequest: (req: Omit<LeaveRequest, 'id'>) => void;
+  onUpdateLeaveRequest: (id: string, req: Omit<LeaveRequest, 'id'>) => void;
+  onRemoveLeaveRequest: (id: string) => void;
+  weekends: WeekendConfig[];
+  onUpdateWeekend: (id: string, patch: Partial<WeekendConfig>) => void;
+  onGenerate: () => void;
+  onReset: () => void;
+  onExportExcel: () => void;
+  onExportCsv: () => void;
+  hasGenerated: boolean;
+  generatedAt?: string;
+  isPublished: boolean;
+  publishedAt?: string;
+  publishedBy?: string;
+  onPublish: () => void;
+  onRequestForceUnpublish: () => void;
+  isEditMode: boolean;
+  unsavedEditCount: number;
+  onToggleEditMode: () => void;
+  onSaveManualEdits: () => void;
+  onCancelManualEdits: () => void;
+}
+
+const YEAR_OPTIONS = [2025, 2026, 2027, 2028, 2029];
+
+export const ControlPanel: React.FC<ControlPanelProps> = ({
+  year,
+  monthIndex,
+  maxDateIso,
+  onChangeMonthYear,
+  morningHeadcount,
+  onChangeMorningHeadcount,
+  roster,
+  stats,
+  holidays,
+  grid,
+  redeemedCOCells,
+  onAddHoliday,
+  onAddHolidayAll,
+  onRemoveHoliday,
+  leaveRequests,
+  onAddLeaveRequest,
+  onUpdateLeaveRequest,
+  onRemoveLeaveRequest,
+  weekends,
+  onUpdateWeekend,
+  onGenerate,
+  onReset,
+  onExportExcel,
+  onExportCsv,
+  hasGenerated,
+  generatedAt,
+  isPublished,
+  publishedAt,
+  publishedBy,
+  onPublish,
+  onRequestForceUnpublish,
+  isEditMode,
+  unsavedEditCount,
+  onToggleEditMode,
+  onSaveManualEdits,
+  onCancelManualEdits,
+}) => {
+  const [expanded, setExpanded] = useState(true);
+  const pendingGenSnapshotRef = useRef<string | null>(null);
+  const [genFeedback, setGenFeedback] = useState<{ text: string; changed: boolean } | null>(null);
+
+  const monthMin = `${year}-${pad2(monthIndex + 1)}-01`;
+  const monthMax = maxDateIso;
+
+  // Local holiday picker state per city + All Locations
+  const [allHolDate, setAllHolDate] = useState<string>('');
+  const [holInput, setHolInput] = useState<Record<Location, string>>({
+    Chennai: '',
+    Pune: '',
+    Bangalore: '',
+  });
+
+  // Local leave request form state
+  const [leaveMemberId, setLeaveMemberId] = useState<string>(roster[0]?.id ?? '');
+  const [leaveStart, setLeaveStart] = useState<string>(monthMin);
+  const [leaveEnd, setLeaveEnd] = useState<string>('');
+  const [leaveType, setLeaveType] = useState<LeaveRequestType>('CL');
+  const [holidayRefDate, setHolidayRefDate] = useState<string>('');
+  const [editingLeaveId, setEditingLeaveId] = useState<string | null>(null);
+  const [editingCustomDates, setEditingCustomDates] = useState<string[] | null>(null);
+
+  // Reset date pickers whenever Month/Year changes so no stale dates carry across months
+  useEffect(() => {
+    setLeaveStart(monthMin);
+    setLeaveEnd('');
+    setHolidayRefDate('');
+    setEditingLeaveId(null);
+    setEditingCustomDates(null);
+    setAllHolDate('');
+    setHolInput({ Chennai: '', Pune: '', Bangalore: '' });
+    setGenFeedback(null);
+    pendingGenSnapshotRef.current = null;
+  }, [monthMin]);
+
+  useEffect(() => {
+    if (!generatedAt || pendingGenSnapshotRef.current === null) return;
+    const changed = pendingGenSnapshotRef.current !== JSON.stringify(grid);
+    pendingGenSnapshotRef.current = null;
+    const timeStr = new Date(generatedAt).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    setGenFeedback({
+      changed,
+      text: changed
+        ? `Generated at ${timeStr} — schedule updated`
+        : `Re-generated at ${timeStr} — identical inputs (no schedule changes)`,
+    });
+  }, [generatedAt, grid]);
+
+  useEffect(() => {
+    if (!genFeedback) return;
+    const timer = window.setTimeout(() => setGenFeedback(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [genFeedback]);
+
+  const handleGenerateClick = () => {
+    pendingGenSnapshotRef.current = JSON.stringify(grid);
+    onGenerate();
+  };
+
+  // Guard against deleted member remaining selected
+  const validLeaveMemberId = roster.some((m) => m.id === leaveMemberId)
+    ? leaveMemberId
+    : roster[0]?.id ?? '';
+
+  const selectedMemberStat = stats.find((s) => s.memberId === validLeaveMemberId);
+  const rawPendingCO = selectedMemberStat?.pendingCO ?? 0;
+  // Only subtract un-applied queued Redeem Pending CO weekday dates (not weekends/holidays, and not dates already redeemed in grid!)
+  const memberObj = roster.find((m) => m.id === validLeaveMemberId);
+  const queuedRedeemCount = leaveRequests
+    .filter(
+      (r) =>
+        r.memberId === validLeaveMemberId &&
+        (r.type === 'Redeem Pending CO' ||
+          (r.type === 'Holiday Off (H)' && Boolean(r.holidayRefDate)))
+    )
+    .reduce((sum, r) => {
+      let unapplied = 0;
+      for (const iso of r.dates) {
+        const dt = new Date(`${iso}T00:00:00`);
+        const dow = dt.getDay();
+        if (dow === 0 || dow === 6) continue;
+        if (memberObj && holidays[memberObj.location]?.includes(iso)) continue;
+        const alreadyCounted =
+          (grid[validLeaveMemberId]?.[iso] === 'CO' ||
+            grid[validLeaveMemberId]?.[iso] === 'H') &&
+          Boolean(redeemedCOCells?.[validLeaveMemberId]?.[iso]);
+        if (!alreadyCounted) unapplied++;
+      }
+      return sum + unapplied;
+    }, 0);
+  const selectedPendingCO = Math.max(0, rawPendingCO - queuedRedeemCount);
+
+  const inputsLocked = isPublished || isEditMode;
+
+  const handleAddHolidayClick = (loc: Location) => {
+    if (inputsLocked) return;
+    const val = holInput[loc];
+    if (!val) return;
+    onAddHoliday(loc, val);
+    setHolInput((prev) => ({ ...prev, [loc]: '' }));
+  };
+
+  const handleAddAllHolidaysClick = () => {
+    if (inputsLocked || !allHolDate) return;
+    onAddHolidayAll(allHolDate);
+    setAllHolDate('');
+  };
+
+  const startEditingLeave = (req: LeaveRequest) => {
+    if (inputsLocked) return;
+    const sorted = Array.from(new Set(req.dates)).sort();
+    const span =
+      sorted.length > 0 ? expandDateRange(sorted[0], sorted[sorted.length - 1]) : [];
+    const isContiguous = span.length === sorted.length;
+
+    setEditingLeaveId(req.id);
+    setLeaveMemberId(req.memberId);
+    setLeaveType(req.type);
+    setHolidayRefDate(req.holidayRefDate ?? '');
+    setLeaveStart(sorted[0] ?? monthMin);
+    setLeaveEnd(sorted.length > 1 ? sorted[sorted.length - 1] : '');
+    setEditingCustomDates(isContiguous ? null : sorted);
+  };
+
+  const cancelEditingLeave = () => {
+    setEditingLeaveId(null);
+    setEditingCustomDates(null);
+    setLeaveStart(monthMin);
+    setLeaveEnd('');
+    setHolidayRefDate('');
+    setLeaveType('CL');
+  };
+
+  const handleAddDatesToCustomEdit = () => {
+    if (!editingCustomDates || !leaveStart) return;
+    const extra = expandDateRange(leaveStart, leaveEnd || leaveStart);
+    const merged = Array.from(new Set([...editingCustomDates, ...extra])).sort();
+    setEditingCustomDates(merged);
+  };
+
+  const handleAddLeaveSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (inputsLocked) return;
+    if (!validLeaveMemberId) return;
+
+    if (editingLeaveId) {
+      const dates = editingCustomDates
+        ? editingCustomDates
+        : leaveStart
+        ? expandDateRange(leaveStart, leaveEnd || leaveStart)
+        : [];
+      if (dates.length === 0) return;
+      onUpdateLeaveRequest(editingLeaveId, {
+        memberId: validLeaveMemberId,
+        dates,
+        type: leaveType,
+        holidayRefDate:
+          leaveType === 'Holiday Off (H)' && holidayRefDate ? holidayRefDate : undefined,
+      });
+      cancelEditingLeave();
+      return;
+    }
+
+    if (!leaveStart) return;
+    const dates = expandDateRange(leaveStart, leaveEnd || leaveStart);
+    if (dates.length === 0) return;
+    onAddLeaveRequest({
+      memberId: validLeaveMemberId,
+      dates,
+      type: leaveType,
+      holidayRefDate:
+        leaveType === 'Holiday Off (H)' && holidayRefDate ? holidayRefDate : undefined,
+    });
+    setLeaveEnd('');
+    setHolidayRefDate('');
+  };
+
+  const stepMonth = (delta: number) => {
+    const dt = new Date(year, monthIndex + delta, 1);
+    onChangeMonthYear(dt.getFullYear(), dt.getMonth());
+  };
+
+  const yearOptions = Array.from(
+    new Set([...YEAR_OPTIONS, year])
+  ).sort((a, b) => a - b);
+
+  const memberNameById = new Map(roster.map((m) => [m.id, m.name]));
+
+  const totalHolidays =
+    holidays.Chennai.length + holidays.Pune.length + holidays.Bangalore.length;
+
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+      {/* Top Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Month / Year selector with Previous / Next buttons */}
+          <div className="flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-1.5 py-1 shadow-xs">
+            <button
+              type="button"
+              onClick={() => stepMonth(-1)}
+              className="rounded p-1 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              title="Previous Month"
+              aria-label="Previous Month"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <Calendar className="h-4 w-4 text-slate-500 ml-0.5" />
+            <select
+              aria-label="Month"
+              value={monthIndex}
+              onChange={(e) => onChangeMonthYear(year, Number(e.target.value))}
+              className="bg-transparent text-sm font-semibold text-slate-900 focus:outline-none"
+            >
+              {MONTH_NAMES.map((m, idx) => (
+                <option key={m} value={idx}>
+                  {m}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Year"
+              value={year}
+              onChange={(e) => onChangeMonthYear(Number(e.target.value), monthIndex)}
+              className="border-l border-slate-200 bg-transparent pl-2 text-sm font-semibold text-slate-900 focus:outline-none"
+            >
+              {yearOptions.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => stepMonth(1)}
+              className="rounded p-1 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              title="Next Month"
+              aria-label="Next Month"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs shadow-xs">
+            <span className="font-medium text-slate-600">Morning:</span>
+            <button
+              type="button"
+              disabled={inputsLocked}
+              onClick={() => onChangeMorningHeadcount(2)}
+              className={`rounded px-2 py-0.5 font-semibold transition disabled:opacity-50 ${
+                morningHeadcount === 2
+                  ? 'bg-sky-700 text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+              title="Default: 2 per morning (SLM + IML)"
+            >
+              2 (SLM+IML)
+            </button>
+            <button
+              type="button"
+              disabled={inputsLocked}
+              onClick={() => onChangeMorningHeadcount(3)}
+              className={`rounded px-2 py-0.5 font-semibold transition disabled:opacity-50 ${
+                morningHeadcount === 3
+                  ? 'bg-sky-700 text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+              title="3 per morning (SLM + IML + IM)"
+            >
+              3 (+IM)
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setExpanded((e) => !e)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            <span>{expanded ? 'Hide Inputs' : 'Show Inputs'}</span>
+            <span className="ml-1 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+              {totalHolidays} hol · {leaveRequests.length} leave · {weekends.length} wknd
+            </span>
+          </button>
+        </div>
+
+        {/* Action Buttons */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Status Badge */}
+          {hasGenerated && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide ${
+                  isPublished
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    : 'border-amber-300 bg-amber-50 text-amber-800'
+                }`}
+                title={
+                  isPublished
+                    ? `Published${publishedBy ? ` by ${publishedBy}` : ''}${
+                        publishedAt ? ` on ${new Date(publishedAt).toLocaleString()}` : ''
+                      }`
+                    : 'Draft mode'
+                }
+              >
+                {isPublished ? (
+                  <>
+                    <Lock className="h-3 w-3" /> Published
+                  </>
+                ) : (
+                  'Draft'
+                )}
+              </span>
+              {generatedAt && (
+                <span className="text-[11px] font-medium text-slate-500">
+                  Generated{' '}
+                  {new Date(generatedAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })}
+                </span>
+              )}
+              {genFeedback && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                    genFeedback.changed
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-sky-200 bg-sky-50 text-sky-800'
+                  }`}
+                >
+                  <CheckCircle2 className="h-3 w-3" />
+                  {genFeedback.text}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Step 1: Generate (Draft) vs Step 2: Final Publish */}
+          {!isPublished && (
+            <>
+              <button
+                type="button"
+                onClick={handleGenerateClick}
+                disabled={isEditMode}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-800 disabled:opacity-45"
+                title="Generate or regenerate draft rota"
+              >
+                <Sparkles className="h-4 w-4" />
+                {hasGenerated ? 'Re-Generate Draft' : 'Generate Rota'}
+              </button>
+
+              {hasGenerated && (
+                <button
+                  type="button"
+                  onClick={onPublish}
+                  disabled={isEditMode}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-700 px-3.5 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-800 disabled:opacity-45"
+                  title="Publish final rota and lock regeneration. Manual edits will still be available via Edit Mode."
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  Final Publish
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onReset}
+                disabled={isEditMode}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-45"
+                title="Clear current draft grid and reset requests"
+              >
+                <RotateCcw className="h-4 w-4" />
+                Reset Draft
+              </button>
+            </>
+          )}
+
+          {/* Explicit Manual Edit Mode toggle / Save / Cancel */}
+          {hasGenerated &&
+            (isEditMode ? (
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1">
+                <span className="text-[11px] font-semibold text-amber-900">
+                  Editing{unsavedEditCount > 0 ? ` (${unsavedEditCount})` : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={onSaveManualEdits}
+                  className="rounded-md bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-800"
+                >
+                  Save Changes
+                </button>
+                <button
+                  type="button"
+                  onClick={onCancelManualEdits}
+                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onToggleEditMode}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-100"
+                title="Enable manual click-to-edit mode for adhoc, emergency, SL, or FL changes"
+              >
+                Manual Edit
+              </button>
+            ))}
+
+          {hasGenerated && isPublished && !isEditMode && (
+            <button
+              type="button"
+              onClick={onRequestForceUnpublish}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100"
+              title="Emergency unlock: revert Final Publish back to Draft to edit holidays, leaves, weekends, or re-generate"
+            >
+              <Unlock className="h-3.5 w-3.5" />
+              Force Unpublish (Emergency)
+            </button>
+          )}
+
+          <div className="flex items-center overflow-hidden rounded-lg border border-slate-300 bg-white">
+            <button
+              type="button"
+              onClick={onExportExcel}
+              disabled={!hasGenerated}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-45"
+              title="Download multi-sheet Excel workbook (.xlsx)"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              Export .xlsx
+            </button>
+            <button
+              type="button"
+              onClick={onExportCsv}
+              disabled={!hasGenerated}
+              className="inline-flex items-center gap-1 border-l border-slate-200 px-2.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+              title="Download CSV"
+            >
+              <Download className="h-3.5 w-3.5" />
+              CSV
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Expandable Pre-Generation Inputs */}
+      {expanded && (
+        <fieldset
+          disabled={inputsLocked}
+          className={`grid grid-cols-1 divide-y divide-slate-200 lg:grid-cols-3 lg:divide-x lg:divide-y-0 ${
+            isPublished ? 'opacity-65' : ''
+          }`}
+        >
+          {/* 1. Location-Wise Holidays */}
+          <div className="p-4">
+            <div className="mb-3 flex items-center gap-2">
+              <MapPin className="h-4 w-4 text-orange-600" />
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                Location-Wise Holidays
+              </h3>
+            </div>
+            {/* All Locations quick add */}
+            <div className="mb-3 flex items-center gap-2 rounded-lg border border-orange-200 bg-orange-50/60 p-2">
+              <span className="inline-flex w-20 justify-center rounded-full border border-orange-300 bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-800">
+                All Cities
+              </span>
+              <input
+                type="date"
+                min={monthMin}
+                max={monthMax}
+                value={allHolDate}
+                onChange={(e) => setAllHolDate(e.target.value)}
+                className="flex-1 rounded-md border border-orange-200 bg-white px-2 py-1 text-xs focus:border-orange-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleAddAllHolidaysClick}
+                disabled={!allHolDate}
+                className="inline-flex h-7 items-center gap-1 rounded-md bg-orange-600 px-2 text-[11px] font-semibold text-white hover:bg-orange-700 disabled:opacity-40"
+                title="Add holiday to Chennai, Pune, and Bangalore at once"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                All
+              </button>
+            </div>
+            <div className="space-y-3">
+              {LOCATIONS.map((loc) => {
+                const dates = holidays[loc];
+                return (
+                  <div key={loc} className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`inline-flex w-20 justify-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${LOCATION_BADGE_STYLES[loc]}`}
+                      >
+                        {loc}
+                      </span>
+                      <input
+                        type="date"
+                        min={monthMin}
+                        max={monthMax}
+                        value={holInput[loc]}
+                        onChange={(e) =>
+                          setHolInput((prev) => ({ ...prev, [loc]: e.target.value }))
+                        }
+                        className="flex-1 rounded-md border border-slate-300 px-2 py-1 text-xs focus:border-emerald-600 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleAddHolidayClick(loc)}
+                        disabled={!holInput[loc]}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                        title={`Add ${loc} holiday`}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    {dates.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pl-[88px]">
+                        {dates.map((iso) => (
+                          <span
+                            key={iso}
+                            className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                          >
+                            {formatShortDate(iso)}
+                            <button
+                              type="button"
+                              disabled={inputsLocked}
+                              onClick={() => onRemoveHoliday(loc, iso)}
+                              className="text-slate-400 hover:text-red-600 disabled:opacity-30"
+                              title="Remove holiday"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 2. Leave & Comp-Off Requests */}
+          <div className="p-4">
+            <div className="mb-3 flex items-center gap-2">
+              <CalendarOff className="h-4 w-4 text-rose-600" />
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                Leave &amp; Comp-Off Requests
+              </h3>
+            </div>
+            <form
+              onSubmit={handleAddLeaveSubmit}
+              className={`space-y-2.5 ${
+                editingLeaveId
+                  ? 'rounded-lg border border-indigo-300 bg-indigo-50/40 p-2.5'
+                  : ''
+              }`}
+            >
+              {editingLeaveId && (
+                <div className="flex items-center justify-between text-[11px] font-semibold text-indigo-800">
+                  <span>Editing selected leave / comp-off request</span>
+                  <button
+                    type="button"
+                    onClick={cancelEditingLeave}
+                    className="text-slate-500 hover:text-slate-800"
+                  >
+                    Cancel edit
+                  </button>
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-0.5 block text-[11px] text-slate-500">Member</label>
+                  <select
+                    value={validLeaveMemberId}
+                    onChange={(e) => setLeaveMemberId(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs focus:border-emerald-600 focus:outline-none"
+                  >
+                    {roster.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({m.role})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-0.5 block text-[11px] text-slate-500">Type</label>
+                  <select
+                    value={leaveType}
+                    onChange={(e) => setLeaveType(e.target.value as LeaveRequestType)}
+                    className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs focus:border-emerald-600 focus:outline-none"
+                  >
+                    <option value="CL">CL (Casual Leave)</option>
+                    <option value="FL">FL (Flexi Leave)</option>
+                    <option value="SL">SL (Sick Leave)</option>
+                    <option value="CO">CO (Comp Off)</option>
+                    <option value="Redeem Pending CO">Redeem Pending CO</option>
+                    <option value="Mixed (Auto)">Mixed (Auto: H → PCO → CL)</option>
+                    <option value="Holiday Off (H)">Holiday Off (H for another date)</option>
+                  </select>
+                </div>
+              </div>
+              {leaveType === 'Holiday Off (H)' && (
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-purple-200 bg-purple-50/70 px-2.5 py-1.5 text-[11px]">
+                  <span className="font-semibold text-purple-900">For Holiday Date:</span>
+                  {Array.from(
+                    new Set([
+                      ...holidays.Chennai,
+                      ...holidays.Pune,
+                      ...holidays.Bangalore,
+                    ])
+                  )
+                    .sort()
+                    .map((iso) => (
+                      <button
+                        key={iso}
+                        type="button"
+                        onClick={() => setHolidayRefDate(iso)}
+                        className={`rounded border px-1.5 py-0.5 font-medium ${
+                          holidayRefDate === iso
+                            ? 'border-purple-700 bg-purple-700 text-white'
+                            : 'border-purple-300 bg-white text-purple-900 hover:bg-purple-100'
+                        }`}
+                      >
+                        {formatShortDate(iso)}
+                      </button>
+                    ))}
+                  <input
+                    type="date"
+                    value={holidayRefDate}
+                    onChange={(e) => setHolidayRefDate(e.target.value)}
+                    className="rounded border border-purple-300 bg-white px-1.5 py-0.5 text-[11px]"
+                    title="Original holiday date this off replaces"
+                  />
+                </div>
+              )}
+              <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+                <div>
+                  <label className="mb-0.5 block text-[11px] text-slate-500">From</label>
+                  <input
+                    type="date"
+                    min={monthMin}
+                    max={monthMax}
+                    value={leaveStart}
+                    onChange={(e) => {
+                      const nextStart = e.target.value;
+                      setLeaveStart(nextStart);
+                      if (leaveEnd && nextStart && leaveEnd < nextStart) {
+                        setLeaveEnd('');
+                      }
+                    }}
+                    className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-0.5 block text-[11px] text-slate-500">To (optional)</label>
+                  <input
+                    type="date"
+                    min={leaveStart || monthMin}
+                    max={monthMax}
+                    value={leaveEnd}
+                    onChange={(e) => setLeaveEnd(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+                <div className="flex items-center gap-1">
+                  {editingCustomDates ? (
+                    <button
+                      type="button"
+                      onClick={handleAddDatesToCustomEdit}
+                      className="inline-flex h-[26px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                      title="Include selected From–To date(s) in custom date list"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Dates
+                    </button>
+                  ) : null}
+                  <button
+                    type="submit"
+                    className={`inline-flex h-[26px] items-center gap-1 rounded-md px-2.5 text-xs font-medium text-white ${
+                      editingLeaveId
+                        ? 'bg-indigo-700 hover:bg-indigo-800'
+                        : 'bg-slate-800 hover:bg-slate-900'
+                    }`}
+                  >
+                    {editingLeaveId ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" />
+                        Save
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="h-3.5 w-3.5" />
+                        Add
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+              {editingCustomDates && (
+                <div className="rounded-md border border-indigo-200 bg-white p-2 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] text-slate-500">
+                    <span>Selected non-contiguous dates ({editingCustomDates.length}d):</span>
+                    <button
+                      type="button"
+                      onClick={() => setEditingCustomDates(null)}
+                      className="font-semibold text-indigo-700 hover:underline"
+                    >
+                      Switch to From–To span
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {editingCustomDates.map((iso) => (
+                      <span
+                        key={iso}
+                        className="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-medium text-indigo-800"
+                      >
+                        {formatShortDate(iso)}
+                        {editingCustomDates.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingCustomDates((prev) =>
+                                prev ? prev.filter((d) => d !== iso) : null
+                              )
+                            }
+                            className="text-indigo-400 hover:text-red-600"
+                            title="Remove date"
+                          >
+                            <X className="h-2.5 w-2.5" />
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {/* Pending CO check helper when requesting CO / Redeem Pending CO / Mixed */}
+              {(leaveType === 'CO' ||
+                leaveType === 'Redeem Pending CO' ||
+                leaveType === 'Mixed (Auto)') && (
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
+                    selectedPendingCO > 0
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : 'border-amber-200 bg-amber-50 text-amber-900'
+                  }`}
+                >
+                  <span>
+                    {selectedMemberStat?.name ?? 'Member'} Pending CO:{' '}
+                    <strong>{selectedPendingCO > 0 ? `+${selectedPendingCO}` : '0'}</strong>
+                    {leaveType === 'Mixed (Auto)' ? (
+                      <span className="ml-1 text-slate-600">
+                        — auto-splits Holidays (H) → Pending CO → CL
+                      </span>
+                    ) : (
+                      selectedPendingCO === 0 && (
+                        <span className="ml-1 text-amber-700">
+                          — consider adjusting a weekend shift, Mixed (Auto), or CL
+                        </span>
+                      )
+                    )}
+                  </span>
+                  {selectedPendingCO > 0 && leaveType === 'CO' && (
+                    <button
+                      type="button"
+                      onClick={() => setLeaveType('Redeem Pending CO')}
+                      className="rounded bg-emerald-700 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-800"
+                    >
+                      Redeem Pending CO
+                    </button>
+                  )}
+                </div>
+              )}
+            </form>
+
+            {/* Existing Requests */}
+            <div className="mt-3 max-h-36 space-y-1.5 overflow-y-auto pr-1">
+              {leaveRequests.length === 0 ? (
+                <p className="text-[11px] text-slate-400 italic">No leave requests added yet.</p>
+              ) : (
+                leaveRequests.map((req) => (
+                  <div
+                    key={req.id}
+                    className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1 text-xs ${
+                      editingLeaveId === req.id
+                        ? 'border-indigo-400 bg-indigo-50/70'
+                        : 'border-slate-200 bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <span className="font-semibold text-slate-800">
+                        {memberNameById.get(req.memberId) ?? 'Unknown'}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          req.type === 'CL'
+                            ? 'bg-red-800 text-white'
+                            : req.type === 'FL'
+                            ? 'bg-fuchsia-100 text-fuchsia-800 border border-fuchsia-300'
+                            : req.type === 'SL'
+                            ? 'bg-orange-200 text-orange-900 border border-orange-300'
+                            : req.type === 'Mixed (Auto)'
+                            ? 'bg-indigo-100 text-indigo-800 border border-indigo-300'
+                            : req.type === 'Holiday Off (H)'
+                            ? 'bg-purple-600 text-white'
+                            : req.type === 'Redeem Pending CO'
+                            ? 'bg-rose-200 text-rose-900'
+                            : 'bg-rose-100 text-rose-700'
+                        }`}
+                      >
+                        {req.type === 'Holiday Off (H)' && req.holidayRefDate
+                          ? `H (${formatShortDate(req.holidayRefDate)})`
+                          : req.type}
+                      </span>
+                      <span className="text-[11px] text-slate-500 truncate">
+                        {formatDateRangesSummary(req.dates)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={inputsLocked}
+                        onClick={() => startEditingLeave(req)}
+                        className="text-slate-400 hover:text-indigo-700 disabled:opacity-30"
+                        title="Edit request"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={inputsLocked}
+                        onClick={() => {
+                          if (editingLeaveId === req.id) cancelEditingLeave();
+                          onRemoveLeaveRequest(req.id);
+                        }}
+                        className="text-slate-400 hover:text-red-600 disabled:opacity-30"
+                        title="Remove request"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* 3. Per-Week Weekend Configuration */}
+          <div className="p-4">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Shield className="h-4 w-4 text-indigo-600" />
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                  Per-Week Weekend Configuration
+                </h3>
+              </div>
+              {weekends.some((w) => w.mode !== 'reduced' || !w.enableStandby) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    weekends.forEach((w) =>
+                      onUpdateWeekend(w.id, { mode: 'reduced', enableStandby: true })
+                    )
+                  }
+                  className="text-[10px] font-semibold text-indigo-700 hover:underline"
+                  title="Reset all weekends to default 3 (IM/IA/Gen) + STANDBY ON"
+                >
+                  Reset All to 3
+                </button>
+              )}
+            </div>
+            <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+              {weekends.map((wk) => (
+                <div
+                  key={wk.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+                >
+                  <span className="text-xs font-semibold text-slate-800 min-w-[74px]">
+                    {wk.label}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <div className="inline-flex overflow-hidden rounded-md border border-slate-300 bg-white text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateWeekend(wk.id, { mode: 'reduced', enableStandby: true })
+                        }
+                        className={`px-2 py-0.5 font-medium transition ${
+                          wk.mode === 'reduced'
+                            ? 'bg-indigo-700 text-white'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                        title="Default 3 people: IM, IA, Gen (Standby ON by default)"
+                      >
+                        3 (IM/IA/Gen)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateWeekend(wk.id, { mode: 'normal', enableStandby: false })
+                        }
+                        className={`border-l border-slate-300 px-2 py-0.5 font-medium transition ${
+                          wk.mode === 'normal'
+                            ? 'bg-slate-800 text-white'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                        title="4 people: IM, IML, IA, IAL (No Standby by default)"
+                      >
+                        4 (IM/IML/IA/IAL)
+                      </button>
+                    </div>
+                    <label
+                      className="inline-flex cursor-pointer items-

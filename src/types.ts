@@ -1,0 +1,227 @@
+export type Location = 'Chennai' | 'Pune' | 'Bangalore';
+export type Role = 'Lead' | 'SME' | 'Mid' | 'Junior' | 'Sub Junior' | 'New Joinee';
+
+export type ShiftCode =
+  | ''
+  | 'IM'
+  | 'IA'
+  | 'SLM'
+  | 'SLA'
+  | 'IML'
+  | 'IAL'
+  | 'Gen'
+  | 'Weekend'
+  | 'CO'
+  | 'CL'
+  | 'FL'
+  | 'SL'
+  | 'H'
+  | 'STANDBY';
+
+export interface TeamMember {
+  id: string;
+  name: string;
+  location: Location;
+  role: Role;
+}
+
+export type LeaveRequestType =
+  | 'CL'
+  | 'FL'
+  | 'SL'
+  | 'CO'
+  | 'Redeem Pending CO'
+  | 'Mixed (Auto)'
+  | 'Holiday Off (H)';
+
+export interface LeaveRequest {
+  id: string;
+  memberId: string;
+  dates: string[]; // ISO YYYY-MM-DD
+  type: LeaveRequestType;
+  /** When type is 'Holiday Off (H)', identifies the original holiday ISO date (e.g. 2027-01-12) */
+  holidayRefDate?: string;
+  note?: string;
+}
+
+export type WeekendMode = 'normal' | 'reduced';
+
+export interface WeekendConfig {
+  id: string; // e.g. sat ISO date YYYY-MM-DD
+  label: string; // e.g. "Dec 5–6"
+  satDate: string; // ISO YYYY-MM-DD
+  sunDate: string; // ISO YYYY-MM-DD
+  weekMonDate: string; // ISO YYYY-MM-DD (Mon of the same week)
+  mode: WeekendMode; // normal = 4+ people, reduced = 3 people (1 IM, 1 IA, 1 Gen)
+  enableStandby: boolean;
+}
+
+export interface HolidayMap {
+  Chennai: string[]; // ISO YYYY-MM-DD
+  Pune: string[];
+  Bangalore: string[];
+}
+
+export interface DayInfo {
+  iso: string; // YYYY-MM-DD
+  dayOfMonth: number;
+  dow: number; // 0=Sun..6=Sat
+  dowLabel: string; // Mon, Tue, ...
+  shortLabel: string; // 1-Dec
+  isWeekend: boolean;
+  isSaturday: boolean;
+  isSunday: boolean;
+  weekMonIso: string; // Monday ISO of this week (Mon-Sun week)
+  /** True when day is spilled over past month end to complete the final week through Sunday */
+  isOverflow?: boolean;
+}
+
+/**
+ * RotaGrid[memberId][dateIso] = ShiftCode
+ */
+export type RotaGrid = Record<string, Record<string, ShiftCode>>;
+
+export interface MemberStats {
+  memberId: string;
+  name: string;
+  location: Location;
+  role: Role;
+  totalShifts: number;
+  weekdayShifts: number;
+  weekendShifts: number;
+  holidayShifts: number;
+  /** Pending CO carried in from previous months */
+  carryOverPendingCO: number;
+  /** Pending CO earned minus redeemed in this month */
+  monthNetPendingCO: number;
+  /** Cumulative pending CO (carryOver + earned - redeemed) */
+  pendingCO: number;
+  coTaken: number;
+  clTaken: number;
+  flTaken: number;
+  slTaken: number;
+  holidaysMarked: number;
+  slmSlaCount: number;
+  imlIalCount: number;
+  standbyCount: number;
+  imCount: number;
+  iaCount: number;
+  genCount: number;
+}
+
+export interface DayCoverage {
+  iso: string;
+  imCount: number; // excludes Lead
+  iaCount: number; // excludes Lead
+  genCount: number;
+  standbyCount: number;
+  imHasSME: boolean;
+  iaHasSME: boolean;
+  hasSLM: boolean;
+  hasSLA: boolean;
+  hasIML: boolean;
+  hasIAL: boolean;
+  warnings: string[];
+  isCritical: boolean;
+}
+
+export interface GenerationWarning {
+  dateIso: string;
+  message: string;
+  severity: 'warning' | 'error' | 'info';
+}
+
+export interface ExtremeOverrideProposal {
+  id: string;
+  dateIso: string;
+  dateLabel: string;
+  role: 'SLA' | 'IAL' | 'IA';
+  memberId: string;
+  memberName: string;
+  memberLocation: Location;
+  memberRole: Role;
+  reason: string;
+}
+
+export interface RotaMetadata {
+  /** Tracks which cells earned +1 Pending CO because member worked on their city's holiday */
+  holidayWorkedCells: Record<string, Record<string, boolean>>;
+  /** Tracks redeemed Pending CO dates */
+  redeemedCOCells: Record<string, Record<string, boolean>>;
+  /** When H is given on another date (e.g. 20-Jan for 12-Jan holiday), maps [memberId][dateIso] -> original holiday ISO */
+  holidayRefCells?: Record<string, Record<string, string>>;
+  /** Weekend recovery CO days deferred to Pending CO because the following week was packed */
+  deferredWeekendPendingCO?: Record<string, number>;
+  /** Messages/warnings produced by the engine */
+  warnings: GenerationWarning[];
+  generatedAt: string;
+}
+
+/** Key format: "YYYY-MM" e.g. "2026-12" */
+export interface MonthRecord {
+  monthKey: string;
+  year: number;
+  monthIndex: number;
+  morningHeadcount?: 2 | 3;
+  isPublished?: boolean;
+  publishedAt?: string;
+  publishedBy?: string;
+  /** Snapshot of team roster at generation/publish time so later edits don't alter historical stats */
+  rosterSnapshot?: TeamMember[];
+  holidays: HolidayMap;
+  leaveRequests: LeaveRequest[];
+  weekends: WeekendConfig[];
+  grid: RotaGrid;
+  metadata: RotaMetadata | null;
+  hasGenerated: boolean;
+  updatedAt: string;
+}
+
+export interface MemberCarryOver {
+  pendingCO: number;
+  weekendBlocks: number;
+  holidayShifts: number;
+  slmSla: number;
+  imlIal: number;
+  standbyDays: number;
+  imShifts: number;
+  iaShifts: number;
+  totalShifts: number;
+  workedFinalWeekendOfPrevMonth: boolean;
+  /** Member was marked 'Weekend' during prev month's final Mon–Thu before an overflow Sat/Sun */
+  workedPrevOverflowWeekdays?: boolean;
+  /** Latest Saturday ISO in prior months where member worked an active weekend shift */
+  lastWeekendSatIso?: string | null;
+  /** Latest Saturday ISO in prior months where member held STANDBY */
+  lastStandbySatIso?: string | null;
+  /** Specific dates in Week 1 of the new month where prev month already placed recovery CO */
+  prevSpilloverCODates?: string[];
+}
+
+export type CarryOverMap = Record<string, MemberCarryOver>;
+
+export interface AuditEntry {
+  id: string;
+  timestamp: string;
+  actor: string;
+  monthKey: string;
+  action: string;
+}
+
+export interface AdminUser {
+  id: string;
+  name: string;
+  pin: string;
+}
+
+export interface AccessConfig {
+  /** Authorized editors/admins who can modify schedules and view audit details */
+  admins: AdminUser[];
+}
+
+export interface FairnessAlert {
+  id: string;
+  category: string;
+  message: string;
+  severity: 'warning' | 'info';
+}
