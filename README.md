@@ -32,3 +32,5 @@ npm run build
 ```
 
 > Default seeded Editor accounts use PIN `2026` (customizable inside **Admin Access Settings**). Data is persisted locally in browser `localStorage`.
+
+See [MASTER_PROMPT.md](./MASTER_PROMPT.md) for the complete scheduling rules, architecture, and reusable master prompt specification.
