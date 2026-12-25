@@ -148,3 +148,5 @@ Supported Roles: `Lead`, `SME`, `Mid`, `Junior`, `Sub Junior` (0 seeded), `New J
 - `src/components/ExtremeOverrideModal.tsx` — Approval modal for Afternoon-only Weekend DBA fallback proposals
 - `src/components/EmergencyUnpublishModal.tsx` — PIN + reason-gated emergency unlock modal for Published months
 - `src/App.tsx` — Application state orchestration, edit buffers, audit logging, and modal wiring
+- `vite.config.ts` — Vite + Tailwind v4 config (`base: './'` on production builds for subpath/GitHub Pages hosting)
+- `.github/workflows/deploy.yml` — Automated GitHub Actions build & GitHub Pages deployment on push to `main`

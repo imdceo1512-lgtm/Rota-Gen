@@ -31,6 +31,13 @@ npx tsc --noEmit
 npm run build
 ```
 
-> Default seeded Editor accounts use PIN `2026` (customizable inside **Admin Access Settings**). Data is persisted locally in browser `localStorage`.
+## GitHub Pages Deployment
+
+Live URL: `https://imdceo1512-lgtm.github.io/Rota-Gen/`
+
+- Uses [.github/workflows/deploy.yml](./.github/workflows/deploy.yml) to type-check, build with relative `./` asset paths ([vite.config.ts](./vite.config.ts)), and publish `./dist` on every push to `main`.
+- **One-time repo setup:** In GitHub open **Settings -> Pages -> Build and deployment -> Source** and select **GitHub Actions**.
+
+> Default seeded Editor accounts use PIN `2026` (customizable inside **Admin Access Settings**). Data is persisted locally in browser `localStorage` (use **Backup JSON / Import JSON** under **History & Audit** to transfer schedules between devices/browsers).
 
 See [MASTER_PROMPT.md](./MASTER_PROMPT.md) for the complete scheduling rules, architecture, and reusable master prompt specification.
