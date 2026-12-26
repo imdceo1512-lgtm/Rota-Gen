@@ -201,8 +201,12 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
   const isOnRequestedLeave = (memberId: string, iso: string) =>
     requestedLeave.has(leaveKey(memberId, iso));
 
-  const isAlertEligibleRole = (role: Role): boolean =>
+  const isPrimaryAlertRole = (role: Role): boolean =>
     role === 'Mid' || role === 'Junior' || role === 'Sub Junior';
+
+  // SME is alert-eligible only as a rare fallback when no Mid / Junior / Sub Junior is free
+  const isAlertEligibleRole = (role: Role): boolean =>
+    isPrimaryAlertRole(role) || role === 'SME';
 
   const isWeekendEligibleRole = (role: Role): boolean =>
     role === 'SME' || role === 'Mid' || role === 'Junior';
@@ -1001,8 +1005,16 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         side === 'Gen' || wk.mode === 'reduced' || members.length < 2
           ? null
           : [...members]
-              .filter((m) => m.role === 'Mid' || m.role === 'Junior')
-              .sort((a, b) => counters[a.id].imlIal - counters[b.id].imlIal)[0] ?? null;
+              .filter(
+                (m) =>
+                  m.role === 'Mid' || m.role === 'Junior' || m.role === 'SME'
+              )
+              .sort((a, b) => {
+                const pa = a.role === 'SME' ? 1 : 0;
+                const pb = b.role === 'SME' ? 1 : 0;
+                if (pa !== pb) return pa - pb;
+                return counters[a.id].imlIal - counters[b.id].imlIal;
+              })[0] ?? null;
 
       for (const m of members) {
         const preserved = preservedSideCodes.get(m.id);
@@ -1460,12 +1472,17 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       return remainingFreeDaysInWeek(b) - remainingFreeDaysInWeek(a);
     };
     const byFewestAlerts = (targetSide: 'IM' | 'IA') => (a: TeamMember, b: TeamMember) => {
+      // Strictly prefer Mid / Junior / Sub Junior; SME is rare fallback only (+8 effective alert offset)
+      const aPrimaryRank = isPrimaryAlertRole(a.role) ? 0 : 1;
+      const bPrimaryRank = isPrimaryAlertRole(b.role) ? 0 : 1;
+      if (aPrimaryRank !== bPrimaryRank) return aPrimaryRank - bPrimaryRank;
       const tierDiff = availTier(b) - availTier(a);
       if (tierDiff !== 0) return tierDiff;
       const ca = counters[a.id];
       const cb = counters[b.id];
-      const alertDiff = ca.imlIal - cb.imlIal;
-      if (alertDiff !== 0) return alertDiff;
+      const aEffAl = a.role === 'SME' ? ca.imlIal + 8 : ca.imlIal;
+      const bEffAl = b.role === 'SME' ? cb.imlIal + 8 : cb.imlIal;
+      if (aEffAl !== bEffAl) return aEffAl - bEffAl;
       const aSideBias = targetSide === 'IM' ? ca.imShifts - ca.iaShifts : ca.iaShifts - ca.imShifts;
       const bSideBias = targetSide === 'IM' ? cb.imShifts - cb.iaShifts : cb.iaShifts - cb.imShifts;
       if (aSideBias !== bSideBias) return aSideBias - bSideBias;
@@ -1479,14 +1496,14 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         ? reuseHolderIfAvailable(holders.SLM, 'IM') ?? undefined
         : undefined;
     const prevSlaRole = holders.SLA ? memberById.get(holders.SLA)?.role : undefined;
-    // If previous weekly SLA holder was Mid, only reuse if other Alerts remain sufficient and another SME can cover IA
+    // If previous weekly SLA holder was Mid, only reuse if other Primary Alerts remain sufficient and another SME can cover IA
     const otherAlertsIfReusingMid = nonHolidayAvailable.filter(
       (x) =>
         canHoldWeekdaySpecialRole(x) &&
         !assignedIds.has(x.id) &&
         x.id !== holders.SLA &&
         x.role !== 'Mid' &&
-        isAlertEligibleRole(x.role)
+        isPrimaryAlertRole(x.role)
     ).length;
     const otherSmeIfReusingMid = nonHolidayAvailable.some(
       (x) =>
@@ -1500,10 +1517,26 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       !(prevSlaRole === 'Mid' && !allowReuseSlaMid)
         ? reuseHolderIfAvailable(holders.SLA, 'IA') ?? undefined
         : undefined;
+
+    // Reuse primary Alert holders first; yield rare SME fallback only if another primary Alert DBA is free
+    const prevImlRole = holders.IML ? memberById.get(holders.IML)?.role : undefined;
+    const prevIalRole = holders.IAL ? memberById.get(holders.IAL)?.role : undefined;
     let imlCandidate: TeamMember | undefined =
-      reuseHolderIfAvailable(holders.IML, 'IM') ?? undefined;
+      prevImlRole !== 'SME' ? reuseHolderIfAvailable(holders.IML, 'IM') ?? undefined : undefined;
     let ialCandidate: TeamMember | undefined =
-      reuseHolderIfAvailable(holders.IAL, 'IA') ?? undefined;
+      prevIalRole !== 'SME' ? reuseHolderIfAvailable(holders.IAL, 'IA') ?? undefined : undefined;
+    const otherPrimaryAlertFree = nonHolidayAvailable.some(
+      (x) =>
+        canHoldWeekdaySpecialRole(x) &&
+        !assignedIds.has(x.id) &&
+        isPrimaryAlertRole(x.role)
+    );
+    if (!imlCandidate && prevImlRole === 'SME' && !otherPrimaryAlertFree) {
+      imlCandidate = reuseHolderIfAvailable(holders.IML, 'IM') ?? undefined;
+    }
+    if (!ialCandidate && prevIalRole === 'SME' && !otherPrimaryAlertFree) {
+      ialCandidate = reuseHolderIfAvailable(holders.IAL, 'IA') ?? undefined;
+    }
 
     const reusedSlm = Boolean(slmCandidate);
     const reusedSla = Boolean(slaCandidate);
@@ -1551,14 +1584,18 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     }
     if (!slaCandidate) {
       const coveredAlertsNonMid =
-        (imlCandidate && imlCandidate.role !== 'Mid' ? 1 : 0) +
-        (ialCandidate && ialCandidate.role !== 'Mid' ? 1 : 0);
+        (imlCandidate && imlCandidate.role !== 'Mid' && isPrimaryAlertRole(imlCandidate.role)
+          ? 1
+          : 0) +
+        (ialCandidate && ialCandidate.role !== 'Mid' && isPrimaryAlertRole(ialCandidate.role)
+          ? 1
+          : 0);
       const freeAlertsNonMid = nonHolidayAvailable.filter(
         (x) =>
           canHoldWeekdaySpecialRole(x) &&
           !assignedIds.has(x.id) &&
           x.role !== 'Mid' &&
-          isAlertEligibleRole(x.role)
+          isPrimaryAlertRole(x.role)
       ).length;
       const canMidTakeSLA =
         iaHasSMEOnShift &&
@@ -1605,7 +1642,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       if (slaCandidate) holders.SLA = slaCandidate.id;
     }
 
-    // 3c. Fill missing IML / IAL holders (STRICT: Mid, Junior, or Sub Junior; never SME, Lead, or New Joinee)
+    // 3c. Fill missing IML / IAL holders (Primary: Mid, Junior, Sub Junior; Rare fallback: SME when none free)
     if (!imlCandidate) {
       const existing = [...imAssigned]
         .filter(
@@ -1615,7 +1652,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
             m.id !== slmCandidate?.id
         )
         .sort(byFewestAlerts('IM'))[0];
-      if (existing) {
+      if (existing && (isPrimaryAlertRole(existing.role) || !nonHolidayAvailable.some((x) => canHoldWeekdaySpecialRole(x) && !assignedIds.has(x.id) && isPrimaryAlertRole(x.role)))) {
         imlCandidate = existing;
       } else {
         const picked = pickWithHolidayPriority(
@@ -1626,6 +1663,8 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         if (picked) {
           imAssigned.push(picked);
           imlCandidate = picked;
+        } else if (existing) {
+          imlCandidate = existing;
         }
       }
       if (imlCandidate) holders.IML = imlCandidate.id;
@@ -1640,7 +1679,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
             m.id !== slaCandidate?.id
         )
         .sort(byFewestAlerts('IA'))[0];
-      if (existing) {
+      if (existing && (isPrimaryAlertRole(existing.role) || !nonHolidayAvailable.some((x) => canHoldWeekdaySpecialRole(x) && !assignedIds.has(x.id) && isPrimaryAlertRole(x.role)))) {
         ialCandidate = existing;
       } else {
         const picked = pickWithHolidayPriority(
@@ -1651,6 +1690,8 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         if (picked) {
           iaAssigned.push(picked);
           ialCandidate = picked;
+        } else if (existing) {
+          ialCandidate = existing;
         }
       }
       if (ialCandidate) holders.IAL = ialCandidate.id;
@@ -1849,7 +1890,9 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     const slaProposed = !slaCandidate
       ? proposeWeekendOverride('SLA', iaHasSMEOnShift ? ['SME', 'Mid'] : ['SME'])
       : null;
-    const ialProposed = !ialCandidate ? proposeWeekendOverride('IAL', ['Mid', 'Junior']) : null;
+    const ialProposed = !ialCandidate
+      ? proposeWeekendOverride('IAL', ['Mid', 'Junior', 'SME'])
+      : null;
 
     // Also propose Weekend DBA for Afternoon (IA) SME or minimum headcount gap when >1 person is on weekday offs
     const weekdayOffCount = nonLeadRoster.filter((m) => {

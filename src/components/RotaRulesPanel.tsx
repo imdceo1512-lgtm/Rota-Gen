@@ -9,7 +9,7 @@ export const RotaRulesPanel: React.FC = () => {
           <BookOpen className="h-4 w-4 text-emerald-700" />
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              DB2 / Oracle DBA Rota Rules &amp; Constraints
+              Team Shift Rota Rules &amp; Constraints
             </h2>
             <p className="text-xs text-slate-500">
               Active scheduling logic enforced automatically during rota generation and coverage checks
@@ -40,12 +40,15 @@ export const RotaRulesPanel: React.FC = () => {
             <li>
               <strong>SME:</strong> At least <strong>1 SME mandatory</strong> on every shift (
               <code>IM</code> and <code>IA</code>, weekdays &amp; weekends). <code>SLM</code>{' '}
-              (Morning Shift Lead) is strictly <strong>SME only</strong>.
+              (Morning Shift Lead) is strictly <strong>SME only</strong>, and <code>SLA</code>{' '}
+              primarily rotates among SMEs. Eligible for Alerts (<code>IML</code> /{' '}
+              <code>IAL</code>) <strong>only in rare/no-option cases</strong> when no{' '}
+              <code>Mid</code>, <code>Junior</code>, or <code>Sub Junior</code> is free.
             </li>
             <li>
               <strong>Mid:</strong> Rotates regular shifts, Alerts (<code>IML</code> /{' '}
               <code>IAL</code>), and weekends. Eligible for <strong><code>SLA</code></strong> only
-              when another <code>SME</code> is also on <code>IA</code> and enough Alert DBAs
+              when another <code>SME</code> is also on <code>IA</code> and enough primary Alert DBAs
               remain free for <code>IML</code>/<code>IAL</code> (never <code>SLM</code>).
             </li>
             <li>
@@ -71,13 +74,14 @@ export const RotaRulesPanel: React.FC = () => {
           <ul className="list-disc pl-4 space-y-1.5 leading-relaxed">
             <li>
               <strong>Morning (<code>IM</code>):</strong> Mandatory <code>SLM</code> (SME only) +{' '}
-              <code>IML</code> (Mid / Junior / Sub Junior). Default headcount is <strong>2</strong>;
-              admins can toggle to <strong>3 (+IM)</strong>.
+              <code>IML</code> (Mid / Junior / Sub Junior; rare SME fallback). Default headcount is{' '}
+              <strong>2</strong>; admins can toggle to <strong>3 (+IM)</strong>.
             </li>
             <li>
-              <strong>Afternoon (<code>IA</code>):</strong> Mandatory <code>SLA</code> +{' '}
-              <code>IAL</code> + <strong>at least 2 plain <code>IA</code></strong> (target{' '}
-              <strong>4 workable DBAs</strong> excluding Lead &amp; New Joinee).
+              <strong>Afternoon (<code>IA</code>):</strong> Mandatory <code>SLA</code> (SME, or
+              conditional Mid) + <code>IAL</code> (Mid / Junior / Sub Junior; rare SME fallback) +{' '}
+              <strong>at least 2 plain <code>IA</code></strong> (target <strong>4 workable DBAs</strong>{' '}
+              excluding Lead &amp; New Joinee).
             </li>
             <li>
               <strong>Exception Bargaining:</strong> Under heavy leaves/holidays where fewer than 4

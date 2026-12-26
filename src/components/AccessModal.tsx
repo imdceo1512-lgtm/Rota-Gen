@@ -85,8 +85,9 @@ export const AccessModal: React.FC<AccessModalProps> = ({
   const [confirmPwd, setConfirmPwd] = useState('');
   const [pwdFeedback, setPwdFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Primary Admin (Sandeep) add/manage editors state
-  const [newName, setNewName] = useState('');
+  // Primary Admin / Team Admin add/manage editors state
+  const [grantMemberId, setGrantMemberId] = useState<string>('');
+  const [grantCustomName, setGrantCustomName] = useState('');
   const [newPin, setNewPin] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
   const [adminError, setAdminError] = useState('');
@@ -217,22 +218,33 @@ export const AccessModal: React.FC<AccessModalProps> = ({
     }
   };
 
+  const selectedGrantKey =
+    grantMemberId &&
+    (grantMemberId === '__manual__' ||
+      eligibleRequestMembers.some((m) => m.id === grantMemberId))
+      ? grantMemberId
+      : eligibleRequestMembers[0]?.id ?? '__manual__';
+
   const handleAddEditorDirect = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isPrimaryAdmin || busy) return;
-    const trimmedName = newName.trim();
+    const pickedMember =
+      selectedGrantKey !== '__manual__'
+        ? roster.find((m) => m.id === selectedGrantKey) ?? null
+        : null;
+    const trimmedName = (pickedMember ? pickedMember.name : grantCustomName).trim();
     const trimmedPin = newPin.trim();
     if (!trimmedName || trimmedPin.length < 4) {
-      setAdminError('Enter member name and password (min 4 chars).');
+      setAdminError('Select or enter a name and password (min 4 chars).');
       return;
     }
     if (accessConfig.admins.some((a) => a.name.toLowerCase() === trimmedName.toLowerCase())) {
       setAdminError('An editor with that name already exists.');
       return;
     }
-    const matchedRoster = roster.find(
-      (m) => m.name.trim().toLowerCase() === trimmedName.toLowerCase()
-    );
+    const matchedRoster =
+      pickedMember ??
+      roster.find((m) => m.name.trim().toLowerCase() === trimmedName.toLowerCase());
     setBusy(true);
     setAdminError('');
     try {
@@ -241,7 +253,8 @@ export const AccessModal: React.FC<AccessModalProps> = ({
         setAdminError(err);
         return;
       }
-      setNewName('');
+      setGrantMemberId('');
+      setGrantCustomName('');
       setNewPin('');
       setSavedNotice(`Granted ${trimmedName} (synced).`);
       setTimeout(() => setSavedNotice(''), 2500);
@@ -812,35 +825,57 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                     <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                       Grant Edit Access Directly (Syncs Across Devices)
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="text"
-                        value={newName}
+                    <div className="space-y-2">
+                      <select
+                        aria-label="Select member to grant access"
+                        value={selectedGrantKey}
                         onChange={(e) => {
-                          setNewName(e.target.value);
+                          setGrantMemberId(e.target.value);
                           setAdminError('');
                         }}
-                        placeholder="Member name"
-                        className="min-h-[38px] flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
-                      />
-                      <input
-                        type="password"
-                        value={newPin}
-                        onChange={(e) => {
-                          setNewPin(e.target.value);
-                          setAdminError('');
-                        }}
-                        placeholder="Password"
-                        className="min-h-[38px] w-28 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono focus:border-emerald-600 focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        disabled={busy}
-                        className="min-h-[38px] inline-flex items-center gap-1 rounded bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                        className="min-h-[38px] w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
                       >
-                        <UserPlus className="h-3.5 w-3.5" />
-                        Grant
-                      </button>
+                        {eligibleRequestMembers.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name} ({m.location} · {m.role})
+                          </option>
+                        ))}
+                        <option value="__manual__">Manual entry / Outside member...</option>
+                      </select>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {selectedGrantKey === '__manual__' && (
+                          <input
+                            type="text"
+                            value={grantCustomName}
+                            onChange={(e) => {
+                              setGrantCustomName(e.target.value);
+                              setAdminError('');
+                            }}
+                            placeholder="Outside / manual name"
+                            className="min-h-[38px] flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
+                          />
+                        )}
+                        <input
+                          type="password"
+                          value={newPin}
+                          onChange={(e) => {
+                            setNewPin(e.target.value);
+                            setAdminError('');
+                          }}
+                          placeholder="Password (min 4 chars)"
+                          className={`min-h-[38px] rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono focus:border-emerald-600 focus:outline-none ${
+                            selectedGrantKey === '__manual__' ? 'w-36' : 'flex-1'
+                          }`}
+                        />
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="min-h-[38px] inline-flex items-center gap-1 rounded bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                          <UserPlus className="h-3.5 w-3.5" />
+                          Grant
+                        </button>
+                      </div>
                     </div>
                     {adminError && (
                       <p className="text-[11px] font-medium text-red-600">{adminError}</p>
