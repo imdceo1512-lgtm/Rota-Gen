@@ -3,6 +3,7 @@ import {
   DayCoverage,
   DayInfo,
   FairnessAlert,
+  GenerationWarning,
   HolidayMap,
   MemberStats,
   RotaGrid,
@@ -433,4 +434,131 @@ export function computeFairnessAlerts(stats: MemberStats[]): FairnessAlert[] {
   }
 
   return alerts;
+}
+
+/**
+ * Reconciles generation-time scheduling notices against the live grid/coverage
+ * so manually fixed shifts or headcounts automatically clear resolved notices.
+ */
+export function reconcileWarningsWithGrid(
+  warnings: GenerationWarning[],
+  roster: TeamMember[],
+  days: DayInfo[],
+  grid: RotaGrid,
+  morningHeadcount: 2 | 3 = 2,
+  precomputedCoverage?: DayCoverage[]
+): GenerationWarning[] {
+  if (warnings.length === 0) return warnings;
+
+  const coverage =
+    precomputedCoverage ?? computeDayCoverage(roster, days, grid, morningHeadcount);
+  const covByIso = new Map(coverage.map((c) => [c.iso, c]));
+  const dayByIso = new Map(days.map((d) => [d.iso, d]));
+
+  const weekendWorkersByWeekMon = new Map<string, Set<string>>();
+  for (const day of days) {
+    if (!day.isWeekend) continue;
+    const set = weekendWorkersByWeekMon.get(day.weekMonIso) ?? new Set<string>();
+    for (const m of roster) {
+      if (isActiveWorkingShift(grid[m.id]?.[day.iso] ?? '')) {
+        set.add(m.id);
+      }
+    }
+    weekendWorkersByWeekMon.set(day.weekMonIso, set);
+  }
+
+  const next: GenerationWarning[] = [];
+  for (const w of warnings) {
+    const cov = covByIso.get(w.dateIso);
+    const day = dayByIso.get(w.dateIso);
+    if (!cov || !day) {
+      next.push(w);
+      continue;
+    }
+
+    const msg = w.message;
+    if ((msg.includes('SLM unfilled') || msg.includes('SLM left unfilled')) && cov.hasSLM) {
+      continue;
+    }
+    if (
+      (msg.includes('IML unfilled') ||
+        msg.includes('IML left unfilled') ||
+        msg.includes('eligible for IML')) &&
+      cov.hasIML
+    ) {
+      continue;
+    }
+    if ((msg.includes('SLA unfilled') || msg.includes('SLA left unfilled')) && cov.hasSLA) {
+      continue;
+    }
+    if (
+      (msg.includes('IAL unfilled') ||
+        msg.includes('IAL left unfilled') ||
+        msg.includes('eligible for IAL')) &&
+      cov.hasIAL
+    ) {
+      continue;
+    }
+    if (
+      (msg.includes('No free SME available for IM') ||
+        msg.includes('weekend IM is missing an SME')) &&
+      cov.imHasSME
+    ) {
+      continue;
+    }
+    if (
+      (msg.includes('No free SME available for IA') ||
+        msg.includes('weekend IA is missing an SME')) &&
+      cov.iaHasSME
+    ) {
+      continue;
+    }
+    if (
+      (msg.includes('free for STANDBY') || msg.includes('STANDBY left unfilled')) &&
+      cov.standbyCount > 0
+    ) {
+      continue;
+    }
+    if (
+      msg.includes('No non-Lead non-weekend staff available for weekday shifts') &&
+      (cov.imCount > 0 || cov.iaCount > 0)
+    ) {
+      continue;
+    }
+    if (msg.includes(': IM left unfilled (exception cancelled)') && cov.imCount > 0) continue;
+    if (msg.includes(': IA left unfilled (exception cancelled)') && cov.iaCount > 0) continue;
+    if (msg.includes(': Gen left unfilled (exception cancelled)') && cov.genCount > 0) continue;
+
+    if (msg.includes('Afternoon IA critically low') || msg.includes('Afternoon IA at ')) {
+      if (cov.iaCount >= 4) continue;
+      const gap = 4 - cov.iaCount;
+      next.push({
+        ...w,
+        message:
+          cov.iaCount < 2
+            ? `${day.shortLabel}: Afternoon IA critically low (${cov.iaCount}/4 — need SLA + IAL + 2 IA).`
+            : `${day.shortLabel}: Afternoon IA at ${cov.iaCount}/4 (exception — ${gap} IA bargained due to staff availability/leaves).`,
+        severity: cov.iaCount < 2 ? 'error' : 'info',
+      });
+      continue;
+    }
+
+    if (msg.includes('Weekend DBA ') && msg.includes('missing Weekend availability')) {
+      const matched = roster.find((m) =>
+        msg.startsWith(`${day.shortLabel}: Weekend DBA ${m.name} has `)
+      );
+      if (matched) {
+        const isStillWeekendWorker = weekendWorkersByWeekMon
+          .get(day.weekMonIso)
+          ?.has(matched.id);
+        if (!isStillWeekendWorker || grid[matched.id]?.[w.dateIso] === 'Weekend') {
+          continue;
+        }
+      }
+    }
+
+    next.push(w);
+  }
+
+  return next;
 }

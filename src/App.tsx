@@ -32,7 +32,12 @@ import { MONTH_NAMES } from './constants';
 import { buildDecember2026SeedRecord } from './data/december2026Seed';
 import { computeCarryOver } from './engine/carryOver';
 import { generateRota } from './engine/scheduler';
-import { computeDayCoverage, computeFairnessAlerts, computeMemberStats } from './engine/stats';
+import {
+  computeDayCoverage,
+  computeFairnessAlerts,
+  computeMemberStats,
+  reconcileWarningsWithGrid,
+} from './engine/stats';
 import {
   AccessConfig,
   AdminUser,
@@ -680,6 +685,26 @@ export function App() {
     [roster, days, displayedGrid, activeRecord.morningHeadcount]
   );
 
+  const displayedWarnings = useMemo(
+    () =>
+      reconcileWarningsWithGrid(
+        displayedMetadata?.warnings ?? [],
+        roster,
+        days,
+        displayedGrid,
+        activeRecord.morningHeadcount ?? 2,
+        coverage
+      ),
+    [
+      displayedMetadata?.warnings,
+      roster,
+      days,
+      displayedGrid,
+      activeRecord.morningHeadcount,
+      coverage,
+    ]
+  );
+
   const criticalDaysCount = useMemo(
     () => coverage.filter((c) => c.isCritical).length,
     [coverage]
@@ -1124,6 +1149,13 @@ export function App() {
               ...rec.metadata,
               redeemedCOCells: draftRedeemedCO,
               holidayRefCells: draftHolidayRef,
+              warnings: reconcileWarningsWithGrid(
+                rec.metadata.warnings ?? [],
+                roster,
+                days,
+                draftGrid,
+                rec.morningHeadcount ?? 2
+              ),
             }
           : {
               holidayWorkedCells: {},
@@ -1640,17 +1672,16 @@ export function App() {
             />
 
             {activeRecord.hasGenerated &&
-              activeRecord.metadata &&
-              activeRecord.metadata.warnings.length > 0 && (
+              displayedWarnings.length > 0 && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
                   <div className="flex items-start gap-2">
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                     <div className="space-y-1">
                       <p className="font-semibold">
-                        Scheduling Notices ({activeRecord.metadata.warnings.length}):
+                        Scheduling Notices ({displayedWarnings.length}):
                       </p>
                       <div className="flex flex-wrap gap-1.5">
-                        {activeRecord.metadata.warnings.slice(0, 8).map((w, idx) => (
+                        {displayedWarnings.slice(0, 8).map((w, idx) => (
                           <span
                             key={idx}
                             className={`inline-flex rounded px-2 py-0.5 text-[11px] font-medium ${
@@ -1664,9 +1695,9 @@ export function App() {
                             {w.message}
                           </span>
                         ))}
-                        {activeRecord.metadata.warnings.length > 8 && (
+                        {displayedWarnings.length > 8 && (
                           <span className="self-center text-[11px] text-amber-700">
-                            +{activeRecord.metadata.warnings.length - 8} more (hover red cells in
+                            +{displayedWarnings.length - 8} more (hover red cells in
                             Coverage Check row)
                           </span>
                         )}
