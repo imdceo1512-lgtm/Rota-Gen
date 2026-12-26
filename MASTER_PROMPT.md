@@ -6,7 +6,7 @@ Use this specification prompt to understand, maintain, extend, or rebuild the **
 
 ## Prompt Specification
 
-Build a complete, client-side, interactive web application for a **DB2 / Oracle DBA Shift Rota Generator** using **React 18 + TypeScript + Vite + Tailwind CSS v4 + `lucide-react` + `xlsx-js-style`** (persisting all team, monthly rota, access, and audit data in browser `localStorage`, with styled Excel `.xlsx`, `.csv`, and `.json` backup/restore support).
+Build a complete, interactive, multi-device web application for a **DB2 / Oracle DBA Shift Rota Generator** using **React 18 + TypeScript + Vite + Tailwind CSS v4 + `lucide-react` + `xlsx-js-style`**, backed by **Cloudflare Workers + D1** (`worker/`) for cross-device persistence with `localStorage` offline caching, styled Excel `.xlsx`, `.csv`, and `.json` backup/restore support.
 
 ---
 
@@ -63,13 +63,13 @@ Supported Roles: `Lead`, `SME`, `Mid`, `Junior`, `Sub Junior` (0 seeded), `New J
 ### 3. Access Control, Lifecycle & Editing Model
 
 - **Editor vs. Viewer Modes:**
-  - App opens in **Read-Only Viewer Mode**: displays monthly selector (`Prev`/`Next` + dropdowns), Draft/Published badge, `Rota Rules` toggle, shift legend, grid without audit columns, and 3 read-only cards (`Pending CO List`, `Holidays`, `CL / FL / SL List`).
-  - **Authorized Editors (`AccessModal`):** Supports multi-editor accounts with customizable names & PINs (default seeded editors: `Hari` & `Niveththa`, PIN `2026`). Signed-in Editors gain full access to controls, Team Manager, Coverage Check, Fairness flags, Audit Log, History/Backup, Manual Edit, Final Publish, and Emergency Unpublish.
+  - App opens in **Read-Only Viewer Mode** on the current calendar month: displays monthly selector (`Prev`/`Next` + dropdowns), **published rotas only** (draft months are masked/hidden until published), `Rota Rules` toggle, shift legend, grid/day-card view without audit columns, and 3 read-only cards (`Pending CO List`, `Holidays`, `CL / FL / SL List`).
+  - **Sandeep-Only Admin & Access Approval (`AccessModal`):** **Sandeep** is the sole seeded Primary Admin with full access (Team Manager, Coverage Check, Fairness flags, Audit Log, History/Backup, Manual Edit, Final Publish, Emergency Unpublish, Grant/Revoke Edit Access, Approve/Reject incoming **Request Edit Access** requests, Reset Editor passwords). Approved Editors can edit/publish rotas and change only their own password.
 - **Draft -> Final Publish -> Emergency Unpublish:**
   - **Draft:** Editors can configure inputs and run **`Generate Rota`** / **`Re-Generate Draft`** / **`Reset Draft`**.
   - **`Final Publish`:** Locks all inputs, morning headcount, reset, and regeneration, and logs to the Audit Log.
   - **`Manual Edit`:** Explicit toggle available on **both Draft and Published** rotas (for ad-hoc cell fixes like `SL`, `FL`, `CL`, `CO`, `H (date)`). Includes a sticky active-edit banner above the grid (`Save Changes` / `Cancel`), click-hint when locked, popover distinction between `CO` vs `CO (Redeem PCO)`, quick `"Give H for holiday"` chips + custom date + `Redeem PCO` checkbox, and `beforeunload` protection against discarding unsaved edits.
-  - **`Force Unpublish (Emergency)`:** On Published rotas, Authorized Editors can revert `Published` back to `Draft` via `EmergencyUnpublishModal`, requiring a non-empty **Emergency Reason** + **Editor PIN** re-verification, unlocking full inputs and regeneration while logging the reason and prior publish metadata permanently in the Audit Log.
+  - **`Force Unpublish (Emergency)`:** On Published rotas, Authorized Editors can revert `Published` back to `Draft` via `EmergencyUnpublishModal`, requiring a non-empty **Emergency Reason** + **Password / PIN** re-verification, unlocking full inputs and regeneration while logging the reason and prior publish metadata permanently in the Audit Log.
 
 ---
 
@@ -134,9 +134,10 @@ Supported Roles: `Lead`, `SME`, `Mid`, `Junior`, `Sub Junior` (0 seeded), `New J
 - `src/engine/stats.ts` — `computeMemberStats`, `computeDayCoverage`, `computeFairnessAlerts`
 - `src/engine/carryOver.ts` — Multi-month carry-over & spillover continuity (`computeCarryOver`)
 - `src/utils/dateUtils.ts` — Date ISO helpers, `getExtendedMonthDays`, `buildWeekendsForMonth`, `formatShortDate`
-- `src/utils/storage.ts` — Versioned `localStorage` persistence & migration helpers
+- `src/utils/storage.ts` — Versioned `localStorage` cache persistence & seed migration helpers
+- `src/utils/cloudApi.ts` — Frontend API client for live Cloudflare Workers + D1 synchronization & session tokens
 - `src/utils/exportUtils.ts` — Styled Excel (`.xlsx`), `.csv`, and `.json` backup export/import
-- `src/data/december2026Seed.ts` — Photo-transcribed December 2026 seed grid (`buildDecember2026SeedRecord`) and flagged blurry cells (`DECEMBER_2026_FLAGGED_CELLS`)
+- `src/data/december2026Seed.ts` — Published December 2026 baseline seed grid (`buildDecember2026SeedRecord`) and open cells (`DECEMBER_2026_FLAGGED_CELLS`)
 - `src/components/ControlPanel.tsx` — Pre-generation inputs (responsive collapsible drawer on mobile), draft/publish/edit/emergency-unlock toolbar, and export triggers
 - `src/components/RotaGridTable.tsx` — Sticky Excel-style rota grid (responsive sticky left `Member` on mobile), coverage footer, and click-to-edit shift/H popover
 - `src/components/DayCardView.tsx` — Mobile/tablet-friendly Day-by-Day Card View toggle grouping shifts cleanly per day with tap-to-edit support
@@ -146,10 +147,11 @@ Supported Roles: `Lead`, `SME`, `Mid`, `Junior`, `Sub Junior` (0 seeded), `New J
 - `src/components/RotaRulesPanel.tsx` — Interactive in-app reference of active rules and constraints
 - `src/components/ShiftLegend.tsx` — Color-coded legend including `Wknd IM`, `Wknd IA`, `Wknd Gen`
 - `src/components/TeamManagerModal.tsx` — Add/edit/delete/restore roster modal
-- `src/components/AccessModal.tsx` — Editor PIN login and multi-editor access management modal
+- `src/components/AccessModal.tsx` — Sign-in, Edit Access Request workflow, Sandeep Admin approvals, and password management modal
 - `src/components/ExtremeOverrideModal.tsx` — Approval modal for Weekend weekday-off exceptions & Afternoon-only fallback proposals
-- `src/components/EmergencyUnpublishModal.tsx` — PIN + reason-gated emergency unlock modal for Published months
-- `src/components/DecSeedImportModal.tsx` — Interactive flagged blurry-cell editor and raw JSON import/export modal for December 2026 seed
-- `src/App.tsx` — Application state orchestration, edit buffers, audit logging, and modal wiring
+- `src/components/EmergencyUnpublishModal.tsx` — Password / PIN + reason-gated emergency unlock modal for Published months
+- `src/components/DecSeedImportModal.tsx` — Interactive cell editor and raw JSON import/export modal for December 2026 schedule
+- `src/App.tsx` — Application state orchestration, cloud sync, edit buffers, audit logging, and modal wiring
+- `worker/src/index.ts`, `worker/schema.sql`, `worker/cloudflare.config.ts` — Cloudflare Workers + D1 live API backend with HMAC session auth, publish-only viewer filtering, access requests, and shared state storage
 - `vite.config.ts` — Vite + Tailwind v4 config (`base: './'` on production builds for subpath/GitHub Pages hosting)
 - `.github/workflows/deploy.yml` — Automated GitHub Actions build & GitHub Pages deployment on push to `main`

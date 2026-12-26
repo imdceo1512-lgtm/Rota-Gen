@@ -20,37 +20,36 @@ export interface FlaggedDecCell {
 }
 
 /**
- * Cells in the attached December 2026 photos (512x288) that are genuinely blurry or ambiguous.
- * Left intentionally blank ('') in the default transcribed seed instead of guessing,
- * and editable via "Edit Seed / Import December JSON" or Manual Edit.
+ * Open or unconfirmed December 2026 cells left blank ('') by default
+ * and editable via "Dec 2026 JSON" (Edit December 2026 Schedule / JSON) or Manual Edit.
  */
 export const DECEMBER_2026_FLAGGED_CELLS: FlaggedDecCell[] = [
-  { memberId: 'm-5', memberName: 'Vinay', dateIso: '2026-12-12', dateLabel: 'Sat 12-Dec', note: 'Red-on-blue blurry: IA vs IM' },
-  { memberId: 'm-5', memberName: 'Vinay', dateIso: '2026-12-13', dateLabel: 'Sun 13-Dec', note: 'Red-on-blue blurry: IAL vs IML' },
-  { memberId: 'm-1', memberName: 'Niveththa', dateIso: '2026-12-12', dateLabel: 'Sat 12-Dec', note: 'Red-on-blue blurry: IM vs IA' },
-  { memberId: 'm-1', memberName: 'Niveththa', dateIso: '2026-12-13', dateLabel: 'Sun 13-Dec', note: 'Red-on-blue blurry: IML vs IAL' },
-  { memberId: 'm-2', memberName: 'Alisha', dateIso: '2026-12-19', dateLabel: 'Sat 19-Dec', note: 'Red-on-blue blurry: IA vs IM' },
-  { memberId: 'm-2', memberName: 'Alisha', dateIso: '2026-12-20', dateLabel: 'Sun 20-Dec', note: 'Red-on-blue blurry: IAL vs IML' },
-  { memberId: 'm-4', memberName: 'Sudhakar', dateIso: '2026-12-19', dateLabel: 'Sat 19-Dec', note: 'Red-on-blue blurry: IM vs IA' },
-  { memberId: 'm-4', memberName: 'Sudhakar', dateIso: '2026-12-20', dateLabel: 'Sun 20-Dec', note: 'Red-on-blue blurry: IML vs IAL' },
-  { memberId: 'm-7', memberName: 'Sriram', dateIso: '2026-12-22', dateLabel: 'Tue 22-Dec', note: 'Single blurry char on red cell: H vs CL' },
-  { memberId: 'm-2', memberName: 'Alisha', dateIso: '2026-12-23', dateLabel: 'Wed 23-Dec', note: 'Single blurry char on red cell: H vs CL' },
-  { memberId: 'm-11', memberName: 'Vaibhav', dateIso: '2026-12-24', dateLabel: 'Thu 24-Dec', note: '2 blurry chars on dark-red cell: CO vs CL' },
-  { memberId: 'm-11', memberName: 'Vaibhav', dateIso: '2026-12-25', dateLabel: 'Fri 25-Dec', note: '2 blurry chars on dark-red cell: CO vs CL (Christmas)' },
-  { memberId: 'm-9', memberName: 'Kiran', dateIso: '2026-12-25', dateLabel: 'Fri 25-Dec', note: 'Single blurry char on red cell (Christmas): likely H' },
-  { memberId: 'm-6', memberName: 'Hari', dateIso: '2026-12-25', dateLabel: 'Fri 25-Dec', note: 'Single blurry char on red cell (Christmas): likely H' },
-  { memberId: 'm-10', memberName: 'Lavanth', dateIso: '2026-12-25', dateLabel: 'Fri 25-Dec', note: 'Single blurry char on red cell (Christmas): likely H' },
-  { memberId: 'm-5', memberName: 'Vinay', dateIso: '2026-12-26', dateLabel: 'Sat 26-Dec', note: 'Red-on-blue blurry: IA vs IM' },
-  { memberId: 'm-5', memberName: 'Vinay', dateIso: '2026-12-27', dateLabel: 'Sun 27-Dec', note: 'Red-on-blue blurry: IAL vs IML' },
-  { memberId: 'm-3', memberName: 'Sandeep', dateIso: '2026-12-26', dateLabel: 'Sat 26-Dec', note: 'Red-on-blue blurry: IM vs IA' },
-  { memberId: 'm-3', memberName: 'Sandeep', dateIso: '2026-12-27', dateLabel: 'Sun 27-Dec', note: 'Red-on-blue blurry: IML vs IAL' },
-  { memberId: 'm-4', memberName: 'Sudhakar', dateIso: '2026-12-29', dateLabel: 'Tue 29-Dec', note: 'Single blurry char on red cell: H vs CL' },
-  { memberId: 'm-3', memberName: 'Sandeep', dateIso: '2026-12-30', dateLabel: 'Wed 30-Dec', note: 'Long blurry text (~14px) on red cell — unreadable' },
-  { memberId: 'm-8', memberName: 'Surekha', dateIso: '2026-12-30', dateLabel: 'Wed 30-Dec', note: 'Long blurry text (~14px) on red cell — unreadable' },
-  { memberId: 'm-9', memberName: 'Kiran', dateIso: '2027-01-02', dateLabel: 'Sat 2-Jan', note: 'Red-on-blue blurry: IM vs IA' },
-  { memberId: 'm-9', memberName: 'Kiran', dateIso: '2027-01-03', dateLabel: 'Sun 3-Jan', note: 'Red-on-blue blurry: IML vs IAL' },
-  { memberId: 'm-1', memberName: 'Niveththa', dateIso: '2027-01-02', dateLabel: 'Sat 2-Jan', note: 'Red-on-blue blurry: IA vs IM' },
-  { memberId: 'm-1', memberName: 'Niveththa', dateIso: '2027-01-03', dateLabel: 'Sun 3-Jan', note: 'Red-on-blue blurry: IAL vs IML' },
+  { memberId: 'm-5', memberName: 'Vinay', dateIso: '2026-12-12', dateLabel: 'Sat 12-Dec', note: 'Weekend shift to confirm (IM or IA)' },
+  { memberId: 'm-5', memberName: 'Vinay', dateIso: '2026-12-13', dateLabel: 'Sun 13-Dec', note: 'Weekend alerts shift to confirm (IML or IAL)' },
+  { memberId: 'm-1', memberName: 'Niveththa', dateIso: '2026-12-12', dateLabel: 'Sat 12-Dec', note: 'Weekend shift to confirm (IM or IA)' },
+  { memberId: 'm-1', memberName: 'Niveththa', dateIso: '2026-12-13', dateLabel: 'Sun 13-Dec', note: 'Weekend alerts shift to confirm (IML or IAL)' },
+  { memberId: 'm-2', memberName: 'Alisha', dateIso: '2026-12-19', dateLabel: 'Sat 19-Dec', note: 'Weekend shift to confirm (IM or IA)' },
+  { memberId: 'm-2', memberName: 'Alisha', dateIso: '2026-12-20', dateLabel: 'Sun 20-Dec', note: 'Weekend alerts shift to confirm (IML or IAL)' },
+  { memberId: 'm-4', memberName: 'Sudhakar', dateIso: '2026-12-19', dateLabel: 'Sat 19-Dec', note: 'Weekend shift to confirm (IM or IA)' },
+  { memberId: 'm-4', memberName: 'Sudhakar', dateIso: '2026-12-20', dateLabel: 'Sun 20-Dec', note: 'Weekend alerts shift to confirm (IML or IAL)' },
+  { memberId: 'm-7', memberName: 'Sriram', dateIso: '2026-12-22', dateLabel: 'Tue 22-Dec', note: 'Holiday / leave status to confirm (H or CL)' },
+  { memberId: 'm-2', memberName: 'Alisha', dateIso: '2026-12-23', dateLabel: 'Wed 23-Dec', note: 'Holiday / leave status to confirm (H or CL)' },
+  { memberId: 'm-11', memberName: 'Vaibhav', dateIso: '2026-12-24', dateLabel: 'Thu 24-Dec', note: 'Leave / comp-off status to confirm (CO or CL)' },
+  { memberId: 'm-11', memberName: 'Vaibhav', dateIso: '2026-12-25', dateLabel: 'Fri 25-Dec', note: 'Christmas leave / comp-off status to confirm (CO or CL)' },
+  { memberId: 'm-9', memberName: 'Kiran', dateIso: '2026-12-25', dateLabel: 'Fri 25-Dec', note: 'Christmas holiday status to confirm (H or leave)' },
+  { memberId: 'm-6', memberName: 'Hari', dateIso: '2026-12-25', dateLabel: 'Fri 25-Dec', note: 'Christmas holiday status to confirm (H or leave)' },
+  { memberId: 'm-10', memberName: 'Lavanth', dateIso: '2026-12-25', dateLabel: 'Fri 25-Dec', note: 'Christmas holiday status to confirm (H or leave)' },
+  { memberId: 'm-5', memberName: 'Vinay', dateIso: '2026-12-26', dateLabel: 'Sat 26-Dec', note: 'Weekend shift to confirm (IM or IA)' },
+  { memberId: 'm-5', memberName: 'Vinay', dateIso: '2026-12-27', dateLabel: 'Sun 27-Dec', note: 'Weekend alerts shift to confirm (IML or IAL)' },
+  { memberId: 'm-3', memberName: 'Sandeep', dateIso: '2026-12-26', dateLabel: 'Sat 26-Dec', note: 'Weekend shift to confirm (IM or IA)' },
+  { memberId: 'm-3', memberName: 'Sandeep', dateIso: '2026-12-27', dateLabel: 'Sun 27-Dec', note: 'Weekend alerts shift to confirm (IML or IAL)' },
+  { memberId: 'm-4', memberName: 'Sudhakar', dateIso: '2026-12-29', dateLabel: 'Tue 29-Dec', note: 'Holiday / leave status to confirm (H or CL)' },
+  { memberId: 'm-3', memberName: 'Sandeep', dateIso: '2026-12-30', dateLabel: 'Wed 30-Dec', note: 'Comp-off / holiday status to confirm' },
+  { memberId: 'm-8', memberName: 'Surekha', dateIso: '2026-12-30', dateLabel: 'Wed 30-Dec', note: 'Comp-off / holiday status to confirm' },
+  { memberId: 'm-9', memberName: 'Kiran', dateIso: '2027-01-02', dateLabel: 'Sat 2-Jan', note: 'Weekend shift to confirm (IM or IA)' },
+  { memberId: 'm-9', memberName: 'Kiran', dateIso: '2027-01-03', dateLabel: 'Sun 3-Jan', note: 'Weekend alerts shift to confirm (IML or IAL)' },
+  { memberId: 'm-1', memberName: 'Niveththa', dateIso: '2027-01-02', dateLabel: 'Sat 2-Jan', note: 'Weekend shift to confirm (IM or IA)' },
+  { memberId: 'm-1', memberName: 'Niveththa', dateIso: '2027-01-03', dateLabel: 'Sun 3-Jan', note: 'Weekend alerts shift to confirm (IML or IAL)' },
 ];
 
 const FLAGGED_CELL_MAP = new Map<string, FlaggedDecCell>(

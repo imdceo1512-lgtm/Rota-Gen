@@ -133,7 +133,7 @@ export const EmergencyUnpublishModal: React.FC<EmergencyUnpublishModalProps> = (
               htmlFor="emergency-unpublish-pin"
               className="mb-1 block font-semibold text-slate-700"
             >
-              Confirm PIN for <strong>{currentAdmin.name}</strong>{' '}
+              Confirm Password / PIN for <strong>{currentAdmin.name}</strong>{' '}
               <span className="text-rose-600">*</span>
             </label>
             <input
@@ -144,7 +144,7 @@ export const EmergencyUnpublishModal: React.FC<EmergencyUnpublishModalProps> = (
                 setPin(e.target.value);
                 if (error) setError('');
               }}
-              placeholder="Enter your Editor PIN"
+              placeholder="Enter your Password / PIN"
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-rose-500 focus:outline-none"
             />
           </div>

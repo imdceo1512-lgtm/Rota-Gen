@@ -96,7 +96,7 @@ export const DecSeedImportModal: React.FC<DecSeedImportModalProps> = ({
         monthIndex: 11,
         hasGenerated: true,
         isPublished: parsed.isPublished ?? true,
-        publishedBy: parsed.publishedBy ?? 'Imported Dec 2026 JSON',
+        publishedBy: parsed.publishedBy ?? 'Sandeep',
         seedSource: parsed.seedSource ?? DEC_2026_PHOTO_SEED_VERSION,
         grid: parsed.grid as MonthRecord['grid'],
         holidays: parsed.holidays ?? decRecord.holidays ?? base.holidays,
@@ -135,10 +135,10 @@ export const DecSeedImportModal: React.FC<DecSeedImportModalProps> = ({
             <FileCode2 className="h-5 w-5 text-emerald-700" />
             <div>
               <h2 className="text-sm font-bold text-slate-900">
-                Edit December 2026 JSON / Missing Cells
+                Edit December 2026 Schedule / JSON
               </h2>
               <p className="text-[11px] text-slate-500">
-                Fill unscheduled cells or paste December 2026 JSON directly
+                Fill unconfirmed cells or import December 2026 JSON directly
               </p>
             </div>
           </div>
@@ -214,7 +214,7 @@ export const DecSeedImportModal: React.FC<DecSeedImportModalProps> = ({
                       >
                         {ALL_SHIFT_CODES.map((c) => (
                           <option key={c || 'blank'} value={c}>
-                            {c || 'Blank (Unconfirmed)'}
+                            {c || 'Blank (Unscheduled)'}
                           </option>
                         ))}
                       </select>

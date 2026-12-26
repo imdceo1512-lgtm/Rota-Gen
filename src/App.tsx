@@ -116,7 +116,7 @@ const JAN_2027_SEED_LEAVES: LeaveRequest[] = [
   },
   {
     id: 'jan-l3',
-    memberId: 'm-1', // Niveththa (Nidra Devi)
+    memberId: 'm-1', // Niveththa
     dates: ['2027-01-15', '2027-01-16', '2027-01-17', '2027-01-20'],
     type: 'CL',
   },
@@ -147,7 +147,7 @@ const JAN_2027_SEED_LEAVES: LeaveRequest[] = [
 ];
 
 function createSeedRecords(roster: TeamMember[]): Record<string, MonthRecord> {
-  // 1. Pre-seed December 2026 directly from the photo-transcribed published rota
+  // 1. Pre-seed December 2026 published rota
   const decRecord = buildDecember2026SeedRecord(roster);
 
   // 2. Seed Jan 2027 using Dec 2026 carry-over + Jan leave & holiday inputs
@@ -1002,7 +1002,7 @@ export function App() {
       return 'Please enter an emergency reason (at least 3 characters).';
     }
     if (!pin.trim()) {
-      return 'Please enter your PIN / Password.';
+      return 'Please enter your Password / PIN.';
     }
     try {
       await cloudLogin({ userId: currentAdmin.id }, pin.trim());
