@@ -26,17 +26,16 @@ import { ShiftLegend } from './components/ShiftLegend';
 import { TeamManagerModal } from './components/TeamManagerModal';
 import { ViewerDashboard } from './components/ViewerDashboard';
 import { MONTH_NAMES } from './constants';
-import {
-  DECEMBER_2026_FLAGGED_CELLS,
-  buildDecember2026SeedRecord,
-} from './data/december2026Seed';
+import { buildDecember2026SeedRecord } from './data/december2026Seed';
 import { computeCarryOver } from './engine/carryOver';
 import { generateRota } from './engine/scheduler';
 import { computeDayCoverage, computeFairnessAlerts, computeMemberStats } from './engine/stats';
 import {
   AccessConfig,
   AdminUser,
+  AuditCategory,
   AuditEntry,
+  EditAccessRequest,
   ExtremeOverrideProposal,
   HolidayMap,
   LeaveRequest,
@@ -48,7 +47,12 @@ import {
   TeamMember,
   WeekendConfig,
 } from './types';
-import { addDaysIso, buildWeekendsForMonth, getExtendedMonthDays } from './utils/dateUtils';
+import {
+  addDaysIso,
+  buildWeekendsForMonth,
+  formatShortDate,
+  getExtendedMonthDays,
+} from './utils/dateUtils';
 import {
   exportBackupJson,
   exportToCsv,
@@ -61,16 +65,13 @@ import {
   loadAuditLog,
   loadMonthRecords,
   loadRoster,
+  normalizeAccessConfig,
   saveAccessConfig,
   saveAuditLog,
   saveMonthRecords,
   saveRoster,
   toMonthKey,
 } from './utils/storage';
-
-const CURRENT_DATE = new Date();
-const DEFAULT_YEAR = CURRENT_DATE.getFullYear();
-const DEFAULT_MONTH_INDEX = CURRENT_DATE.getMonth();
 
 const JAN_2027_SEED_HOLIDAYS: HolidayMap = {
   Chennai: ['2027-01-12', '2027-01-26'],
@@ -296,8 +297,8 @@ export function App() {
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'grid'
   );
 
-  const [year, setYear] = useState<number>(DEFAULT_YEAR);
-  const [monthIndex, setMonthIndex] = useState<number>(DEFAULT_MONTH_INDEX);
+  const [year, setYear] = useState<number>(() => new Date().getFullYear());
+  const [monthIndex, setMonthIndex] = useState<number>(() => new Date().getMonth());
   const currentMonthKey = toMonthKey(year, monthIndex);
 
   const [allRecords, setAllRecords] = useState<Record<string, MonthRecord>>(() => {
@@ -382,15 +383,34 @@ export function App() {
     return () => window.removeEventListener('beforeunload', handler);
   }, [isEditMode, bufferedEdits.length]);
 
-  const appendAudit = (action: string, targetMonthKey = currentMonthKey) => {
-    const actor = currentAdmin?.name ?? 'Editor';
+  const appendAudit = (
+    action: string,
+    targetMonthKey = currentMonthKey,
+    opts?: {
+      category?: AuditCategory;
+      isPostPublish?: boolean;
+      details?: string[];
+      actorOverride?: string;
+      actorRoleOverride?: 'admin' | 'editor';
+    }
+  ) => {
+    const rec = allRecords[targetMonthKey];
+    const postPublish = Boolean(rec?.firstPublishedAt || rec?.isPublished);
+    const actor = opts?.actorOverride ?? currentAdmin?.name ?? 'Editor';
+    const actorRole =
+      opts?.actorRoleOverride ??
+      (currentAdmin ? (currentAdmin.role === 'admin' ? 'admin' : 'editor') : undefined);
     setAuditLog((prev) => [
       {
         id: `au-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         timestamp: new Date().toISOString(),
         actor,
+        actorRole,
         monthKey: targetMonthKey,
         action,
+        category: opts?.category ?? 'other',
+        isPostPublish: opts?.isPostPublish ?? postPublish,
+        details: opts?.details,
       },
       ...prev,
     ]);
@@ -746,14 +766,26 @@ export function App() {
       `Publish final rota for ${MONTH_NAMES[monthIndex]} ${year}?\n\nOnce published, inputs, regeneration, and reset are locked. Only Manual Edit mode (adhoc / emergency / SL / FL) will be allowed.`
     );
     if (!ok) return;
+    const nowIso = new Date().toISOString();
+    const actor = currentAdmin?.name ?? 'Editor';
+    const firstPubBy = activeRecord.firstPublishedBy ?? actor;
+    const isFirstPublish = !activeRecord.firstPublishedAt;
     updateActiveRecord((rec) => ({
       ...rec,
       isPublished: true,
+      firstPublishedAt: rec.firstPublishedAt ?? nowIso,
+      firstPublishedBy: rec.firstPublishedBy ?? actor,
       rosterSnapshot: roster.map((m) => ({ ...m })),
-      publishedAt: new Date().toISOString(),
-      publishedBy: currentAdmin?.name ?? 'Editor',
+      publishedAt: nowIso,
+      publishedBy: actor,
     }));
-    appendAudit(`PUBLISHED final rota for ${MONTH_NAMES[monthIndex]} ${year} (locked)`);
+    appendAudit(
+      isFirstPublish
+        ? `FIRST PUBLISH: Published ${MONTH_NAMES[monthIndex]} ${year} rota (locked)`
+        : `RE-PUBLISHED: Published ${MONTH_NAMES[monthIndex]} ${year} rota (first published by ${firstPubBy})`,
+      currentMonthKey,
+      { category: 'publish', isPostPublish: true }
+    );
   };
 
   const handleForceUnpublish = (reason: string, pin: string): string | null => {
@@ -769,7 +801,7 @@ export function App() {
     }
     const prevPubNote =
       activeRecord.publishedBy || activeRecord.publishedAt
-        ? ` [prev: ${activeRecord.publishedBy ?? 'Editor'}${
+        ? ` [prev publish: ${activeRecord.publishedBy ?? 'Editor'}${
             activeRecord.publishedAt ? ` @ ${activeRecord.publishedAt}` : ''
           }]`
         : '';
@@ -780,7 +812,9 @@ export function App() {
       publishedBy: undefined,
     }));
     appendAudit(
-      `FORCE UNPUBLISHED (Emergency) ${MONTH_NAMES[monthIndex]} ${year} — Reason: ${cleanReason}${prevPubNote}`
+      `FORCE UNPUBLISHED (Emergency) ${MONTH_NAMES[monthIndex]} ${year} — Reason: ${cleanReason}${prevPubNote}`,
+      currentMonthKey,
+      { category: 'unpublish', isPostPublish: true }
     );
     return null;
   };
@@ -825,6 +859,44 @@ export function App() {
   const handleSaveManualEdits = () => {
     if (!isAdmin || !draftGrid) return;
     const memberById = new Map(roster.map((m) => [m.id, m.name]));
+    const origGrid = activeRecord.grid;
+    const origRedeemed = activeRecord.metadata?.redeemedCOCells ?? {};
+    const origHolRef = activeRecord.metadata?.holidayRefCells ?? {};
+
+    const netDetails: string[] = [];
+    const seenMemberDate = new Set<string>();
+    for (const m of roster) {
+      for (const d of days) {
+        const key = `${m.id}|${d.iso}`;
+        if (seenMemberDate.has(key)) continue;
+        seenMemberDate.add(key);
+        const beforeCode = origGrid[m.id]?.[d.iso] ?? '';
+        const afterCode = draftGrid[m.id]?.[d.iso] ?? '';
+        const beforeRedeem = Boolean(origRedeemed[m.id]?.[d.iso]);
+        const afterRedeem = Boolean(draftRedeemedCO[m.id]?.[d.iso]);
+        const beforeHolRef = origHolRef[m.id]?.[d.iso] ?? '';
+        const afterHolRef = draftHolidayRef[m.id]?.[d.iso] ?? '';
+        if (
+          beforeCode !== afterCode ||
+          beforeRedeem !== afterRedeem ||
+          beforeHolRef !== afterHolRef
+        ) {
+          const fromLabel = beforeCode
+            ? `${beforeCode}${beforeHolRef ? `(${formatShortDate(beforeHolRef)})` : ''}${
+                beforeRedeem ? '[PCO]' : ''
+              }`
+            : 'Blank';
+          const toLabel = afterCode
+            ? `${afterCode}${afterHolRef ? `(${formatShortDate(afterHolRef)})` : ''}${
+                afterRedeem ? '[PCO]' : ''
+              }`
+            : 'Blank';
+          netDetails.push(`${memberById.get(m.id) ?? m.id} ${formatShortDate(d.iso)}: ${fromLabel} → ${toLabel}`);
+        }
+      }
+    }
+
+    const postPublish = Boolean(activeRecord.firstPublishedAt || activeRecord.isPublished);
     updateActiveRecord((rec) => ({
       ...rec,
       grid: draftGrid,
@@ -843,21 +915,17 @@ export function App() {
             generatedAt: new Date().toISOString(),
           },
     }));
-    if (bufferedEdits.length > 0) {
-      const summary = bufferedEdits
-        .slice(0, 10)
-        .map(
-          (e) =>
-            `${memberById.get(e.memberId) ?? e.memberId} ${e.dateIso}: ${
-              e.prevCode || 'Blank'
-            }→${e.nextCode || 'Blank'}${
-              e.holidayRefDate ? ` (${e.holidayRefDate})` : ''
-            }${e.redeemPCO ? ' (PCO)' : ''}`
-        )
-        .join('; ');
-      const extra = bufferedEdits.length > 10 ? ` (+${bufferedEdits.length - 10} more)` : '';
+    if (netDetails.length > 0) {
+      const preview = netDetails.slice(0, 4).join('; ');
+      const extra = netDetails.length > 4 ? ` (+${netDetails.length - 4} more)` : '';
       appendAudit(
-        `Manual edits (${activeRecord.isPublished ? 'Published' : 'Draft'}): ${summary}${extra}`
+        `Manual edits (${activeRecord.isPublished ? 'Published' : postPublish ? 'After 1st Publish' : 'Draft'}): ${preview}${extra}`,
+        currentMonthKey,
+        {
+          category: 'manual_edit',
+          isPostPublish: postPublish,
+          details: netDetails,
+        }
       );
     }
     setIsEditMode(false);
@@ -973,7 +1041,7 @@ export function App() {
       setRoster(parsed.roster);
       setAllRecords(parsed.months);
       if (parsed.accessConfig.admins.length > 0) {
-        setAccessConfig({ admins: parsed.accessConfig.admins });
+        setAccessConfig(normalizeAccessConfig(parsed.accessConfig));
       }
       setAuditLog(parsed.auditLog);
       appendAudit(`Imported JSON backup (${Object.keys(parsed.months).length} month(s))`);
@@ -984,29 +1052,148 @@ export function App() {
 
   const handleRosterChange = (nextRoster: TeamMember[]) => {
     setRoster(nextRoster);
-    if (currentAdmin) appendAudit(`Updated team roster (${nextRoster.length} members)`);
+    if (currentAdmin) {
+      appendAudit(`Updated team roster (${nextRoster.length} members)`, currentMonthKey, {
+        category: 'team',
+      });
+    }
+  };
+
+  const handleSubmitAccessRequest = (
+    req: Omit<EditAccessRequest, 'id' | 'status' | 'requestedAt'>
+  ) => {
+    const newReq: EditAccessRequest = {
+      ...req,
+      id: `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      status: 'pending',
+      requestedAt: new Date().toISOString(),
+    };
+    setAccessConfig((prev) => ({
+      ...prev,
+      requests: [newReq, ...(prev.requests ?? [])],
+    }));
+    appendAudit(`Requested edit access${req.reason ? ` (${req.reason})` : ''}`, currentMonthKey, {
+      category: 'access',
+      isPostPublish: false,
+      actorOverride: req.name,
+      actorRoleOverride: 'editor',
+    });
+  };
+
+  const handleApproveAccessRequest = (requestId: string) => {
+    if (!currentAdmin || currentAdmin.role !== 'admin') return;
+    const req = (accessConfig.requests ?? []).find((r) => r.id === requestId);
+    if (!req) return;
+    const nowIso = new Date().toISOString();
+    const newEditor: AdminUser = {
+      id: `editor-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: req.name,
+      pin: req.desiredPin,
+      role: 'editor',
+      memberId: req.memberId,
+      approvedBy: currentAdmin.name,
+      approvedAt: nowIso,
+    };
+    setAccessConfig((prev) => {
+      const exists = prev.admins.some(
+        (a) => a.name.trim().toLowerCase() === req.name.trim().toLowerCase()
+      );
+      return normalizeAccessConfig({
+        admins: exists ? prev.admins : [...prev.admins, newEditor],
+        requests: (prev.requests ?? []).map((r) =>
+          r.id === requestId
+            ? { ...r, status: 'approved', reviewedBy: currentAdmin.name, reviewedAt: nowIso }
+            : r
+        ),
+      });
+    });
+    appendAudit(`Approved edit access for ${req.name}`, currentMonthKey, {
+      category: 'access',
+      isPostPublish: false,
+    });
+  };
+
+  const handleRejectAccessRequest = (requestId: string) => {
+    if (!currentAdmin || currentAdmin.role !== 'admin') return;
+    const req = (accessConfig.requests ?? []).find((r) => r.id === requestId);
+    if (!req) return;
+    const nowIso = new Date().toISOString();
+    setAccessConfig((prev) =>
+      normalizeAccessConfig({
+        ...prev,
+        requests: (prev.requests ?? []).map((r) =>
+          r.id === requestId
+            ? { ...r, status: 'rejected', reviewedBy: currentAdmin.name, reviewedAt: nowIso }
+            : r
+        ),
+      })
+    );
+    appendAudit(`Declined edit access request for ${req.name}`, currentMonthKey, {
+      category: 'access',
+      isPostPublish: false,
+    });
+  };
+
+  const handleChangeOwnPassword = (
+    adminId: string,
+    currentPin: string,
+    nextPin: string
+  ): string | null => {
+    const target = accessConfig.admins.find((a) => a.id === adminId);
+    if (!target || currentAdmin?.id !== adminId) {
+      return 'You can change only your own password.';
+    }
+    if (target.pin !== currentPin) {
+      return 'Current password / PIN is incorrect.';
+    }
+    setAccessConfig((prev) =>
+      normalizeAccessConfig({
+        ...prev,
+        admins: prev.admins.map((a) => (a.id === adminId ? { ...a, pin: nextPin } : a)),
+      })
+    );
+    setCurrentAdmin((prev) => (prev && prev.id === adminId ? { ...prev, pin: nextPin } : prev));
+    appendAudit(`Updated own password`, currentMonthKey, {
+      category: 'access',
+      isPostPublish: false,
+    });
+    return null;
   };
 
   const isAdmin = currentAdmin !== null;
+  const isPrimaryAdmin =
+    Boolean(currentAdmin) &&
+    (currentAdmin?.role === 'admin' || currentAdmin?.name.trim().toLowerCase() === 'sandeep');
+  const pendingAccessCount = (accessConfig.requests ?? []).filter(
+    (r) => r.status === 'pending'
+  ).length;
+  const publishedMonths = useMemo(
+    () =>
+      Object.values(allRecords)
+        .filter((r) => Boolean(r.isPublished))
+        .sort((a, b) => b.monthKey.localeCompare(a.monthKey))
+        .map((r) => ({ year: r.year, monthIndex: r.monthIndex, monthKey: r.monthKey })),
+    [allRecords]
+  );
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
       {/* Top Navbar */}
       <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-800 text-white shadow-xs">
-              <Database className="h-5 w-5" />
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:px-6 sm:py-3">
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            <div className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg bg-emerald-800 text-white shadow-xs shrink-0">
+              <Database className="h-4 w-4 sm:h-5 sm:w-5" />
             </div>
             <div>
-              <h1 className="text-base font-bold tracking-tight text-slate-900 sm:text-lg">
+              <h1 className="text-sm font-bold tracking-tight text-slate-900 sm:text-lg">
                 DB2 / Oracle DBA Shift Rota
               </h1>
-              <p className="text-xs text-slate-500">
+              <p className="text-[11px] sm:text-xs text-slate-500">
                 {MONTH_NAMES[monthIndex]} {year} ·{' '}
                 {isAdmin
-                  ? `Editor Mode (${currentAdmin.name}) · Full access & audit`
-                  : 'Viewer Mode · Read-only rota, Pending CO, Holidays & Leave list'}
+                  ? `${isPrimaryAdmin ? 'Admin' : 'Editor'} (${currentAdmin.name})`
+                  : 'Team View · Published rotas only'}
               </p>
             </div>
           </div>
@@ -1057,17 +1244,18 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setIsTeamModalOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs hover:bg-slate-50"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs hover:bg-slate-50"
               >
                 <Users className="h-4 w-4 text-slate-600" />
-                Team Manager ({roster.length})
+                <span className="hidden sm:inline">Team Manager</span>
+                <span className="sm:hidden">Team</span> ({roster.length})
               </button>
             )}
 
             <button
               type="button"
               onClick={() => setIsAccessModalOpen(true)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold shadow-xs transition ${
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 sm:px-3 py-1.5 text-xs font-semibold shadow-xs transition ${
                 isAdmin
                   ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                   : 'bg-slate-900 text-white hover:bg-slate-800'
@@ -1076,12 +1264,19 @@ export function App() {
               {isAdmin ? (
                 <>
                   <ShieldCheck className="h-4 w-4 text-emerald-700" />
-                  Admin: {currentAdmin.name}
+                  <span>
+                    {isPrimaryAdmin ? 'Admin' : 'Editor'}: {currentAdmin.name}
+                  </span>
+                  {isPrimaryAdmin && pendingAccessCount > 0 && (
+                    <span className="rounded-full bg-amber-500 px-1.5 py-0.2 text-[10px] font-bold text-white">
+                      {pendingAccessCount} req
+                    </span>
+                  )}
                 </>
               ) : (
                 <>
                   <Lock className="h-3.5 w-3.5" />
-                  Editor Login
+                  <span>Login / Request Access</span>
                 </>
               )}
             </button>
@@ -1089,7 +1284,7 @@ export function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1600px] space-y-4 px-4 py-4 sm:px-6">
+      <main className="mx-auto max-w-[1600px] space-y-4 px-2.5 py-3 sm:px-6 sm:py-4">
         {!isAdmin ? (
           <ViewerDashboard
             year={year}
@@ -1104,6 +1299,9 @@ export function App() {
             stats={stats}
             hasGenerated={activeRecord.hasGenerated}
             isPublished={Boolean(activeRecord.isPublished)}
+            publishedBy={activeRecord.publishedBy}
+            publishedMonths={publishedMonths}
+            onOpenLogin={() => setIsAccessModalOpen(true)}
           />
         ) : (
           <>
@@ -1144,37 +1342,7 @@ export function App() {
               onToggleEditMode={handleToggleEditMode}
               onSaveManualEdits={handleSaveManualEdits}
               onCancelManualEdits={handleCancelManualEdits}
-              onOpenDecSeedModal={() => setIsDecSeedModalOpen(true)}
             />
-
-            {year === 2026 && monthIndex === 11 && (() => {
-              const unconfirmedCount = DECEMBER_2026_FLAGGED_CELLS.filter(
-                (f) => !(displayedGrid[f.memberId]?.[f.dateIso] ?? '')
-              ).length;
-              if (unconfirmedCount === 0) return null;
-              return (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/90 px-4 py-2 text-xs text-amber-950">
-                  <div className="flex items-center gap-2">
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-                    <span>
-                      <strong>December 2026 Photo Seed:</strong> {unconfirmedCount} blurry
-                      cell(s) marked{' '}
-                      <span className="inline-flex rounded border border-dashed border-amber-400 bg-white px-1.5 py-0.2 font-bold text-amber-800">
-                        ?
-                      </span>{' '}
-                      need manual confirmation.
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsDecSeedModalOpen(true)}
-                    className="rounded-md bg-emerald-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
-                  >
-                    Confirm Blurry Cells / Import JSON
-                  </button>
-                </div>
-              );
-            })()}
 
             {activeRecord.hasGenerated &&
               activeRecord.metadata &&
@@ -1372,7 +1540,6 @@ export function App() {
                     redeemedCOCells={displayedMetadata?.redeemedCOCells}
                     holidayRefCells={displayedMetadata?.holidayRefCells}
                     readOnly={!isEditMode}
-                    highlightDecFlagged={year === 2026 && monthIndex === 11}
                     onCellChange={handleCellChange}
                     onLockedCellClick={() => {
                       if (activeRecord.hasGenerated) setEditLockedNotice(true);
@@ -1388,9 +1555,8 @@ export function App() {
                     coverage={coverage}
                     redeemedCOCells={displayedMetadata?.redeemedCOCells}
                     holidayRefCells={displayedMetadata?.holidayRefCells}
-                    readOnly={!isEditMode}
-                    highlightDecFlagged={year === 2026 && monthIndex === 11}
                     onCellChange={handleCellChange}
+                    readOnly={!isEditMode}
                     onLockedCellClick={() => {
                       if (activeRecord.hasGenerated) setEditLockedNotice(true);
                     }}
@@ -1437,6 +1603,7 @@ export function App() {
       <AccessModal
         isOpen={isAccessModalOpen}
         onClose={() => setIsAccessModalOpen(false)}
+        roster={roster}
         accessConfig={accessConfig}
         currentAdmin={currentAdmin}
         onLoginSuccess={(admin) => setCurrentAdmin(admin)}
@@ -1451,13 +1618,21 @@ export function App() {
           setEditLockedNotice(false);
         }}
         onUpdateAccessConfig={(next) => {
-          setAccessConfig(next);
+          const normalized = normalizeAccessConfig(next);
+          setAccessConfig(normalized);
           if (currentAdmin) {
-            const refreshed = next.admins.find((a) => a.id === currentAdmin.id);
+            const refreshed = normalized.admins.find((a) => a.id === currentAdmin.id);
             if (refreshed) setCurrentAdmin(refreshed);
           }
-          appendAudit('Updated authorized editor access settings');
+          appendAudit('Updated authorized editor access settings', currentMonthKey, {
+            category: 'access',
+            isPostPublish: false,
+          });
         }}
+        onSubmitAccessRequest={handleSubmitAccessRequest}
+        onApproveRequest={handleApproveAccessRequest}
+        onRejectRequest={handleRejectAccessRequest}
+        onChangeOwnPassword={handleChangeOwnPassword}
       />
 
       <ExtremeOverrideModal

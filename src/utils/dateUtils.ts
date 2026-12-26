@@ -9,6 +9,11 @@ export function toIso(year: number, monthIndex: number, day: number): string {
   return `${year}-${pad2(monthIndex + 1)}-${pad2(day)}`;
 }
 
+export function getTodayLocalIso(): string {
+  const dt = new Date();
+  return toIso(dt.getFullYear(), dt.getMonth(), dt.getDate());
+}
+
 export function parseIso(iso: string): Date {
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(y, m - 1, d);

@@ -168,9 +168,11 @@ export interface MonthRecord {
   monthIndex: number;
   morningHeadcount?: 2 | 3;
   isPublished?: boolean;
+  firstPublishedAt?: string;
+  firstPublishedBy?: string;
   publishedAt?: string;
   publishedBy?: string;
-  /** Identifies curated photo-seeded months so old auto-generated caches upgrade cleanly */
+  /** Identifies curated seeded months so old auto-generated caches upgrade cleanly */
   seedSource?: string;
   /** Snapshot of team roster at generation/publish time so later edits don't alter historical stats */
   rosterSnapshot?: TeamMember[];
@@ -212,23 +214,53 @@ export interface MemberCarryOver {
 
 export type CarryOverMap = Record<string, MemberCarryOver>;
 
+export type AuditCategory =
+  | 'publish'
+  | 'unpublish'
+  | 'manual_edit'
+  | 'generate'
+  | 'access'
+  | 'team'
+  | 'other';
+
 export interface AuditEntry {
   id: string;
   timestamp: string;
   actor: string;
+  actorRole?: 'admin' | 'editor';
   monthKey: string;
   action: string;
+  category?: AuditCategory;
+  isPostPublish?: boolean;
+  details?: string[];
 }
 
 export interface AdminUser {
   id: string;
   name: string;
   pin: string;
+  role?: 'admin' | 'editor';
+  memberId?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+}
+
+export interface EditAccessRequest {
+  id: string;
+  memberId?: string;
+  name: string;
+  desiredPin: string;
+  reason?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  requestedAt: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
 }
 
 export interface AccessConfig {
-  /** Authorized editors/admins who can modify schedules and view audit details */
+  /** Primary admin (Sandeep) + Sandeep-approved editors who can edit rotas & view audit logs */
   admins: AdminUser[];
+  requests?: EditAccessRequest[];
 }
 
 export interface FairnessAlert {

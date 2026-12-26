@@ -20,7 +20,6 @@ import {
   Lock,
   Unlock,
   CheckCircle2,
-  FileCode2,
 } from 'lucide-react';
 import { LOCATIONS, LOCATION_BADGE_STYLES, MONTH_NAMES } from '../constants';
 import {
@@ -95,7 +94,6 @@ interface ControlPanelProps {
   onToggleEditMode: () => void;
   onSaveManualEdits: () => void;
   onCancelManualEdits: () => void;
-  onOpenDecSeedModal: () => void;
 }
 
 const YEAR_OPTIONS = [2025, 2026, 2027, 2028, 2029];
@@ -137,7 +135,6 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onToggleEditMode,
   onSaveManualEdits,
   onCancelManualEdits,
-  onOpenDecSeedModal,
 }) => {
   const [expanded, setExpanded] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
@@ -454,7 +451,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               >
                 {isPublished ? (
                   <>
-                    <Lock className="h-3 w-3" /> Published
+                    <Lock className="h-3 w-3" /> Published{publishedBy ? ` · ${publishedBy}` : ''}
                   </>
                 ) : (
                   'Draft'
@@ -570,22 +567,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={onOpenDecSeedModal}
-            className="inline-flex min-h-[38px] sm:min-h-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
-            title="Edit flagged photo cells or import December 2026 seed JSON"
-          >
-            <FileCode2 className="h-3.5 w-3.5" />
-            Edit Dec Seed / JSON
-          </button>
-
           <div className="flex items-center overflow-hidden rounded-lg border border-slate-300 bg-white">
             <button
               type="button"
               onClick={onExportExcel}
               disabled={!hasGenerated}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex min-h-[38px] items-center gap-1.5 px-3 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-45"
               title="Download multi-sheet Excel workbook (.xlsx)"
             >
               <FileSpreadsheet className="h-4 w-4" />
@@ -595,7 +582,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               type="button"
               onClick={onExportCsv}
               disabled={!hasGenerated}
-              className="inline-flex items-center gap-1 border-l border-slate-200 px-2.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex min-h-[38px] items-center gap-1 border-l border-slate-200 px-2.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
               title="Download CSV"
             >
               <Download className="h-3.5 w-3.5" />

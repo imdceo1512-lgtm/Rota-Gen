@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
@@ -18,7 +18,6 @@ import {
   SHIFT_STYLES,
   getShiftStyle,
 } from '../constants';
-import { getFlaggedDecCell } from '../data/december2026Seed';
 import {
   DayCoverage,
   DayInfo,
@@ -26,7 +25,7 @@ import {
   ShiftCode,
   TeamMember,
 } from '../types';
-import { formatShortDate } from '../utils/dateUtils';
+import { formatShortDate, getTodayLocalIso } from '../utils/dateUtils';
 
 interface DayCardViewProps {
   roster: TeamMember[];
@@ -38,7 +37,6 @@ interface DayCardViewProps {
   holidayRefCells?: Record<string, Record<string, string>>;
   readOnly?: boolean;
   showAuditColumns?: boolean;
-  highlightDecFlagged?: boolean;
   onCellChange: (
     memberId: string,
     dateIso: string,
@@ -59,12 +57,25 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
   holidayRefCells,
   readOnly = false,
   showAuditColumns = true,
-  highlightDecFlagged = false,
   onCellChange,
   onLockedCellClick,
 }) => {
-  const [selectedIso, setSelectedIso] = useState<string>(days[0]?.iso ?? '');
+  const todayIso = getTodayLocalIso();
+  const resolveDefaultIso = (list: DayInfo[]) => {
+    if (list.some((d) => d.iso === todayIso)) return todayIso;
+    return list.find((d) => !d.isOverflow)?.iso ?? list[0]?.iso ?? '';
+  };
+
+  const [selectedIso, setSelectedIso] = useState<string>(() => resolveDefaultIso(days));
   const [editingMember, setEditingMember] = useState<TeamMember | null>(null);
+  const pillRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  // Sync selected day whenever the viewed month changes (pick today if in month, else 1st day)
+  const monthSignature = `${days[0]?.iso ?? ''}-${days.length}`;
+  useEffect(() => {
+    setSelectedIso(resolveDefaultIso(days));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [monthSignature]);
 
   const selectedIdx = useMemo(() => {
     const idx = days.findIndex((d) => d.iso === selectedIso);
@@ -72,10 +83,13 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
   }, [days, selectedIso]);
 
   const activeDay = days[selectedIdx];
-  const dayCov = useMemo(
-    () => coverage.find((c) => c.iso === activeDay?.iso),
-    [coverage, activeDay?.iso]
-  );
+  const hasTodayInMonth = days.some((d) => d.iso === todayIso);
+
+  useEffect(() => {
+    if (!activeDay) return;
+    const btn = pillRefs.current[activeDay.iso];
+    btn?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+  }, [activeDay?.iso]);
 
   if (!activeDay) return null;
 
@@ -85,11 +99,9 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
 
   const entries = roster.map((member) => {
     const code = grid[member.id]?.[activeDay.iso] ?? '';
-    const flaggedDec =
-      highlightDecFlagged && code === '' ? getFlaggedDecCell(member.id, activeDay.iso) : undefined;
     const holRef = code === 'H' ? holidayRefCells?.[member.id]?.[activeDay.iso] : undefined;
     const isPCO = code === 'CO' && Boolean(redeemedCOCells?.[member.id]?.[activeDay.iso]);
-    return { member, code, flaggedDec, holRef, isPCO };
+    return { member, code, holRef, isPCO };
   });
 
   const morning = entries.filter((e) => e.code === 'SLM' || e.code === 'IML' || e.code === 'IM');
@@ -136,15 +148,14 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
         {items.length === 0 ? (
           <p className="py-2 text-center text-xs text-slate-400">{emptyText}</p>
         ) : (
-          items.map(({ member, code, flaggedDec, holRef, isPCO }) => {
+          items.map(({ member, code, holRef, isPCO }) => {
             const st = getShiftStyle(code, activeDay.isWeekend);
             return (
               <button
                 key={member.id}
                 type="button"
                 onClick={() => handleMemberTap(member)}
-                title={flaggedDec ? `Blurry in Dec 2026 photo: ${flaggedDec.note}` : undefined}
-                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2.5 text-left transition ${
+                className={`flex min-h-[48px] w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left transition ${
                   readOnly ? 'cursor-default' : 'active:scale-[0.99] hover:bg-slate-50'
                 }`}
               >
@@ -164,14 +175,10 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
                   </div>
                 </div>
                 <span
-                  className={`inline-flex min-w-[3.25rem] flex-col items-center justify-center rounded-md px-2.5 py-1 text-xs leading-tight shrink-0 ${
-                    flaggedDec
-                      ? 'border border-dashed border-amber-400 bg-amber-50 text-amber-800 font-bold'
-                      : st.badgeClass
-                  }`}
+                  className={`inline-flex min-w-[3.4rem] flex-col items-center justify-center rounded-md px-2.5 py-1.5 text-xs leading-tight shrink-0 ${st.badgeClass}`}
                 >
                   <span>
-                    {flaggedDec ? '? Blurry' : code || 'Blank'}
+                    {code || 'Blank'}
                     {isPCO ? '•' : ''}
                   </span>
                   {holRef && holRef !== activeDay.iso && (
@@ -204,11 +211,16 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
           </button>
 
           <div className="text-center">
-            <div className="flex items-center justify-center gap-1.5 text-sm font-bold text-slate-900">
+            <div className="flex flex-wrap items-center justify-center gap-1.5 text-sm font-bold text-slate-900">
               <Calendar className="h-4 w-4 text-emerald-700" />
               <span>
                 {activeDay.dowLabel}, {activeDay.shortLabel}
               </span>
+              {activeDay.iso === todayIso && (
+                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                  Today
+                </span>
+              )}
               {activeDay.isOverflow && (
                 <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800">
                   Spillover
@@ -220,15 +232,24 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
                 Holiday: {holidayCities.join(', ')}
               </p>
             )}
+            {hasTodayInMonth && activeDay.iso !== todayIso && (
+              <button
+                type="button"
+                onClick={() => setSelectedIso(todayIso)}
+                className="mt-1 inline-flex items-center rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100"
+              >
+                Jump to Today
+              </button>
+            )}
           </div>
 
           <button
             type="button"
             disabled={selectedIdx >= days.length - 1}
             onClick={() => days[selectedIdx + 1] && setSelectedIso(days[selectedIdx + 1].iso)}
-            className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
           >
-            Next Day
+            Next
             <ChevronRight className="h-4 w-4" />
           </button>
         </div>
@@ -237,6 +258,7 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
         <div className="rota-scroll flex gap-1.5 overflow-x-auto pb-1">
           {days.map((d) => {
             const active = d.iso === activeDay.iso;
+            const isToday = d.iso === todayIso;
             const hasHol =
               holidays.Chennai.includes(d.iso) ||
               holidays.Pune.includes(d.iso) ||
@@ -244,11 +266,16 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
             return (
               <button
                 key={d.iso}
+                ref={(el) => {
+                  pillRefs.current[d.iso] = el;
+                }}
                 type="button"
                 onClick={() => setSelectedIso(d.iso)}
-                className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-center text-[11px] font-semibold transition min-w-[60px] ${
+                className={`shrink-0 rounded-lg border px-2.5 py-2 text-center text-[11px] font-semibold transition min-w-[62px] ${
                   active
                     ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
+                    : isToday
+                    ? 'border-emerald-500 bg-emerald-50 text-emerald-900 ring-1 ring-emerald-400'
                     : d.isWeekend
                     ? 'border-blue-200 bg-blue-50 text-blue-900 hover:bg-blue-100'
                     : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -264,8 +291,39 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
           })}
         </div>
 
+        {/* Quick Mobile Shift Headcount Strip */}
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="rounded-md bg-sky-50 border border-sky-200 px-2 py-1 font-semibold text-sky-900">
+            Morning: {morning.length}
+          </span>
+          <span className="rounded-md bg-slate-100 border border-slate-200 px-2 py-1 font-semibold text-slate-800">
+            Afternoon: {afternoon.length}
+          </span>
+          {weekendMarkers.length > 0 && (
+            <span className="rounded-md bg-blue-50 border border-blue-200 px-2 py-1 font-semibold text-blue-900">
+              Weekend Team: {weekendMarkers.length}
+            </span>
+          )}
+          {general.length > 0 && (
+            <span className="rounded-md bg-violet-50 border border-violet-200 px-2 py-1 font-semibold text-violet-900">
+              Gen: {general.length}
+            </span>
+          )}
+          {standby.length > 0 && (
+            <span className="rounded-md bg-rose-50 border border-rose-200 px-2 py-1 font-semibold text-rose-800">
+              Standby: {standby.length}
+            </span>
+          )}
+          <span className="rounded-md bg-slate-50 border border-slate-200 px-2 py-1 font-medium text-slate-600">
+            Off / Leave: {offLeaves.length}
+          </span>
+        </div>
+
         {/* Coverage Status Summary for selected day (Editor view) */}
-        {showAuditColumns && dayCov && (
+        {showAuditColumns && (() => {
+          const dayCov = coverage.find((c) => c.iso === activeDay.iso);
+          if (!dayCov) return null;
+          return (
           <div
             className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
               dayCov.warnings.length > 0
@@ -291,7 +349,8 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
               </span>
             )}
           </div>
-        )}
+          );
+        })()}
       </div>
 
       {/* Grouped Shift Cards */}

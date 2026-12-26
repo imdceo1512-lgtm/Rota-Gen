@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   CalendarClock,
   History,
@@ -39,9 +39,40 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onOpenDecSeedModal,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [auditFilter, setAuditFilter] = useState<'publish_edits' | 'month' | 'all'>('all');
+
   const savedMonths = Object.values(allRecords).sort((a, b) =>
     b.monthKey.localeCompare(a.monthKey)
   );
+
+  const postPublishCountByMonth = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const e of auditLog) {
+      if (e.isPostPublish) {
+        map[e.monthKey] = (map[e.monthKey] ?? 0) + 1;
+      }
+    }
+    return map;
+  }, [auditLog]);
+
+  const filteredAudits = useMemo(() => {
+    if (auditFilter === 'month') {
+      return auditLog.filter((e) => e.monthKey === currentMonthKey);
+    }
+    if (auditFilter === 'publish_edits') {
+      return auditLog.filter(
+        (e) =>
+          e.isPostPublish ||
+          e.category === 'publish' ||
+          e.category === 'unpublish' ||
+          e.action.startsWith('PUBLISHED') ||
+          e.action.startsWith('FIRST PUBLISH') ||
+          e.action.startsWith('RE-PUBLISHED') ||
+          e.action.includes('(Published)')
+      );
+    }
+    return auditLog;
+  }, [auditLog, auditFilter, currentMonthKey]);
 
   return (
     <div className="space-y-4">
@@ -58,16 +89,16 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             <button
               type="button"
               onClick={onOpenDecSeedModal}
-              className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
-              title="Edit flagged December 2026 cells or import JSON seed"
+              className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              title="Edit or import December 2026 JSON"
             >
               <FileCode2 className="h-3.5 w-3.5" />
-              Edit Dec Seed / JSON
+              Dec 2026 JSON
             </button>
             <button
               type="button"
               onClick={onExportBackup}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
               title="Download full JSON backup to share between browsers/machines"
             >
               <Download className="h-3.5 w-3.5" />
@@ -76,7 +107,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
               title="Restore/import a JSON backup file"
             >
               <Upload className="h-3.5 w-3.5" />
@@ -102,8 +133,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               <tr>
                 <th className="border-b border-slate-200 px-4 py-2 text-left">Month</th>
                 <th className="border-b border-slate-200 px-4 py-2 text-center">Status</th>
-                <th className="border-b border-slate-200 px-4 py-2 text-center">Holidays</th>
-                <th className="border-b border-slate-200 px-4 py-2 text-center">Leave Requests</th>
+                <th className="border-b border-slate-200 px-4 py-2 text-left">First Published</th>
+                <th className="border-b border-slate-200 px-4 py-2 text-left">Latest Publish</th>
+                <th className="border-b border-slate-200 px-4 py-2 text-center">Post-Pub Edits</th>
                 <th className="border-b border-slate-200 px-4 py-2 text-left">Last Updated</th>
                 <th className="border-b border-slate-200 px-4 py-2 text-right">Actions</th>
               </tr>
@@ -111,16 +143,15 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {savedMonths.map((rec) => {
                 const isCurrent = rec.monthKey === currentMonthKey;
-                const holCount =
-                  rec.holidays.Chennai.length +
-                  rec.holidays.Pune.length +
-                  rec.holidays.Bangalore.length;
+                const firstPubBy = rec.firstPublishedBy ?? (rec.isPublished ? rec.publishedBy : undefined);
+                const firstPubAt = rec.firstPublishedAt ?? (rec.isPublished ? rec.publishedAt : undefined);
+                const postPubEdits = postPublishCountByMonth[rec.monthKey] ?? 0;
                 return (
                   <tr
                     key={rec.monthKey}
                     className={isCurrent ? 'bg-emerald-50/40' : 'hover:bg-slate-50'}
                   >
-                    <td className="px-4 py-2.5 font-semibold text-slate-900">
+                    <td className="px-4 py-2.5 font-semibold text-slate-900 whitespace-nowrap">
                       {MONTH_NAMES[rec.monthIndex]} {rec.year}
                       {isCurrent && (
                         <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
@@ -128,7 +159,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-2.5 text-center">
+                    <td className="px-4 py-2.5 text-center whitespace-nowrap">
                       {rec.isPublished ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-700 px-2 py-0.5 text-[11px] font-semibold text-white">
                           <Lock className="h-2.5 w-2.5" /> Published
@@ -143,14 +174,47 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-2.5 text-center text-slate-700">{holCount}</td>
-                    <td className="px-4 py-2.5 text-center text-slate-700">
-                      {rec.leaveRequests.length}
+                    <td className="px-4 py-2.5 text-xs text-slate-700 whitespace-nowrap">
+                      {firstPubBy ? (
+                        <div>
+                          <span className="font-semibold text-slate-900">{firstPubBy}</span>
+                          {firstPubAt && (
+                            <span className="ml-1 text-[11px] text-slate-400">
+                              · {new Date(firstPubAt).toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
                     </td>
-                    <td className="px-4 py-2.5 text-xs text-slate-500">
+                    <td className="px-4 py-2.5 text-xs text-slate-700 whitespace-nowrap">
+                      {rec.publishedBy ? (
+                        <div>
+                          <span className="font-semibold text-slate-900">{rec.publishedBy}</span>
+                          {rec.publishedAt && (
+                            <span className="ml-1 text-[11px] text-slate-400">
+                              · {new Date(rec.publishedAt).toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-2.5 text-center">
+                      {postPubEdits > 0 ? (
+                        <span className="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                          {postPubEdits}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-slate-400">0</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-2.5 text-xs text-slate-500 whitespace-nowrap">
                       {new Date(rec.updatedAt).toLocaleString()}
                     </td>
-                    <td className="px-4 py-2.5 text-right">
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
@@ -176,7 +240,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               })}
               {savedMonths.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="px-4 py-6 text-center text-xs text-slate-400">
+                  <td colSpan={7} className="px-4 py-6 text-center text-xs text-slate-400">
                     No saved months yet. Generate a rota to start tracking history.
                   </td>
                 </tr>
@@ -267,40 +331,102 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         </div>
       </div>
 
-      {/* Admin Audit Log */}
+      {/* Publish & Edit Audit Log */}
       <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
           <div className="flex items-center gap-2">
             <FileText className="h-4 w-4 text-slate-600" />
-            <h3 className="text-sm font-semibold text-slate-900">
-              Audit Log ({auditLog.length})
-            </h3>
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Publish &amp; Edit Audit Log ({filteredAudits.length})
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Tracks who published and every change from first publish onward (visible to Admin/Editors only)
+              </p>
+            </div>
           </div>
-          <span className="text-xs text-slate-500">Visible to authorized editors only</span>
+          <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setAuditFilter('all')}
+              className={`rounded-md px-2.5 py-1 font-semibold transition ${
+                auditFilter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              All ({auditLog.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuditFilter('publish_edits')}
+              className={`rounded-md px-2.5 py-1 font-semibold transition ${
+                auditFilter === 'publish_edits'
+                  ? 'bg-emerald-700 text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              Publish &amp; Post-Publish
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuditFilter('month')}
+              className={`rounded-md px-2.5 py-1 font-semibold transition ${
+                auditFilter === 'month' ? 'bg-indigo-700 text-white' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              {currentMonthKey}
+            </button>
+          </div>
         </div>
-        <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
-          {auditLog.length === 0 ? (
+        <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
+          {filteredAudits.length === 0 ? (
             <div className="px-4 py-6 text-center text-xs text-slate-400">
-              No edits logged yet.
+              No audit entries match this filter yet.
             </div>
           ) : (
-            auditLog.map((entry) => (
-              <div
-                key={entry.id}
-                className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs hover:bg-slate-50"
-              >
-                <div className="flex items-center gap-2">
-                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-700">
-                    {entry.actor}
+            filteredAudits.map((entry) => (
+              <div key={entry.id} className="space-y-1.5 px-4 py-2.5 text-xs hover:bg-slate-50">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded bg-slate-900 px-2 py-0.5 font-semibold text-white">
+                      {entry.actor}
+                    </span>
+                    {entry.actorRole && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          entry.actorRole === 'admin'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-sky-100 text-sky-800'
+                        }`}
+                      >
+                        {entry.actorRole === 'admin' ? 'Admin' : 'Editor'}
+                      </span>
+                    )}
+                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] text-indigo-700">
+                      {entry.monthKey}
+                    </span>
+                    {entry.isPostPublish && (
+                      <span className="rounded bg-amber-100 border border-amber-300 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                        SINCE 1ST PUBLISH
+                      </span>
+                    )}
+                    <span className="text-slate-800 font-medium">{entry.action}</span>
+                  </div>
+                  <span className="text-[11px] text-slate-400">
+                    {new Date(entry.timestamp).toLocaleString()}
                   </span>
-                  <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] text-indigo-700">
-                    {entry.monthKey}
-                  </span>
-                  <span className="text-slate-700">{entry.action}</span>
                 </div>
-                <span className="text-[11px] text-slate-400">
-                  {new Date(entry.timestamp).toLocaleString()}
-                </span>
+                {entry.details && entry.details.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pl-1">
+                    {entry.details.map((d, idx) => (
+                      <span
+                        key={idx}
+                        className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-mono text-slate-700"
+                      >
+                        {d}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             ))
           )}

@@ -223,13 +223,7 @@ export function buildDecember2026SeedRecord(roster: TeamMember[]): MonthRecord {
     enableStandby: wk.satDate !== '2027-01-02', // Dec 5-6, 12-13, 19-20, 26-27 have STANDBY; Jan 2-3 shows no STANDBY
   }));
 
-  const warnings: GenerationWarning[] = [
-    {
-      dateIso: '2026-12-30',
-      severity: 'info',
-      message: `${DECEMBER_2026_FLAGGED_CELLS.length} cell(s) in the attached December 2026 photos were blurry/unreadable and left blank — click "Edit Seed / Import Dec JSON" to confirm them.`,
-    },
-  ];
+  const warnings: GenerationWarning[] = [];
 
   const holidayWorkedCells: Record<string, Record<string, boolean>> = {};
   for (const m of roster) {
@@ -255,8 +249,10 @@ export function buildDecember2026SeedRecord(roster: TeamMember[]): MonthRecord {
     monthIndex: 11,
     morningHeadcount: 2,
     isPublished: true,
-    publishedBy: 'Transcribed Dec 2026 Seed',
-    publishedAt: '2026-12-26T00:00:00.000Z',
+    firstPublishedBy: 'Sandeep',
+    firstPublishedAt: '2026-12-01T00:00:00.000Z',
+    publishedBy: 'Sandeep',
+    publishedAt: '2026-12-01T00:00:00.000Z',
     seedSource: DEC_2026_PHOTO_SEED_VERSION,
     rosterSnapshot: roster.map((m) => ({ ...m })),
     holidays: {

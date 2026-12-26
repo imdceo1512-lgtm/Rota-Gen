@@ -2,6 +2,7 @@ import { DEC_2026_PHOTO_SEED_VERSION } from '../data/december2026Seed';
 import { SEED_ROSTER } from '../constants';
 import {
   AccessConfig,
+  AdminUser,
   AuditEntry,
   MonthRecord,
   TeamMember,
@@ -10,8 +11,8 @@ import { pad2 } from './dateUtils';
 
 const KEYS = {
   roster: 'dba_rota_roster_v3',
-  months: 'dba_rota_months_v9',
-  access: 'dba_rota_access_v2',
+  months: 'dba_rota_months_v10',
+  access: 'dba_rota_access_v3',
   audit: 'dba_rota_audit_v2',
 };
 
@@ -21,9 +22,15 @@ export function toMonthKey(year: number, monthIndex: number): string {
 
 export const DEFAULT_ACCESS_CONFIG: AccessConfig = {
   admins: [
-    { id: 'admin-1', name: 'Hari', pin: '2026' },
-    { id: 'admin-2', name: 'Niveththa', pin: '2026' },
+    {
+      id: 'admin-sandeep',
+      name: 'Sandeep',
+      pin: '2026',
+      role: 'admin',
+      memberId: 'm-3',
+    },
   ],
+  requests: [],
 };
 
 function safeRead<T>(key: string, fallback: T): T {
@@ -76,6 +83,7 @@ export function loadMonthRecords(): Record<string, MonthRecord> {
   const current = safeRead<Record<string, MonthRecord> | null>(KEYS.months, null);
   if (current && Object.keys(current).length > 0) return current;
   const prev =
+    safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v9', null) ??
     safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v8', null) ??
     safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v7', null) ??
     safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v6', null) ??
@@ -87,9 +95,24 @@ export function loadMonthRecords(): Record<string, MonthRecord> {
     const preserved: Record<string, MonthRecord> = {};
     for (const [k, rec] of Object.entries(prev)) {
       if (k === '2026-12' && !hasPhotoDec) continue;
-      // Rebuild unpublished Jan 2027 automatically when upgrading Dec 2026 from generated -> photo seed
+      // Rebuild unpublished Jan 2027 automatically when upgrading Dec 2026 from generated -> seeded
       if (k === '2027-01' && !hasPhotoDec && !rec.isPublished) continue;
-      preserved[k] = rec;
+      if (k === '2026-12') {
+        const cleanWarnings = (rec.metadata?.warnings ?? []).filter(
+          (w) => !w.message.toLowerCase().includes('photo')
+        );
+        const cleanPubBy =
+          rec.publishedBy === 'Transcribed Dec 2026 Seed' ? 'Sandeep' : rec.publishedBy;
+        preserved[k] = {
+          ...rec,
+          publishedBy: cleanPubBy,
+          firstPublishedBy: rec.firstPublishedBy ?? cleanPubBy,
+          firstPublishedAt: rec.firstPublishedAt ?? rec.publishedAt,
+          metadata: rec.metadata ? { ...rec.metadata, warnings: cleanWarnings } : null,
+        };
+      } else {
+        preserved[k] = rec;
+      }
     }
     return preserved;
   }
@@ -100,16 +123,42 @@ export function saveMonthRecords(records: Record<string, MonthRecord>): void {
   safeWrite(KEYS.months, records);
 }
 
+export function normalizeAccessConfig(raw: Partial<AccessConfig> | null | undefined): AccessConfig {
+  const adminsRaw = Array.isArray(raw?.admins) ? raw.admins : [];
+  const defaultSandeep = DEFAULT_ACCESS_CONFIG.admins[0];
+  let hasSandeep = false;
+  const normalizedAdmins: AdminUser[] = adminsRaw
+    .filter((a) => a && typeof a.id === 'string' && typeof a.name === 'string')
+    .map((a) => {
+      const isSandeep = a.id === defaultSandeep.id || a.name.trim().toLowerCase() === 'sandeep';
+      if (isSandeep) hasSandeep = true;
+      return {
+        ...a,
+        role: (isSandeep ? 'admin' : 'editor') as 'admin' | 'editor',
+        memberId: isSandeep ? 'm-3' : a.memberId,
+      };
+    });
+  if (!hasSandeep) {
+    normalizedAdmins.unshift({ ...defaultSandeep });
+  }
+  normalizedAdmins.sort((a, b) => (a.role === 'admin' ? -1 : b.role === 'admin' ? 1 : 0));
+  const requests = Array.isArray(raw?.requests) ? raw.requests : [];
+  return { admins: normalizedAdmins, requests };
+}
+
 export function loadAccessConfig(): AccessConfig {
   const data = safeRead<AccessConfig | null>(KEYS.access, null);
   if (data && Array.isArray(data.admins) && data.admins.length > 0) {
-    return { admins: data.admins };
+    return normalizeAccessConfig(data);
   }
-  return DEFAULT_ACCESS_CONFIG;
+  return {
+    admins: DEFAULT_ACCESS_CONFIG.admins.map((a) => ({ ...a })),
+    requests: [],
+  };
 }
 
 export function saveAccessConfig(config: AccessConfig): void {
-  safeWrite(KEYS.access, { admins: config.admins });
+  safeWrite(KEYS.access, normalizeAccessConfig(config));
 }
 
 export function loadAuditLog(): AuditEntry[] {
@@ -118,6 +167,6 @@ export function loadAuditLog(): AuditEntry[] {
 }
 
 export function saveAuditLog(entries: AuditEntry[]): void {
-  // Keep latest 150 entries
-  safeWrite(KEYS.audit, entries.slice(0, 150));
+  // Keep latest 300 entries for comprehensive publish & post-publish audit history
+  safeWrite(KEYS.audit, entries.slice(0, 300));
 }

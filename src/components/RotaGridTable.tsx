@@ -7,7 +7,6 @@ import {
   SHIFT_STYLES,
   getShiftStyle,
 } from '../constants';
-import { getFlaggedDecCell } from '../data/december2026Seed';
 import {
   DayCoverage,
   DayInfo,
@@ -17,7 +16,7 @@ import {
   ShiftCode,
   TeamMember,
 } from '../types';
-import { formatShortDate } from '../utils/dateUtils';
+import { formatShortDate, getTodayLocalIso } from '../utils/dateUtils';
 
 interface RotaGridTableProps {
   roster: TeamMember[];
@@ -37,7 +36,6 @@ interface RotaGridTableProps {
   ) => void;
   readOnly?: boolean;
   showAuditColumns?: boolean;
-  highlightDecFlagged?: boolean;
   onLockedCellClick?: () => void;
 }
 
@@ -66,13 +64,28 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
   onCellChange,
   readOnly = false,
   showAuditColumns = true,
-  highlightDecFlagged = false,
   onLockedCellClick,
 }) => {
+  const todayIso = getTodayLocalIso();
   const [activeEditor, setActiveEditor] = useState<ActiveEditor | null>(null);
   const [customHolRef, setCustomHolRef] = useState<string>('');
   const [redeemHolPCO, setRedeemHolPCO] = useState<boolean>(true);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const todayHeaderRef = useRef<HTMLTableCellElement | null>(null);
+
+  const monthSig = `${days[0]?.iso ?? ''}-${days.length}`;
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    const th = todayHeaderRef.current;
+    if (!container || !th) return;
+    // Scroll today's column into horizontal center view smoothly on load / month change
+    const timer = window.setTimeout(() => {
+      const targetLeft = Math.max(0, th.offsetLeft - container.clientWidth / 2 + th.offsetWidth / 2);
+      container.scrollTo({ left: targetLeft, behavior: 'smooth' });
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [monthSig]);
 
   const statsById = new Map(stats.map((s) => [s.memberId, s]));
   const coverageByIso = new Map(coverage.map((c) => [c.iso, c]));
@@ -109,20 +122,41 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
 
   return (
     <div className="relative rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
-      <div className="rota-scroll overflow-x-auto">
+      <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-600 sm:hidden">
+        <span>Swipe grid horizontally to view all dates</span>
+        {days.some((d) => d.iso === todayIso) && (
+          <button
+            type="button"
+            onClick={() => {
+              const container = scrollContainerRef.current;
+              const th = todayHeaderRef.current;
+              if (container && th) {
+                container.scrollTo({
+                  left: Math.max(0, th.offsetLeft - container.clientWidth / 2 + th.offsetWidth / 2),
+                  behavior: 'smooth',
+                });
+              }
+            }}
+            className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800"
+          >
+            Today
+          </button>
+        )}
+      </div>
+      <div ref={scrollContainerRef} className="rota-scroll overflow-x-auto">
         <table className="w-max min-w-full border-collapse text-xs">
           <thead>
             {/* Row 1: Day of Week */}
             <tr className="bg-slate-800 text-slate-100">
               <th
                 rowSpan={2}
-                className="sticky left-0 z-30 w-[104px] min-w-[104px] sm:w-[136px] sm:min-w-[136px] border-b border-r border-slate-700 bg-slate-800 px-2.5 sm:px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide sticky-left-shadow md:shadow-none"
+                className="sticky left-0 z-30 w-[92px] min-w-[92px] sm:w-[136px] sm:min-w-[136px] border-b border-r border-slate-700 bg-slate-800 px-2 sm:px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide sticky-left-shadow md:shadow-none"
               >
                 Member
               </th>
               <th
                 rowSpan={2}
-                className="md:sticky md:left-[136px] md:z-30 w-[88px] min-w-[88px] sm:w-[92px] sm:min-w-[92px] border-b border-r border-slate-700 bg-slate-800 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide"
+                className="md:sticky md:left-[136px] md:z-30 w-[84px] min-w-[84px] sm:w-[92px] sm:min-w-[92px] border-b border-r border-slate-700 bg-slate-800 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide"
               >
                 Location
               </th>
@@ -134,16 +168,22 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
               </th>
               {days.map((d) => {
                 const holCities = getHolidayCities(d.iso);
+                const isToday = d.iso === todayIso;
                 return (
                   <th
                     key={d.iso}
+                    ref={isToday ? todayHeaderRef : undefined}
                     title={
                       holCities.length > 0
                         ? `Holiday: ${holCities.join(', ')}`
                         : `${d.dowLabel}, ${d.shortLabel}`
                     }
                     className={`w-[58px] min-w-[58px] border-b border-r border-slate-700 px-1 py-1 text-center text-[10px] font-semibold uppercase tracking-wide ${
-                      d.isWeekend ? 'bg-slate-900 text-amber-300' : 'bg-slate-800 text-slate-200'
+                      isToday
+                        ? 'bg-emerald-900 text-emerald-200 ring-2 ring-inset ring-emerald-400'
+                        : d.isWeekend
+                        ? 'bg-slate-900 text-amber-300'
+                        : 'bg-slate-800 text-slate-200'
                     }`}
                   >
                     <div className="flex items-center justify-center gap-0.5">
@@ -233,21 +273,26 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
 
             {/* Row 2: Date (e.g. 1-Dec) */}
             <tr className="bg-slate-700 text-white">
-              {days.map((d) => (
-                <th
-                  key={d.iso}
-                  title={d.isOverflow ? `${d.shortLabel} (extended from month end to Sunday)` : d.shortLabel}
-                  className={`border-b border-r border-slate-600 px-1 py-1 text-center text-[11px] font-medium ${
-                    d.isOverflow
-                      ? 'bg-slate-600/80 text-sky-200 italic'
-                      : d.isWeekend
-                      ? 'bg-slate-800 text-amber-200'
-                      : 'bg-slate-700 text-slate-100'
-                  }`}
-                >
-                  {d.shortLabel}
-                </th>
-              ))}
+              {days.map((d) => {
+                const isToday = d.iso === todayIso;
+                return (
+                  <th
+                    key={d.iso}
+                    title={d.isOverflow ? `${d.shortLabel} (extended from month end to Sunday)` : d.shortLabel}
+                    className={`border-b border-r border-slate-600 px-1 py-1 text-center text-[11px] font-medium ${
+                      isToday
+                        ? 'bg-emerald-700 text-white font-bold'
+                        : d.isOverflow
+                        ? 'bg-slate-600/80 text-sky-200 italic'
+                        : d.isWeekend
+                        ? 'bg-slate-800 text-amber-200'
+                        : 'bg-slate-700 text-slate-100'
+                    }`}
+                  >
+                    {d.shortLabel}
+                  </th>
+                );
+              })}
             </tr>
           </thead>
 
@@ -293,10 +338,6 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   {/* Date Cells */}
                   {days.map((day) => {
                     const code = grid[member.id]?.[day.iso] ?? '';
-                    const flaggedDec =
-                      highlightDecFlagged && code === ''
-                        ? getFlaggedDecCell(member.id, day.iso)
-                        : undefined;
                     const st = getShiftStyle(code, day.isWeekend);
                     const isMemberHoliday = holidays[member.location]?.includes(day.iso);
                     const holRefIso =
@@ -334,9 +375,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                         title={`${member.name} (${member.location}, ${member.role}) · ${day.dowLabel} ${day.shortLabel}${
                           isMemberHoliday ? ' · City Holiday' : ''
                         }${
-                          flaggedDec
-                            ? ` · Flagged blurry in Dec 2026 photo (${flaggedDec.note}) — confirm manually`
-                            : hasAltHolidayRef && holRefIso
+                          hasAltHolidayRef && holRefIso
                             ? ` · Holiday off in lieu of ${formatShortDate(holRefIso)}`
                             : isRedeemedPCO
                             ? ' · Comp Off (Redeeming Pending CO)'
@@ -349,14 +388,12 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                         } ${
                           code
                             ? st.cellClass
-                            : flaggedDec
-                            ? 'bg-amber-50/90 text-amber-800 border border-dashed border-amber-300 font-bold'
                             : day.isWeekend
                             ? 'bg-blue-50/90 text-slate-300'
                             : 'bg-white text-slate-300'
                         } ${isEditing ? 'ring-2 ring-inset ring-slate-900 z-10' : ''}`}
                       >
-                        <div className="flex min-h-[34px] sm:min-h-[26px] items-center justify-center relative">
+                        <div className="flex min-h-[38px] sm:min-h-[26px] items-center justify-center relative">
                           {hasAltHolidayRef && holRefIso ? (
                             <div className="flex flex-col items-center justify-center leading-none">
                               <span>H</span>
@@ -364,8 +401,6 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                                 {formatShortDate(holRefIso)}
                               </span>
                             </div>
-                          ) : flaggedDec ? (
-                            <span title={flaggedDec.note}>?</span>
                           ) : (
                             <span>{code || ''}</span>
                           )}

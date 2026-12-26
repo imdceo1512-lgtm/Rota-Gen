@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
-import { AlertTriangle, BookOpen, Calendar, CalendarOff, ChevronLeft, ChevronRight, Clock, LayoutGrid, List, Lock, MapPin } from 'lucide-react';
+import { BookOpen, Calendar, CalendarOff, ChevronLeft, ChevronRight, Clock, LayoutGrid, List, Lock, MapPin } from 'lucide-react';
 import { LOCATIONS, LOCATION_BADGE_STYLES, MONTH_NAMES, ROLE_BADGE_STYLES } from '../constants';
-import { DECEMBER_2026_FLAGGED_CELLS } from '../data/december2026Seed';
 import { DayInfo, HolidayMap, LeaveRequest, MemberStats, RotaGrid, TeamMember } from '../types';
 import { formatShortDate } from '../utils/dateUtils';
 import { DayCardView } from './DayCardView';
@@ -22,6 +21,9 @@ interface ViewerDashboardProps {
   stats: MemberStats[];
   hasGenerated: boolean;
   isPublished: boolean;
+  publishedBy?: string;
+  publishedMonths?: Array<{ year: number; monthIndex: number; monthKey: string }>;
+  onOpenLogin?: () => void;
 }
 
 const YEAR_OPTIONS = [2025, 2026, 2027, 2028, 2029];
@@ -39,16 +41,14 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
   stats,
   hasGenerated,
   isPublished,
+  publishedBy,
+  publishedMonths = [],
+  onOpenLogin,
 }) => {
   const [showRules, setShowRules] = useState(false);
-  const [showFlaggedDetails, setShowFlaggedDetails] = useState(false);
   const [viewMode, setViewMode] = useState<'grid' | 'cards'>(() =>
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'grid'
   );
-  const isDec2026 = year === 2026 && monthIndex === 11;
-  const unconfirmedDecFlags = isDec2026
-    ? DECEMBER_2026_FLAGGED_CELLS.filter((f) => !(grid[f.memberId]?.[f.dateIso] ?? ''))
-    : [];
   const pendingCOMembers = stats.filter((s) => s.pendingCO > 0);
   const memberById = new Map(roster.map((m) => [m.id, m]));
 
@@ -141,135 +141,135 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
           >
             {isPublished ? (
               <>
-                <Lock className="h-3 w-3" /> Published
+                <Lock className="h-3 w-3" /> Published{publishedBy ? ` · ${publishedBy}` : ''}
               </>
             ) : hasGenerated ? (
-              'Draft (Not Yet Published)'
+              'Draft (Not Published)'
             ) : (
-              'Not Generated'
+              'Not Published'
             )}
           </span>
-          <span className="text-xs text-slate-500">
-            Read-only team view · Contact an editor for any changes
+          <span className="text-xs text-slate-500 hidden sm:inline">
+            Read-only team view
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-slate-300 bg-slate-50 p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setViewMode('grid')}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition ${
-                viewMode === 'grid'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:bg-white'
-              }`}
-            >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              Grid
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('cards')}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition ${
-                viewMode === 'cards'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:bg-white'
-              }`}
-            >
-              <List className="h-3.5 w-3.5" />
-              Day Cards
-            </button>
-          </div>
+          {isPublished && (
+            <div className="inline-flex rounded-lg border border-slate-300 bg-slate-50 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setViewMode('grid')}
+                className={`inline-flex min-h-[36px] items-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition ${
+                  viewMode === 'grid'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-white'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                Grid
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('cards')}
+                className={`inline-flex min-h-[36px] items-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition ${
+                  viewMode === 'cards'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-white'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                Day Cards
+              </button>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => setShowRules((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
               showRules
                 ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                 : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
             }`}
           >
             <BookOpen className="h-3.5 w-3.5" />
-            {showRules ? 'Hide Rota Rules' : 'Rota Rules'}
+            {showRules ? 'Hide Rules' : 'Rota Rules'}
           </button>
         </div>
       </div>
 
       {showRules && <RotaRulesPanel />}
 
-      {/* Legend */}
-      <ShiftLegend />
-
-      {isDec2026 && unconfirmedDecFlags.length > 0 && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-950">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-              <span>
-                <strong>December 2026 seeded from photo sheets.</strong>{' '}
-                {unconfirmedDecFlags.length} blurry/unreadable cell(s) marked{' '}
-                <span className="inline-flex rounded border border-dashed border-amber-400 bg-white px-1.5 py-0.2 font-bold text-amber-800">
-                  ?
-                </span>{' '}
-                are awaiting Editor confirmation.
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowFlaggedDetails((v) => !v)}
-              className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
-            >
-              {showFlaggedDetails ? 'Hide List' : 'View Flagged Cells'}
-            </button>
+      {!isPublished ? (
+        <div className="rounded-xl border border-slate-200 bg-white px-5 py-10 text-center shadow-xs space-y-4">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-100 text-amber-700">
+            <Lock className="h-6 w-6" />
           </div>
-          {showFlaggedDetails && (
-            <div className="mt-2 grid grid-cols-1 gap-1.5 border-t border-amber-200 pt-2 sm:grid-cols-2 lg:grid-cols-3">
-              {unconfirmedDecFlags.map((f) => (
-                <div
-                  key={`${f.memberId}-${f.dateIso}`}
-                  className="rounded border border-amber-200 bg-white/80 px-2.5 py-1 text-[11px]"
-                >
-                  <span className="font-semibold text-slate-900">{f.memberName}</span> ·{' '}
-                  <span className="font-medium text-amber-900">{f.dateLabel}</span>{' '}
-                  <span className="text-slate-500">({f.note})</span>
-                </div>
-              ))}
-            </div>
-          )}
+          <div className="mx-auto max-w-md space-y-1.5">
+            <h3 className="text-base font-bold text-slate-900">
+              {MONTH_NAMES[monthIndex]} {year} Rota Not Published Yet
+            </h3>
+            <p className="text-xs leading-relaxed text-slate-600">
+              {hasGenerated
+                ? 'A draft schedule is currently being prepared and reviewed. Team members can view a month only after it is published.'
+                : 'No published rota exists for this month yet. Team members can view a month only after it is published.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {publishedMonths.map((pm) => (
+              <button
+                key={pm.monthKey}
+                type="button"
+                onClick={() => onChangeMonthYear(pm.year, pm.monthIndex)}
+                className="min-h-[40px] rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+              >
+                View Published {MONTH_NAMES[pm.monthIndex]} {pm.year}
+              </button>
+            ))}
+            {onOpenLogin && (
+              <button
+                type="button"
+                onClick={onOpenLogin}
+                className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Editor Login / Request Access
+              </button>
+            )}
+          </div>
         </div>
-      )}
-
-      {/* Read-only Rota View (Grid OR Day-by-Day Cards, NO audit columns) */}
-      {viewMode === 'cards' ? (
-        <DayCardView
-          roster={roster}
-          days={days}
-          grid={grid}
-          holidays={holidays}
-          holidayRefCells={holidayRefCells}
-          coverage={[]}
-          onCellChange={() => {}}
-          readOnly
-          showAuditColumns={false}
-          highlightDecFlagged={isDec2026}
-        />
       ) : (
-        <RotaGridTable
-          roster={roster}
-          days={days}
-          grid={grid}
-          holidays={holidays}
-          holidayRefCells={holidayRefCells}
-          stats={stats}
-          coverage={[]}
-          onCellChange={() => {}}
-          readOnly
-          showAuditColumns={false}
-          highlightDecFlagged={isDec2026}
-        />
-      )}
+        <>
+          {/* Legend */}
+          <ShiftLegend />
 
-      {/* 3 Simple Read-Only Lists: Pending CO, Holidays, CL */}
+          {/* Read-only Published Rota View (Grid OR Day-by-Day Cards, NO audit columns) */}
+          {viewMode === 'cards' ? (
+            <DayCardView
+              roster={roster}
+              days={days}
+              grid={grid}
+              holidays={holidays}
+              holidayRefCells={holidayRefCells}
+              coverage={[]}
+              onCellChange={() => {}}
+              readOnly
+              showAuditColumns={false}
+            />
+          ) : (
+            <RotaGridTable
+              roster={roster}
+              days={days}
+              grid={grid}
+              holidays={holidays}
+              holidayRefCells={holidayRefCells}
+              stats={stats}
+              coverage={[]}
+              onCellChange={() => {}}
+              readOnly
+              showAuditColumns={false}
+            />
+          )}
+
+          {/* 3 Simple Read-Only Lists: Pending CO, Holidays, CL */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         {/* Pending CO List */}
         <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
@@ -424,6 +424,8 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };
