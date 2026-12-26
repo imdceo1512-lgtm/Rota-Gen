@@ -314,6 +314,21 @@ export function App() {
       if (!loaded['2027-01']?.isPublished) {
         merged['2027-01'] = seeded['2027-01'];
       }
+    } else if (merged['2027-01'] && !merged['2027-01'].isPublished) {
+      // Also rebuild stale unpublished Jan 2027 drafts whose boundary week (Jan 1-3)
+      // still reflects the pre-photo generated Dec 2026 schedule rather than Dec 2026 spillover
+      const decGrid = merged['2026-12']?.grid ?? {};
+      const janGrid = merged['2027-01']?.grid ?? {};
+      const hasBoundaryMismatch = initialRoster.some((m) =>
+        (['2027-01-01', '2027-01-02', '2027-01-03'] as const).some((iso) => {
+          const decVal = decGrid[m.id]?.[iso] ?? '';
+          const janVal = janGrid[m.id]?.[iso] ?? '';
+          return decVal !== '' && decVal !== janVal;
+        })
+      );
+      if (hasBoundaryMismatch) {
+        merged['2027-01'] = seeded['2027-01'];
+      }
     }
     return merged;
   });
