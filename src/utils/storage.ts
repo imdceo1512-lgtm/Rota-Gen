@@ -1,4 +1,3 @@
-import { DEC_2026_PHOTO_SEED_VERSION } from '../data/december2026Seed';
 import { SEED_ROSTER } from '../constants';
 import {
   AccessConfig,
@@ -70,15 +69,6 @@ export function saveRoster(roster: TeamMember[]): void {
   safeWrite(KEYS.roster, roster);
 }
 
-export function isPhotoSeededDecRecord(rec: MonthRecord | undefined | null): boolean {
-  if (!rec) return false;
-  return (
-    rec.seedSource === DEC_2026_PHOTO_SEED_VERSION ||
-    Boolean(rec.publishedBy?.includes('Dec 2026 Seed')) ||
-    Boolean(rec.publishedBy?.includes('Imported Dec 2026'))
-  );
-}
-
 export function loadMonthRecords(): Record<string, MonthRecord> {
   const current = safeRead<Record<string, MonthRecord> | null>(KEYS.months, null);
   if (current && Object.keys(current).length > 0) return current;
@@ -91,30 +81,7 @@ export function loadMonthRecords(): Record<string, MonthRecord> {
     safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v4', null) ??
     safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v3', null);
   if (prev && Object.keys(prev).length > 0) {
-    const hasPhotoDec = isPhotoSeededDecRecord(prev['2026-12']);
-    const preserved: Record<string, MonthRecord> = {};
-    for (const [k, rec] of Object.entries(prev)) {
-      if (k === '2026-12' && !hasPhotoDec) continue;
-      // Rebuild unpublished Jan 2027 automatically when upgrading Dec 2026 from generated -> seeded
-      if (k === '2027-01' && !hasPhotoDec && !rec.isPublished) continue;
-      if (k === '2026-12') {
-        const cleanWarnings = (rec.metadata?.warnings ?? []).filter(
-          (w) => !w.message.toLowerCase().includes('photo')
-        );
-        const cleanPubBy =
-          rec.publishedBy === 'Transcribed Dec 2026 Seed' ? 'Sandeep' : rec.publishedBy;
-        preserved[k] = {
-          ...rec,
-          publishedBy: cleanPubBy,
-          firstPublishedBy: rec.firstPublishedBy ?? cleanPubBy,
-          firstPublishedAt: rec.firstPublishedAt ?? rec.publishedAt,
-          metadata: rec.metadata ? { ...rec.metadata, warnings: cleanWarnings } : null,
-        };
-      } else {
-        preserved[k] = rec;
-      }
-    }
-    return preserved;
+    return prev;
   }
   return {};
 }

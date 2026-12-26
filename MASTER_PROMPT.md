@@ -134,23 +134,21 @@ Supported Roles: `Lead`, `SME`, `Mid`, `Junior`, `Sub Junior` (0 seeded), `New J
 - `src/engine/stats.ts` — `computeMemberStats`, `computeDayCoverage`, `computeFairnessAlerts`
 - `src/engine/carryOver.ts` — Multi-month carry-over & spillover continuity (`computeCarryOver`)
 - `src/utils/dateUtils.ts` — Date ISO helpers, `getExtendedMonthDays`, `buildWeekendsForMonth`, `formatShortDate`
-- `src/utils/storage.ts` — Versioned `localStorage` cache persistence & seed migration helpers
+- `src/utils/storage.ts` — Versioned `localStorage` cache persistence helpers
 - `src/utils/cloudApi.ts` — Frontend API client for live Cloudflare Workers + D1 synchronization & session tokens
 - `src/utils/exportUtils.ts` — Styled Excel (`.xlsx`), `.csv`, and `.json` backup export/import
-- `src/data/december2026Seed.ts` — Published December 2026 baseline seed grid (`buildDecember2026SeedRecord`) and open cells (`DECEMBER_2026_FLAGGED_CELLS`)
-- `src/components/ControlPanel.tsx` — Pre-generation inputs (responsive collapsible drawer on mobile), draft/publish/edit/emergency-unlock toolbar, and export triggers
+- `src/components/ControlPanel.tsx` — Pre-generation inputs (auto-hidden on Published months and collapsible on mobile), draft/publish/edit/emergency-unlock toolbar, and export triggers
 - `src/components/RotaGridTable.tsx` — Sticky Excel-style rota grid (responsive sticky left `Member` on mobile), coverage footer, and click-to-edit shift/H popover
 - `src/components/DayCardView.tsx` — Mobile/tablet-friendly Day-by-Day Card View toggle grouping shifts cleanly per day with tap-to-edit support
 - `src/components/ViewerDashboard.tsx` — Read-only team dashboard (`Published`/`Draft` status, Grid/Day Cards toggle, Pending CO, Holidays, Leave list, Rules toggle)
 - `src/components/FairnessSummaryTable.tsx` — Sortable fairness metrics (`This Month` vs `Cumulative (with Prev Month)` tabs) and fairness alert flags banner
-- `src/components/HistoryView.tsx` — Saved monthly rotas, carry-over preview table, Dec seed editor trigger, JSON backup/import, and Audit Log
+- `src/components/HistoryView.tsx` — Saved monthly rotas, carry-over preview table, JSON backup/import, and Audit Log
 - `src/components/RotaRulesPanel.tsx` — Interactive in-app reference of active rules and constraints
 - `src/components/ShiftLegend.tsx` — Color-coded legend including `Wknd IM`, `Wknd IA`, `Wknd Gen`
 - `src/components/TeamManagerModal.tsx` — Add/edit/delete/restore roster modal
 - `src/components/AccessModal.tsx` — Sign-in, Edit Access Request workflow, Sandeep Admin approvals, and password management modal
 - `src/components/ExtremeOverrideModal.tsx` — Approval modal for Weekend weekday-off exceptions & Afternoon-only fallback proposals
 - `src/components/EmergencyUnpublishModal.tsx` — Password / PIN + reason-gated emergency unlock modal for Published months
-- `src/components/DecSeedImportModal.tsx` — Interactive cell editor and raw JSON import/export modal for December 2026 schedule
 - `src/App.tsx` — Application state orchestration, cloud sync, edit buffers, audit logging, and modal wiring
 - `worker/src/index.ts`, `worker/schema.sql`, `worker/cloudflare.config.ts` — Cloudflare Workers + D1 live API backend with HMAC session auth, publish-only viewer filtering, access requests, and shared state storage
 - `vite.config.ts` — Vite + Tailwind v4 config (`base: './'` on production builds for subpath/GitHub Pages hosting)

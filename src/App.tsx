@@ -18,7 +18,6 @@ import {
 import { AccessModal } from './components/AccessModal';
 import { ControlPanel } from './components/ControlPanel';
 import { DayCardView } from './components/DayCardView';
-import { DecSeedImportModal } from './components/DecSeedImportModal';
 import { EmergencyUnpublishModal } from './components/EmergencyUnpublishModal';
 import { ExtremeOverrideModal } from './components/ExtremeOverrideModal';
 import { FairnessSummaryTable } from './components/FairnessSummaryTable';
@@ -29,7 +28,6 @@ import { ShiftLegend } from './components/ShiftLegend';
 import { TeamManagerModal } from './components/TeamManagerModal';
 import { ViewerDashboard } from './components/ViewerDashboard';
 import { MONTH_NAMES } from './constants';
-import { buildDecember2026SeedRecord } from './data/december2026Seed';
 import { computeCarryOver } from './engine/carryOver';
 import { generateRota } from './engine/scheduler';
 import {
@@ -87,7 +85,6 @@ import {
   type CloudAuditInput,
 } from './utils/cloudApi';
 import {
-  isPhotoSeededDecRecord,
   loadAccessConfig,
   loadAuditLog,
   loadMonthRecords,
@@ -99,95 +96,6 @@ import {
   saveRoster,
   toMonthKey,
 } from './utils/storage';
-
-const JAN_2027_SEED_HOLIDAYS: HolidayMap = {
-  Chennai: ['2027-01-12', '2027-01-26'],
-  Pune: ['2027-01-12', '2027-01-26'],
-  Bangalore: ['2027-01-12', '2027-01-26'],
-};
-
-const JAN_2027_SEED_LEAVES: LeaveRequest[] = [
-  {
-    id: 'jan-l1',
-    memberId: 'm-3', // Sandeep
-    dates: ['2027-01-11', '2027-01-12', '2027-01-13', '2027-01-14', '2027-01-15', '2027-01-18'],
-    type: 'Mixed (Auto)',
-  },
-  {
-    id: 'jan-l2',
-    memberId: 'm-2', // Alisha
-    dates: ['2027-01-11', '2027-01-12', '2027-01-13'],
-    type: 'CL',
-  },
-  {
-    id: 'jan-l3',
-    memberId: 'm-1', // Niveththa
-    dates: ['2027-01-15', '2027-01-16', '2027-01-17', '2027-01-20'],
-    type: 'CL',
-  },
-  {
-    id: 'jan-l4',
-    memberId: 'm-7', // Sriram
-    dates: ['2027-01-19', '2027-01-20'],
-    type: 'CL',
-  },
-  {
-    id: 'jan-l5',
-    memberId: 'm-7', // Sriram weekend CO
-    dates: ['2027-01-14', '2027-01-15'],
-    type: 'CO',
-  },
-  {
-    id: 'jan-l6',
-    memberId: 'm-10', // Lavanth weekend CO
-    dates: ['2027-01-12', '2027-01-13'],
-    type: 'CO',
-  },
-  {
-    id: 'jan-l7',
-    memberId: 'm-8', // Surekha
-    dates: ['2027-01-13', '2027-01-14', '2027-01-15', '2027-01-16', '2027-01-17'],
-    type: 'CL',
-  },
-];
-
-function createSeedRecords(roster: TeamMember[]): Record<string, MonthRecord> {
-  // 1. Pre-seed December 2026 published rota
-  const decRecord = buildDecember2026SeedRecord(roster);
-
-  // 2. Seed Jan 2027 using Dec 2026 carry-over + Jan leave & holiday inputs
-  const janDays = getExtendedMonthDays(2027, 0);
-  const janWeekends = buildWeekendsForMonth(2027, 0);
-  const carryOver = computeCarryOver(roster, { '2026-12': decRecord }, 2027, 0);
-  const janOut = generateRota({
-    roster,
-    days: janDays,
-    holidays: JAN_2027_SEED_HOLIDAYS,
-    leaveRequests: JAN_2027_SEED_LEAVES,
-    weekends: janWeekends,
-    carryOver,
-    morningHeadcount: 2,
-  });
-  const janRecord: MonthRecord = {
-    monthKey: '2027-01',
-    year: 2027,
-    monthIndex: 0,
-    morningHeadcount: 2,
-    rosterSnapshot: roster.map((m) => ({ ...m })),
-    holidays: JAN_2027_SEED_HOLIDAYS,
-    leaveRequests: JAN_2027_SEED_LEAVES,
-    weekends: janWeekends,
-    grid: janOut.grid,
-    metadata: janOut.metadata,
-    hasGenerated: true,
-    updatedAt: new Date().toISOString(),
-  };
-
-  return {
-    '2026-12': decRecord,
-    '2027-01': janRecord,
-  };
-}
 
 interface BufferedEdit {
   memberId: string;
@@ -318,7 +226,6 @@ export function App() {
   const [isAccessModalOpen, setIsAccessModalOpen] = useState(false);
   const [isTeamModalOpen, setIsTeamModalOpen] = useState(false);
   const [isForceUnpublishOpen, setIsForceUnpublishOpen] = useState(false);
-  const [isDecSeedModalOpen, setIsDecSeedModalOpen] = useState(false);
   const [editLockedNotice, setEditLockedNotice] = useState(false);
   const [gridViewMode, setGridViewMode] = useState<'grid' | 'cards'>(() =>
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'grid'
@@ -335,38 +242,9 @@ export function App() {
   const inFlightWritesRef = useRef(0);
   const isEditModeRef = useRef(false);
 
-  const [allRecords, setAllRecords] = useState<Record<string, MonthRecord>>(() => {
-    const loaded = loadMonthRecords();
-    const initialRoster = loadRoster();
-    const seeded = createSeedRecords(initialRoster);
-    const merged: Record<string, MonthRecord> = {
-      ...seeded,
-      ...loaded,
-    };
-    // Always upgrade any non-photo-seeded (auto-generated) Dec 2026 cache to the photo-transcribed Dec 2026 seed
-    if (!isPhotoSeededDecRecord(loaded['2026-12'])) {
-      merged['2026-12'] = seeded['2026-12'];
-      if (!loaded['2027-01']?.isPublished) {
-        merged['2027-01'] = seeded['2027-01'];
-      }
-    } else if (merged['2027-01'] && !merged['2027-01'].isPublished) {
-      // Also rebuild stale unpublished Jan 2027 drafts whose boundary week (Jan 1-3)
-      // still reflects the pre-photo generated Dec 2026 schedule rather than Dec 2026 spillover
-      const decGrid = merged['2026-12']?.grid ?? {};
-      const janGrid = merged['2027-01']?.grid ?? {};
-      const hasBoundaryMismatch = initialRoster.some((m) =>
-        (['2027-01-01', '2027-01-02', '2027-01-03'] as const).some((iso) => {
-          const decVal = decGrid[m.id]?.[iso] ?? '';
-          const janVal = janGrid[m.id]?.[iso] ?? '';
-          return decVal !== '' && decVal !== janVal;
-        })
-      );
-      if (hasBoundaryMismatch) {
-        merged['2027-01'] = seeded['2027-01'];
-      }
-    }
-    return merged;
-  });
+  const [allRecords, setAllRecords] = useState<Record<string, MonthRecord>>(() =>
+    loadMonthRecords()
+  );
 
   const [activeTab, setActiveTab] = useState<'grid' | 'fairness' | 'history' | 'rules'>('grid');
 
@@ -396,7 +274,6 @@ export function App() {
     setDraftGrid(null);
     setBufferedEdits([]);
     setIsForceUnpublishOpen(false);
-    setIsDecSeedModalOpen(false);
     setEditLockedNotice(false);
     setSyncNotice('Session expired or revoked — returned to Viewer mode.');
   }, []);
@@ -407,10 +284,20 @@ export function App() {
       if (!quiet) setSyncState('syncing');
       try {
         let state = await fetchCloudState();
-        if (state.roster.length === 0 || Object.keys(state.months).length === 0) {
+        if (state.roster.length === 0 && Object.keys(state.months).length === 0) {
           const fallbackRoster = loadRoster();
-          const fallbackSeeded = createSeedRecords(fallbackRoster);
-          await bootstrapCloudState(fallbackRoster, fallbackSeeded);
+          const localMonths = loadMonthRecords();
+          const now = new Date();
+          const initY = now.getFullYear();
+          const initM = now.getMonth();
+          const initKey = toMonthKey(initY, initM);
+          const fallbackMonths =
+            Object.keys(localMonths).length > 0
+              ? localMonths
+              : {
+                  [initKey]: createInitialRecord(initY, initM, fallbackRoster, false, null),
+                };
+          await bootstrapCloudState(fallbackRoster, fallbackMonths);
           state = await fetchCloudState();
         }
         if (inFlightWritesRef.current > 0) return;
@@ -972,20 +859,6 @@ export function App() {
     } else {
       setPendingOverrides([]);
     }
-  };
-
-  const handleApplyDecSeedRecord = (nextDecRecord: MonthRecord, auditSummary: string) => {
-    setAllRecords((prev) => ({
-      ...prev,
-      '2026-12': nextDecRecord,
-    }));
-    appendAudit(auditSummary, '2026-12');
-    void persistMonthToCloud('2026-12', nextDecRecord, {
-      action: auditSummary,
-      monthKey: '2026-12',
-      category: 'manual_edit',
-      isPostPublish: true,
-    });
   };
 
   const handlePublish = () => {
@@ -1912,7 +1785,6 @@ export function App() {
                 onDeleteMonth={handleDeleteMonth}
                 onExportBackup={handleExportBackup}
                 onImportBackup={handleImportBackup}
-                onOpenDecSeedModal={() => setIsDecSeedModalOpen(true)}
               />
             )}
           </>
@@ -1941,7 +1813,6 @@ export function App() {
           setDraftGrid(null);
           setBufferedEdits([]);
           setIsForceUnpublishOpen(false);
-          setIsDecSeedModalOpen(false);
           setEditLockedNotice(false);
           void syncFromCloud(false);
         }}
@@ -1968,14 +1839,6 @@ export function App() {
         currentAdmin={currentAdmin}
         onClose={() => setIsForceUnpublishOpen(false)}
         onConfirmUnpublish={handleForceUnpublish}
-      />
-
-      <DecSeedImportModal
-        isOpen={isDecSeedModalOpen && isAdmin}
-        onClose={() => setIsDecSeedModalOpen(false)}
-        roster={roster}
-        decRecord={allRecords['2026-12'] ?? buildDecember2026SeedRecord(roster)}
-        onApplyDecRecord={handleApplyDecSeedRecord}
       />
     </div>
   );

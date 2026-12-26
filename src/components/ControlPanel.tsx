@@ -137,7 +137,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onCancelManualEdits,
 }) => {
   const [expanded, setExpanded] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+    !isPublished && (typeof window !== 'undefined' ? window.innerWidth >= 768 : true)
   );
   const pendingGenSnapshotRef = useRef<string | null>(null);
   const [genFeedback, setGenFeedback] = useState<{ text: string; changed: boolean } | null>(null);
@@ -162,7 +162,16 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const [editingLeaveId, setEditingLeaveId] = useState<string | null>(null);
   const [editingCustomDates, setEditingCustomDates] = useState<string[] | null>(null);
 
-  // Reset date pickers whenever Month/Year changes so no stale dates carry across months
+  // Collapse inputs by default on Published months (unless Force Unpublished or opened manually);
+  // reset pickers whenever Month/Year changes so no stale dates carry across months.
+  useEffect(() => {
+    if (isPublished) {
+      setExpanded(false);
+    } else {
+      setExpanded(typeof window !== 'undefined' ? window.innerWidth >= 768 : true);
+    }
+  }, [monthMin, isPublished]);
+
   useEffect(() => {
     setLeaveStart(monthMin);
     setLeaveEnd('');
