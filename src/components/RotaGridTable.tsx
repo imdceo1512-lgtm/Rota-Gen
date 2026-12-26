@@ -2,9 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import {
   ALL_SHIFT_CODES,
-  LOCATION_BADGE_STYLES,
+  LOCATIONS,
   ROLE_BADGE_STYLES,
   SHIFT_STYLES,
+  getLocationBadgeStyle,
+  getLocationDotClass,
   getShiftStyle,
 } from '../constants';
 import {
@@ -19,6 +21,7 @@ import {
 import { formatShortDate, getTodayLocalIso } from '../utils/dateUtils';
 
 interface RotaGridTableProps {
+  locations?: string[];
   roster: TeamMember[];
   days: DayInfo[];
   grid: RotaGrid;
@@ -46,13 +49,8 @@ interface ActiveEditor {
   dateLabel: string;
 }
 
-const CITY_HOLIDAY_COLORS: Record<string, string> = {
-  Chennai: 'bg-orange-500',
-  Pune: 'bg-indigo-500',
-  Bangalore: 'bg-cyan-500',
-};
-
 export const RotaGridTable: React.FC<RotaGridTableProps> = ({
+  locations,
   roster,
   days,
   grid,
@@ -112,12 +110,9 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
     };
   }, [activeEditor]);
 
-  const getHolidayCities = (iso: string): Array<'Chennai' | 'Pune' | 'Bangalore'> => {
-    const cities: Array<'Chennai' | 'Pune' | 'Bangalore'> = [];
-    if (holidays.Chennai.includes(iso)) cities.push('Chennai');
-    if (holidays.Pune.includes(iso)) cities.push('Pune');
-    if (holidays.Bangalore.includes(iso)) cities.push('Bangalore');
-    return cities;
+  const activeLocations = locations && locations.length > 0 ? locations : LOCATIONS;
+  const getHolidayCities = (iso: string): string[] => {
+    return activeLocations.filter((city) => holidays[city]?.includes(iso));
   };
 
   return (
@@ -191,7 +186,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                       {holCities.map((c) => (
                         <span
                           key={c}
-                          className={`inline-block h-1.5 w-1.5 rounded-full ${CITY_HOLIDAY_COLORS[c]}`}
+                          className={`inline-block h-1.5 w-1.5 rounded-full ${getLocationDotClass(c, activeLocations)}`}
                           title={`${c} Holiday`}
                         />
                       ))}
@@ -317,7 +312,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                     }`}
                   >
                     <span
-                      className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none ${LOCATION_BADGE_STYLES[member.location]}`}
+                      className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none ${getLocationBadgeStyle(member.location, activeLocations)}`}
                     >
                       {member.location}
                     </span>
@@ -414,7 +409,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                           )}
                           {isMemberHoliday && (
                             <span
-                              className={`absolute -top-0.5 right-0 h-1.5 w-1.5 rounded-full ${CITY_HOLIDAY_COLORS[member.location]}`}
+                              className={`absolute -top-0.5 right-0 h-1.5 w-1.5 rounded-full ${getLocationDotClass(member.location, activeLocations)}`}
                               title={`${member.location} holiday`}
                             />
                           )}
@@ -700,11 +695,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-200 pt-2 text-[11px]">
             <span className="font-semibold text-purple-800">Give H for holiday:</span>
             {Array.from(
-              new Set([
-                ...holidays.Chennai,
-                ...holidays.Pune,
-                ...holidays.Bangalore,
-              ])
+              new Set(Object.values(holidays).flat())
             )
               .filter((d) => d !== activeEditor.dateIso)
               .sort()

@@ -1,9 +1,37 @@
 import { env } from "cloudflare:workers";
 
-type AdminRole = "admin" | "editor";
+type AdminRole = "super_admin" | "admin" | "editor";
+
+const DEFAULT_TEAM_ID = "db2-oracle";
+const DEFAULT_TEAM_NAME = "DB2 / Oracle DBA";
+const DEFAULT_LOCATIONS = ["Chennai", "Pune", "Bangalore"];
+const DEFAULT_SETTINGS = {
+	defaultMorningHeadcount: 2,
+	defaultWeekendMode: "reduced",
+	defaultStandby: true,
+};
+
+interface TeamSettings {
+	defaultMorningHeadcount: 2 | 3;
+	defaultWeekendMode: "reduced" | "normal";
+	defaultStandby: boolean;
+}
+
+interface StoredTeamRow {
+	id: string;
+	slug: string;
+	name: string;
+	locations: string;
+	is_default: number;
+	sort_order: number;
+	settings: string;
+	created_at: string;
+	updated_at: string;
+}
 
 interface StoredUserRow {
 	id: string;
+	team_id: string | null;
 	name: string;
 	pin_hash: string;
 	role: AdminRole;
@@ -15,6 +43,7 @@ interface StoredUserRow {
 
 interface StoredRequestRow {
 	id: string;
+	team_id: string;
 	member_id: string | null;
 	name: string;
 	desired_pin_hash: string;
@@ -26,6 +55,7 @@ interface StoredRequestRow {
 }
 
 interface StoredRosterRow {
+	team_id: string;
 	id: string;
 	name: string;
 	location: string;
@@ -34,6 +64,7 @@ interface StoredRosterRow {
 }
 
 interface StoredMonthRow {
+	team_id: string;
 	month_key: string;
 	year: number;
 	month_index: number;
@@ -48,6 +79,7 @@ interface StoredMonthRow {
 
 interface StoredAuditRow {
 	id: string;
+	team_id: string;
 	timestamp: string;
 	actor: string;
 	actor_role: string | null;
@@ -254,42 +286,297 @@ async function verifySessionToken(
 	}
 }
 
+function normalizeTeamSlug(raw: string): string {
+	return raw
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.slice(0, 48);
+}
+
+function sanitizeLocations(raw: unknown): string[] {
+	if (!Array.isArray(raw)) return [...DEFAULT_LOCATIONS];
+	const clean = Array.from(
+		new Set(
+			raw
+				.map((x) => (typeof x === "string" ? x.trim() : ""))
+				.filter((s) => s.length > 0 && s.length <= 40)
+		)
+	);
+	return clean.length > 0 ? clean : [...DEFAULT_LOCATIONS];
+}
+
+function parseTeamLocations(raw: string): string[] {
+	try {
+		return sanitizeLocations(JSON.parse(raw));
+	} catch {
+		return [...DEFAULT_LOCATIONS];
+	}
+}
+
+function parseTeamSettings(raw: string): TeamSettings {
+	try {
+		const parsed = JSON.parse(raw) as Partial<TeamSettings>;
+		return {
+			defaultMorningHeadcount: parsed.defaultMorningHeadcount === 3 ? 3 : 2,
+			defaultWeekendMode: parsed.defaultWeekendMode === "normal" ? "normal" : "reduced",
+			defaultStandby:
+				typeof parsed.defaultStandby === "boolean"
+					? parsed.defaultStandby
+					: DEFAULT_SETTINGS.defaultStandby,
+		};
+	} catch {
+		return {
+			defaultMorningHeadcount: 2,
+			defaultWeekendMode: "reduced",
+			defaultStandby: true,
+		};
+	}
+}
+
+function serializeTeamRow(
+	row: StoredTeamRow,
+	meta?: { memberCount?: number; teamAdminName?: string; latestPublishedMonthKey?: string }
+) {
+	const settings = parseTeamSettings(row.settings);
+	return {
+		id: row.id,
+		slug: row.slug,
+		name: row.name,
+		locations: parseTeamLocations(row.locations),
+		isDefault: row.is_default === 1,
+		sortOrder: row.sort_order,
+		defaultMorningHeadcount: settings.defaultMorningHeadcount,
+		defaultWeekendMode: settings.defaultWeekendMode,
+		defaultStandby: settings.defaultStandby,
+		memberCount: meta?.memberCount ?? 0,
+		teamAdminName: meta?.teamAdminName,
+		latestPublishedMonthKey: meta?.latestPublishedMonthKey,
+		createdAt: row.created_at,
+		updatedAt: row.updated_at,
+	};
+}
+
 async function ensureSchemaAndAdmin(db: D1Database, secret: string): Promise<void> {
+	const nowIso = new Date().toISOString();
 	await db.batch([
 		db.prepare(
 			"CREATE TABLE IF NOT EXISTS rota_app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)"
 		),
 		db.prepare(
-			"CREATE TABLE IF NOT EXISTS rota_roster (id TEXT PRIMARY KEY, name TEXT NOT NULL, location TEXT NOT NULL, role TEXT NOT NULL, sort_order INTEGER NOT NULL)"
-		),
-		db.prepare(
-			"CREATE TABLE IF NOT EXISTS rota_months (month_key TEXT PRIMARY KEY, year INTEGER NOT NULL, month_index INTEGER NOT NULL, is_published INTEGER NOT NULL DEFAULT 0, first_published_at TEXT, first_published_by TEXT, published_at TEXT, published_by TEXT, updated_at TEXT NOT NULL, payload TEXT NOT NULL)"
-		),
-		db.prepare(
-			"CREATE TABLE IF NOT EXISTS rota_users (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, pin_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin', 'editor')), member_id TEXT, approved_by TEXT, approved_at TEXT, created_at TEXT NOT NULL)"
-		),
-		db.prepare(
-			"CREATE TABLE IF NOT EXISTS rota_access_requests (id TEXT PRIMARY KEY, member_id TEXT, name TEXT NOT NULL, desired_pin_hash TEXT NOT NULL, reason TEXT, status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')), requested_at TEXT NOT NULL, reviewed_by TEXT, reviewed_at TEXT)"
-		),
-		db.prepare(
-			"CREATE TABLE IF NOT EXISTS rota_audit_log (id TEXT PRIMARY KEY, timestamp TEXT NOT NULL, actor TEXT NOT NULL, actor_role TEXT, month_key TEXT NOT NULL, action TEXT NOT NULL, category TEXT, is_post_publish INTEGER NOT NULL DEFAULT 0, details TEXT)"
+			"CREATE TABLE IF NOT EXISTS rota_teams (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL, locations TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL DEFAULT 0, settings TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
 		),
 	]);
 
-	const existingSandeep = await db
-		.prepare("SELECT id FROM rota_users WHERE role = 'admin' OR lower(name) = 'sandeep' LIMIT 1")
-		.first<{ id: string }>();
+	const rosterTable = await db
+		.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'rota_roster'")
+		.first<{ name: string }>();
 
-	if (!existingSandeep) {
-		const defaultPinHash = await hashPin("2026", secret);
-		const nowIso = new Date().toISOString();
+	if (!rosterTable) {
+		await db.batch([
+			db.prepare(
+				"CREATE TABLE IF NOT EXISTS rota_roster (team_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, location TEXT NOT NULL, role TEXT NOT NULL, sort_order INTEGER NOT NULL, PRIMARY KEY (team_id, id))"
+			),
+			db.prepare(
+				"CREATE TABLE IF NOT EXISTS rota_months (team_id TEXT NOT NULL, month_key TEXT NOT NULL, year INTEGER NOT NULL, month_index INTEGER NOT NULL, is_published INTEGER NOT NULL DEFAULT 0, first_published_at TEXT, first_published_by TEXT, published_at TEXT, published_by TEXT, updated_at TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (team_id, month_key))"
+			),
+			db.prepare(
+				"CREATE TABLE IF NOT EXISTS rota_users (id TEXT PRIMARY KEY, team_id TEXT, name TEXT NOT NULL COLLATE NOCASE, pin_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('super_admin', 'admin', 'editor')), member_id TEXT, approved_by TEXT, approved_at TEXT, created_at TEXT NOT NULL, UNIQUE (team_id, name))"
+			),
+			db.prepare(
+				"CREATE TABLE IF NOT EXISTS rota_access_requests (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, member_id TEXT, name TEXT NOT NULL, desired_pin_hash TEXT NOT NULL, reason TEXT, status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')), requested_at TEXT NOT NULL, reviewed_by TEXT, reviewed_at TEXT)"
+			),
+			db.prepare(
+				"CREATE TABLE IF NOT EXISTS rota_audit_log (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, timestamp TEXT NOT NULL, actor TEXT NOT NULL, actor_role TEXT, month_key TEXT NOT NULL, action TEXT NOT NULL, category TEXT, is_post_publish INTEGER NOT NULL DEFAULT 0, details TEXT)"
+			),
+			db.prepare(
+				"CREATE INDEX IF NOT EXISTS idx_rota_months_pub ON rota_months (team_id, is_published, month_key)"
+			),
+			db.prepare(
+				"CREATE INDEX IF NOT EXISTS idx_rota_requests_status ON rota_access_requests (team_id, status, requested_at)"
+			),
+			db.prepare(
+				"CREATE INDEX IF NOT EXISTS idx_rota_audit_ts ON rota_audit_log (team_id, timestamp DESC)"
+			),
+		]);
+	} else {
+		const cols = await db.prepare("PRAGMA table_info(rota_roster)").all<{ name: string }>();
+		const hasTeamCol = (cols.results ?? []).some((c) => c.name === "team_id");
+		if (!hasTeamCol) {
+			await db
+				.prepare(
+					"INSERT OR IGNORE INTO rota_teams (id, slug, name, locations, is_default, sort_order, settings, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?)"
+				)
+				.bind(
+					DEFAULT_TEAM_ID,
+					DEFAULT_TEAM_ID,
+					DEFAULT_TEAM_NAME,
+					JSON.stringify(DEFAULT_LOCATIONS),
+					JSON.stringify(DEFAULT_SETTINGS),
+					nowIso,
+					nowIso
+				)
+				.run();
+
+			await db.batch([
+				db.prepare("ALTER TABLE rota_roster RENAME TO rota_roster_v1_legacy"),
+				db.prepare(
+					"CREATE TABLE rota_roster (team_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, location TEXT NOT NULL, role TEXT NOT NULL, sort_order INTEGER NOT NULL, PRIMARY KEY (team_id, id))"
+				),
+				db
+					.prepare(
+						"INSERT INTO rota_roster (team_id, id, name, location, role, sort_order) SELECT ?, id, name, location, role, sort_order FROM rota_roster_v1_legacy"
+					)
+					.bind(DEFAULT_TEAM_ID),
+				db.prepare("DROP TABLE rota_roster_v1_legacy"),
+
+				db.prepare("ALTER TABLE rota_months RENAME TO rota_months_v1_legacy"),
+				db.prepare(
+					"CREATE TABLE rota_months (team_id TEXT NOT NULL, month_key TEXT NOT NULL, year INTEGER NOT NULL, month_index INTEGER NOT NULL, is_published INTEGER NOT NULL DEFAULT 0, first_published_at TEXT, first_published_by TEXT, published_at TEXT, published_by TEXT, updated_at TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (team_id, month_key))"
+				),
+				db
+					.prepare(
+						"INSERT INTO rota_months (team_id, month_key, year, month_index, is_published, first_published_at, first_published_by, published_at, published_by, updated_at, payload) SELECT ?, month_key, year, month_index, is_published, first_published_at, first_published_by, published_at, published_by, updated_at, payload FROM rota_months_v1_legacy"
+					)
+					.bind(DEFAULT_TEAM_ID),
+				db.prepare("DROP TABLE rota_months_v1_legacy"),
+
+				db.prepare("ALTER TABLE rota_users RENAME TO rota_users_v1_legacy"),
+				db.prepare(
+					"CREATE TABLE rota_users (id TEXT PRIMARY KEY, team_id TEXT, name TEXT NOT NULL COLLATE NOCASE, pin_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('super_admin', 'admin', 'editor')), member_id TEXT, approved_by TEXT, approved_at TEXT, created_at TEXT NOT NULL, UNIQUE (team_id, name))"
+				),
+				db
+					.prepare(
+						"INSERT INTO rota_users (id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at) SELECT id, CASE WHEN id = 'admin-sandeep' OR lower(name) = 'sandeep' THEN NULL ELSE ? END, name, pin_hash, CASE WHEN id = 'admin-sandeep' OR lower(name) = 'sandeep' THEN 'super_admin' ELSE role END, member_id, approved_by, approved_at, created_at FROM rota_users_v1_legacy"
+					)
+					.bind(DEFAULT_TEAM_ID),
+				db.prepare("DROP TABLE rota_users_v1_legacy"),
+
+				db.prepare("ALTER TABLE rota_access_requests RENAME TO rota_access_requests_v1_legacy"),
+				db.prepare(
+					"CREATE TABLE rota_access_requests (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, member_id TEXT, name TEXT NOT NULL, desired_pin_hash TEXT NOT NULL, reason TEXT, status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')), requested_at TEXT NOT NULL, reviewed_by TEXT, reviewed_at TEXT)"
+				),
+				db
+					.prepare(
+						"INSERT INTO rota_access_requests (id, team_id, member_id, name, desired_pin_hash, reason, status, requested_at, reviewed_by, reviewed_at) SELECT id, ?, member_id, name, desired_pin_hash, reason, status, requested_at, reviewed_by, reviewed_at FROM rota_access_requests_v1_legacy"
+					)
+					.bind(DEFAULT_TEAM_ID),
+				db.prepare("DROP TABLE rota_access_requests_v1_legacy"),
+
+				db.prepare("ALTER TABLE rota_audit_log RENAME TO rota_audit_log_v1_legacy"),
+				db.prepare(
+					"CREATE TABLE rota_audit_log (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, timestamp TEXT NOT NULL, actor TEXT NOT NULL, actor_role TEXT, month_key TEXT NOT NULL, action TEXT NOT NULL, category TEXT, is_post_publish INTEGER NOT NULL DEFAULT 0, details TEXT)"
+				),
+				db
+					.prepare(
+						"INSERT INTO rota_audit_log (id, team_id, timestamp, actor, actor_role, month_key, action, category, is_post_publish, details) SELECT id, ?, timestamp, actor, actor_role, month_key, action, category, is_post_publish, details FROM rota_audit_log_v1_legacy"
+					)
+					.bind(DEFAULT_TEAM_ID),
+				db.prepare("DROP TABLE rota_audit_log_v1_legacy"),
+
+				db.prepare(
+					"CREATE INDEX IF NOT EXISTS idx_rota_months_pub ON rota_months (team_id, is_published, month_key)"
+				),
+				db.prepare(
+					"CREATE INDEX IF NOT EXISTS idx_rota_requests_status ON rota_access_requests (team_id, status, requested_at)"
+				),
+				db.prepare(
+					"CREATE INDEX IF NOT EXISTS idx_rota_audit_ts ON rota_audit_log (team_id, timestamp DESC)"
+				),
+			]);
+			console.log(
+				JSON.stringify({
+					message: "migrated single-team schema to multi-team",
+					defaultTeamId: DEFAULT_TEAM_ID,
+				})
+			);
+		}
+	}
+
+	const teamsCount = await db
+		.prepare("SELECT COUNT(*) as cnt FROM rota_teams")
+		.first<{ cnt: number }>();
+	if ((teamsCount?.cnt ?? 0) === 0) {
 		await db
 			.prepare(
-				"INSERT OR IGNORE INTO rota_users (id, name, pin_hash, role, member_id, approved_by, approved_at, created_at) VALUES (?, ?, ?, 'admin', 'm-3', 'System', ?, ?)"
+				"INSERT OR IGNORE INTO rota_teams (id, slug, name, locations, is_default, sort_order, settings, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?)"
 			)
-			.bind("admin-sandeep", "Sandeep", defaultPinHash, nowIso, nowIso)
+			.bind(
+				DEFAULT_TEAM_ID,
+				DEFAULT_TEAM_ID,
+				DEFAULT_TEAM_NAME,
+				JSON.stringify(DEFAULT_LOCATIONS),
+				JSON.stringify(DEFAULT_SETTINGS),
+				nowIso,
+				nowIso
+			)
 			.run();
 	}
+
+	const existingSuper = await db
+		.prepare("SELECT id FROM rota_users WHERE role = 'super_admin' LIMIT 1")
+		.first<{ id: string }>();
+
+	if (!existingSuper) {
+		const sandeepUser = await db
+			.prepare("SELECT id FROM rota_users WHERE id = 'admin-sandeep' OR lower(name) = 'sandeep' LIMIT 1")
+			.first<{ id: string }>();
+		if (sandeepUser) {
+			await db
+				.prepare("UPDATE rota_users SET role = 'super_admin', team_id = NULL WHERE id = ?")
+				.bind(sandeepUser.id)
+				.run();
+		} else {
+			const defaultPinHash = await hashPin("2026", secret);
+			await db
+				.prepare(
+					"INSERT OR IGNORE INTO rota_users (id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at) VALUES (?, NULL, ?, ?, 'super_admin', 'm-3', 'System', ?, ?)"
+				)
+				.bind("admin-sandeep", "Sandeep", defaultPinHash, nowIso, nowIso)
+				.run();
+		}
+	}
+}
+
+async function resolveTeam(db: D1Database, requestedSlugOrId: string | null | undefined): Promise<StoredTeamRow> {
+	const raw = (requestedSlugOrId ?? "").trim();
+	if (raw) {
+		const match = await db
+			.prepare("SELECT * FROM rota_teams WHERE lower(slug) = lower(?) OR id = ? LIMIT 1")
+			.bind(raw, raw)
+			.first<StoredTeamRow>();
+		if (match) return match;
+	}
+	const fallback = await db
+		.prepare("SELECT * FROM rota_teams ORDER BY is_default DESC, sort_order ASC, created_at ASC LIMIT 1")
+		.first<StoredTeamRow>();
+	if (!fallback) {
+		throw new Error("No teams configured.");
+	}
+	return fallback;
+}
+
+async function findExactTeam(db: D1Database, teamSlugOrId: string): Promise<StoredTeamRow | null> {
+	const clean = teamSlugOrId.trim();
+	if (!clean) return null;
+	const row = await db
+		.prepare("SELECT * FROM rota_teams WHERE id = ? OR lower(slug) = lower(?) LIMIT 1")
+		.bind(clean, clean)
+		.first<StoredTeamRow>();
+	return row ?? null;
+}
+
+function canWriteTeam(user: StoredUserRow | null, teamId: string): boolean {
+	if (!user) return false;
+	if (user.role === "super_admin") return true;
+	return user.team_id === teamId;
+}
+
+function isTeamAdmin(user: StoredUserRow | null, teamId: string): boolean {
+	if (!user) return false;
+	if (user.role === "super_admin") return true;
+	return user.role === "admin" && user.team_id === teamId;
 }
 
 async function getAuthenticatedUser(
@@ -305,7 +592,7 @@ async function getAuthenticatedUser(
 	if (!payload) return null;
 	const row = await db
 		.prepare(
-			"SELECT id, name, pin_hash, role, member_id, approved_by, approved_at, created_at FROM rota_users WHERE id = ? LIMIT 1"
+			"SELECT id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at FROM rota_users WHERE id = ? LIMIT 1"
 		)
 		.bind(payload.sub)
 		.first<StoredUserRow>();
@@ -315,6 +602,7 @@ async function getAuthenticatedUser(
 function buildAuditInsert(
 	db: D1Database,
 	opts: {
+		teamId: string;
 		actor: string;
 		actorRole?: string | null;
 		monthKey: string;
@@ -326,10 +614,11 @@ function buildAuditInsert(
 ): D1PreparedStatement {
 	return db
 		.prepare(
-			"INSERT INTO rota_audit_log (id, timestamp, actor, actor_role, month_key, action, category, is_post_publish, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+			"INSERT INTO rota_audit_log (id, team_id, timestamp, actor, actor_role, month_key, action, category, is_post_publish, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 		)
 		.bind(
 			`au-${crypto.randomUUID()}`,
+			opts.teamId,
 			new Date().toISOString(),
 			opts.actor,
 			opts.actorRole ?? null,
@@ -341,35 +630,116 @@ function buildAuditInsert(
 		);
 }
 
-async function buildStatePayload(db: D1Database, sessionUser: StoredUserRow | null) {
-	const isEditorOrAdmin = sessionUser !== null;
-	const isAdmin = sessionUser?.role === "admin";
+function serializeUserPublic(u: Omit<StoredUserRow, "pin_hash"> | StoredUserRow) {
+	return {
+		id: u.id,
+		teamId: u.team_id ?? undefined,
+		name: u.name,
+		pin: "",
+		role: u.role,
+		memberId: u.member_id ?? undefined,
+		approvedBy: u.approved_by ?? undefined,
+		approvedAt: u.approved_at ?? undefined,
+	};
+}
 
-	const [rosterRes, monthsRes, usersRes, requestsRes, auditRes] = await Promise.all([
+async function buildStatePayload(
+	db: D1Database,
+	requestedTeam: string | null,
+	sessionUser: StoredUserRow | null
+) {
+	const activeTeamRow = await resolveTeam(db, requestedTeam);
+	const teamId = activeTeamRow.id;
+	const isEditorOrAdminForTeam = canWriteTeam(sessionUser, teamId);
+	const isAdminForTeam = isTeamAdmin(sessionUser, teamId);
+
+	const [
+		allTeamsRes,
+		teamCountsRes,
+		teamAdminsRes,
+		teamLatestPubRes,
+		rosterRes,
+		monthsRes,
+		usersRes,
+		requestsRes,
+		auditRes,
+	] = await Promise.all([
 		db
-			.prepare("SELECT id, name, location, role, sort_order FROM rota_roster ORDER BY sort_order ASC")
+			.prepare("SELECT * FROM rota_teams ORDER BY is_default DESC, sort_order ASC, created_at ASC")
+			.all<StoredTeamRow>(),
+		db
+			.prepare("SELECT team_id, COUNT(*) as cnt FROM rota_roster GROUP BY team_id")
+			.all<{ team_id: string; cnt: number }>(),
+		db
+			.prepare(
+				"SELECT team_id, name FROM rota_users WHERE role IN ('admin', 'super_admin') ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, name ASC"
+			)
+			.all<{ team_id: string | null; name: string }>(),
+		db
+			.prepare(
+				"SELECT team_id, MAX(month_key) as latest_pub FROM rota_months WHERE is_published = 1 GROUP BY team_id"
+			)
+			.all<{ team_id: string; latest_pub: string }>(),
+		db
+			.prepare(
+				"SELECT team_id, id, name, location, role, sort_order FROM rota_roster WHERE team_id = ? ORDER BY sort_order ASC"
+			)
+			.bind(teamId)
 			.all<StoredRosterRow>(),
-		isEditorOrAdmin
-			? db.prepare("SELECT * FROM rota_months ORDER BY month_key ASC").all<StoredMonthRow>()
+		isEditorOrAdminForTeam
+			? db
+					.prepare("SELECT * FROM rota_months WHERE team_id = ? ORDER BY month_key ASC")
+					.bind(teamId)
+					.all<StoredMonthRow>()
 			: db
-					.prepare("SELECT * FROM rota_months WHERE is_published = 1 ORDER BY month_key ASC")
+					.prepare(
+						"SELECT * FROM rota_months WHERE team_id = ? AND is_published = 1 ORDER BY month_key ASC"
+					)
+					.bind(teamId)
 					.all<StoredMonthRow>(),
 		db
 			.prepare(
-				"SELECT id, name, role, member_id, approved_by, approved_at, created_at FROM rota_users ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, name ASC"
+				"SELECT id, team_id, name, role, member_id, approved_by, approved_at, created_at FROM rota_users WHERE role = 'super_admin' OR team_id = ? ORDER BY CASE WHEN role = 'super_admin' THEN 0 WHEN role = 'admin' THEN 1 ELSE 2 END, name ASC"
 			)
+			.bind(teamId)
 			.all<Omit<StoredUserRow, "pin_hash">>(),
 		db
 			.prepare(
-				"SELECT id, member_id, name, reason, status, requested_at, reviewed_by, reviewed_at FROM rota_access_requests ORDER BY requested_at DESC LIMIT 50"
+				"SELECT id, team_id, member_id, name, reason, status, requested_at, reviewed_by, reviewed_at FROM rota_access_requests WHERE team_id = ? ORDER BY requested_at DESC LIMIT 50"
 			)
+			.bind(teamId)
 			.all<Omit<StoredRequestRow, "desired_pin_hash">>(),
-		isEditorOrAdmin
+		isEditorOrAdminForTeam
 			? db
-					.prepare("SELECT * FROM rota_audit_log ORDER BY timestamp DESC LIMIT 300")
+					.prepare(
+						"SELECT * FROM rota_audit_log WHERE team_id = ? ORDER BY timestamp DESC LIMIT 300"
+					)
+					.bind(teamId)
 					.all<StoredAuditRow>()
 			: Promise.resolve({ results: [] as StoredAuditRow[] }),
 	]);
+
+	const countMap = new Map((teamCountsRes.results ?? []).map((r) => [r.team_id, r.cnt]));
+	const pubMap = new Map((teamLatestPubRes.results ?? []).map((r) => [r.team_id, r.latest_pub]));
+	const adminByTeam = new Map<string, string>();
+	let superAdminName = "Sandeep";
+	for (const row of teamAdminsRes.results ?? []) {
+		if (!row.team_id) {
+			superAdminName = row.name;
+		} else if (!adminByTeam.has(row.team_id)) {
+			adminByTeam.set(row.team_id, row.name);
+		}
+	}
+
+	const teams = (allTeamsRes.results ?? []).map((t) =>
+		serializeTeamRow(t, {
+			memberCount: countMap.get(t.id) ?? 0,
+			teamAdminName: adminByTeam.get(t.id) ?? superAdminName,
+			latestPublishedMonthKey: pubMap.get(t.id),
+		})
+	);
+	const activeTeam =
+		teams.find((t) => t.id === teamId) ?? serializeTeamRow(activeTeamRow);
 
 	const roster = (rosterRes.results ?? []).map((r) => ({
 		id: r.id,
@@ -399,30 +769,24 @@ async function buildStatePayload(db: D1Database, sessionUser: StoredUserRow | nu
 		}
 	}
 
-	const admins = (usersRes.results ?? []).map((u) => ({
-		id: u.id,
-		name: u.name,
-		pin: "",
-		role: u.role,
-		memberId: u.member_id ?? undefined,
-		approvedBy: u.approved_by ?? undefined,
-		approvedAt: u.approved_at ?? undefined,
-	}));
+	const admins = (usersRes.results ?? []).map((u) => serializeUserPublic(u));
 
 	const requests = (requestsRes.results ?? []).map((r) => ({
 		id: r.id,
-		memberId: isAdmin ? r.member_id ?? undefined : undefined,
+		teamId: r.team_id,
+		memberId: isAdminForTeam ? r.member_id ?? undefined : undefined,
 		name: r.name,
 		desiredPin: "",
-		reason: isAdmin ? r.reason ?? undefined : undefined,
+		reason: isAdminForTeam ? r.reason ?? undefined : undefined,
 		status: r.status,
 		requestedAt: r.requested_at,
-		reviewedBy: isAdmin ? r.reviewed_by ?? undefined : undefined,
-		reviewedAt: isAdmin ? r.reviewed_at ?? undefined : undefined,
+		reviewedBy: isAdminForTeam ? r.reviewed_by ?? undefined : undefined,
+		reviewedAt: isAdminForTeam ? r.reviewed_at ?? undefined : undefined,
 	}));
 
 	const auditLog = (auditRes.results ?? []).map((a) => ({
 		id: a.id,
+		teamId: a.team_id,
 		timestamp: a.timestamp,
 		actor: a.actor,
 		actorRole: a.actor_role ?? undefined,
@@ -434,17 +798,9 @@ async function buildStatePayload(db: D1Database, sessionUser: StoredUserRow | nu
 	}));
 
 	return {
-		sessionUser: sessionUser
-			? {
-					id: sessionUser.id,
-					name: sessionUser.name,
-					pin: "",
-					role: sessionUser.role,
-					memberId: sessionUser.member_id ?? undefined,
-					approvedBy: sessionUser.approved_by ?? undefined,
-					approvedAt: sessionUser.approved_at ?? undefined,
-				}
-			: null,
+		sessionUser: sessionUser ? serializeUserPublic(sessionUser) : null,
+		teams,
+		activeTeam,
 		roster,
 		months,
 		accessConfig: { admins, requests },
@@ -481,29 +837,36 @@ export default {
 
 			await ensureSchemaAndAdmin(env.DB, secret);
 
-			// GET /api/state
+			// GET /api/state?team=<slugOrId>
 			if (path === "/api/state" && request.method === "GET") {
 				const sessionUser = await getAuthenticatedUser(request, env.DB, secret);
-				const payload = await buildStatePayload(env.DB, sessionUser);
+				const requestedTeam = url.searchParams.get("team");
+				const payload = await buildStatePayload(env.DB, requestedTeam, sessionUser);
 				return jsonResponse(request, allowedOrigin, payload);
 			}
 
-			// POST /api/bootstrap — seeds initial roster + Dec 2026 + Jan 2027 only when DB has zero months
+			// POST /api/bootstrap — seeds initial team roster + months ONLY when team has zero months & zero roster
 			if (path === "/api/bootstrap" && request.method === "POST") {
+				const body = (await request.json()) as {
+					teamId?: string;
+					roster?: RosterMemberPayload[];
+					months?: Record<string, MonthPayload>;
+				};
+				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team") ?? body.teamId);
+				const teamId = targetTeam.id;
+
 				const existingCountRow = await env.DB
-					.prepare("SELECT COUNT(*) as cnt FROM rota_months")
+					.prepare("SELECT COUNT(*) as cnt FROM rota_months WHERE team_id = ?")
+					.bind(teamId)
 					.first<{ cnt: number }>();
 				const existingRosterRow = await env.DB
-					.prepare("SELECT COUNT(*) as cnt FROM rota_roster")
+					.prepare("SELECT COUNT(*) as cnt FROM rota_roster WHERE team_id = ?")
+					.bind(teamId)
 					.first<{ cnt: number }>();
 				if ((existingCountRow?.cnt ?? 0) > 0 && (existingRosterRow?.cnt ?? 0) > 0) {
 					return jsonResponse(request, allowedOrigin, { ok: true, alreadyBootstrapped: true });
 				}
 
-				const body = (await request.json()) as {
-					roster?: RosterMemberPayload[];
-					months?: Record<string, MonthPayload>;
-				};
 				const stmts: D1PreparedStatement[] = [];
 				const nowIso = new Date().toISOString();
 
@@ -512,9 +875,9 @@ export default {
 						stmts.push(
 							env.DB
 								.prepare(
-									"INSERT OR IGNORE INTO rota_roster (id, name, location, role, sort_order) VALUES (?, ?, ?, ?, ?)"
+									"INSERT OR IGNORE INTO rota_roster (team_id, id, name, location, role, sort_order) VALUES (?, ?, ?, ?, ?, ?)"
 								)
-								.bind(m.id, m.name, m.location, m.role, idx)
+								.bind(teamId, m.id, m.name, m.location, m.role, idx)
 						);
 					});
 				}
@@ -523,9 +886,10 @@ export default {
 						stmts.push(
 							env.DB
 								.prepare(
-									"INSERT OR IGNORE INTO rota_months (month_key, year, month_index, is_published, first_published_at, first_published_by, published_at, published_by, updated_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+									"INSERT OR IGNORE INTO rota_months (team_id, month_key, year, month_index, is_published, first_published_at, first_published_by, published_at, published_by, updated_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 								)
 								.bind(
+									teamId,
 									key,
 									rec.year,
 									rec.monthIndex,
@@ -543,20 +907,25 @@ export default {
 				stmts.push(
 					env.DB
 						.prepare(
-							"INSERT OR REPLACE INTO rota_app_meta (key, value, updated_at) VALUES ('bootstrapped', '1', ?)"
+							"INSERT OR REPLACE INTO rota_app_meta (key, value, updated_at) VALUES (?, '1', ?)"
 						)
-						.bind(nowIso)
+						.bind(`bootstrapped:${teamId}`, nowIso)
 				);
 				if (stmts.length > 0) {
 					await env.DB.batch(stmts);
 				}
-				console.log(JSON.stringify({ message: "bootstrapped initial D1 rota state", count: stmts.length }));
+				console.log(JSON.stringify({ message: "bootstrapped initial D1 rota state", teamId, count: stmts.length }));
 				return jsonResponse(request, allowedOrigin, { ok: true, seeded: true });
 			}
 
 			// POST /api/auth/login
 			if (path === "/api/auth/login" && request.method === "POST") {
-				const body = (await request.json()) as { userId?: string; name?: string; pin?: string };
+				const body = (await request.json()) as {
+					userId?: string;
+					name?: string;
+					teamId?: string;
+					pin?: string;
+				};
 				const pin = (body.pin ?? "").trim();
 				if (!pin) return errorResponse(request, allowedOrigin, "Password / PIN is required.", 400);
 
@@ -564,16 +933,17 @@ export default {
 				if (body.userId) {
 					user = await env.DB
 						.prepare(
-							"SELECT id, name, pin_hash, role, member_id, approved_by, approved_at, created_at FROM rota_users WHERE id = ? LIMIT 1"
+							"SELECT id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at FROM rota_users WHERE id = ? LIMIT 1"
 						)
 						.bind(body.userId)
 						.first<StoredUserRow>();
 				} else if (body.name) {
+					const targetTeam = await resolveTeam(env.DB, body.teamId);
 					user = await env.DB
 						.prepare(
-							"SELECT id, name, pin_hash, role, member_id, approved_by, approved_at, created_at FROM rota_users WHERE lower(name) = lower(?) LIMIT 1"
+							"SELECT id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at FROM rota_users WHERE lower(name) = lower(?) AND (team_id = ? OR role = 'super_admin') ORDER BY CASE WHEN role = 'super_admin' THEN 0 ELSE 1 END LIMIT 1"
 						)
-						.bind(body.name.trim())
+						.bind(body.name.trim(), targetTeam.id)
 						.first<StoredUserRow>();
 				}
 
@@ -597,27 +967,22 @@ export default {
 
 				return jsonResponse(request, allowedOrigin, {
 					token,
-					user: {
-						id: user.id,
-						name: user.name,
-						pin: "",
-						role: user.role,
-						memberId: user.member_id ?? undefined,
-						approvedBy: user.approved_by ?? undefined,
-						approvedAt: user.approved_at ?? undefined,
-					},
+					user: serializeUserPublic(user),
 				});
 			}
 
-			// POST /api/access/request (open for non-admin team members across all devices)
+			// POST /api/access/request (open for non-admin team members scoped to a team)
 			if (path === "/api/access/request" && request.method === "POST") {
 				const body = (await request.json()) as {
+					teamId?: string;
 					memberId?: string;
 					name?: string;
 					desiredPin?: string;
 					reason?: string;
 					monthKey?: string;
 				};
+				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team") ?? body.teamId);
+				const teamId = targetTeam.id;
 				const name = (body.name ?? "").trim();
 				const desiredPin = (body.desiredPin ?? "").trim();
 				const reason = (body.reason ?? "").trim() || null;
@@ -636,8 +1001,10 @@ export default {
 				}
 
 				const existingUser = await env.DB
-					.prepare("SELECT id FROM rota_users WHERE lower(name) = lower(?) LIMIT 1")
-					.bind(name)
+					.prepare(
+						"SELECT id FROM rota_users WHERE lower(name) = lower(?) AND (team_id = ? OR role = 'super_admin') LIMIT 1"
+					)
+					.bind(name, teamId)
 					.first<{ id: string }>();
 				if (existingUser) {
 					return errorResponse(
@@ -650,15 +1017,15 @@ export default {
 
 				const existingPending = await env.DB
 					.prepare(
-						"SELECT id FROM rota_access_requests WHERE lower(name) = lower(?) AND status = 'pending' LIMIT 1"
+						"SELECT id FROM rota_access_requests WHERE team_id = ? AND lower(name) = lower(?) AND status = 'pending' LIMIT 1"
 					)
-					.bind(name)
+					.bind(teamId, name)
 					.first<{ id: string }>();
 				if (existingPending) {
 					return errorResponse(
 						request,
 						allowedOrigin,
-						`An edit request for ${name} is already pending Sandeep's approval.`,
+						`An edit request for ${name} is already pending Team Admin approval.`,
 						409
 					);
 				}
@@ -670,10 +1037,11 @@ export default {
 				await env.DB.batch([
 					env.DB
 						.prepare(
-							"INSERT INTO rota_access_requests (id, member_id, name, desired_pin_hash, reason, status, requested_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)"
+							"INSERT INTO rota_access_requests (id, team_id, member_id, name, desired_pin_hash, reason, status, requested_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)"
 						)
-						.bind(reqId, body.memberId ?? null, name, pinHash, reason, nowIso),
+						.bind(reqId, teamId, body.memberId ?? null, name, pinHash, reason, nowIso),
 					buildAuditInsert(env.DB, {
+						teamId,
 						actor: name,
 						actorRole: "editor",
 						monthKey,
@@ -683,7 +1051,7 @@ export default {
 					}),
 				]);
 
-				console.log(JSON.stringify({ message: "access request created", name }));
+				console.log(JSON.stringify({ message: "access request created", teamId, name }));
 				return jsonResponse(request, allowedOrigin, { ok: true, id: reqId }, 201);
 			}
 
@@ -696,6 +1064,7 @@ export default {
 			// POST /api/access/password — current user updates ONLY their own password
 			if (path === "/api/access/password" && request.method === "POST") {
 				const body = (await request.json()) as {
+					teamId?: string;
 					currentPin?: string;
 					nextPin?: string;
 					monthKey?: string;
@@ -714,12 +1083,17 @@ export default {
 				if (!ok) {
 					return errorResponse(request, allowedOrigin, "Current password / PIN is incorrect.", 400);
 				}
+				const auditTeam = await resolveTeam(
+					env.DB,
+					url.searchParams.get("team") ?? body.teamId ?? sessionUser.team_id
+				);
 				const newHash = await hashPin(nextPin, secret);
 				await env.DB.batch([
 					env.DB
 						.prepare("UPDATE rota_users SET pin_hash = ? WHERE id = ?")
 						.bind(newHash, sessionUser.id),
 					buildAuditInsert(env.DB, {
+						teamId: auditTeam.id,
 						actor: sessionUser.name,
 						actorRole: sessionUser.role,
 						monthKey: body.monthKey ?? "2026-12",
@@ -731,60 +1105,237 @@ export default {
 				return jsonResponse(request, allowedOrigin, { ok: true });
 			}
 
-			// Admin-only (Sandeep) user & access request management
-			if (path.startsWith("/api/access/") && sessionUser.role !== "admin") {
-				return errorResponse(
-					request,
-					allowedOrigin,
-					"Only Sandeep (Admin) can approve, grant, revoke, or reset other accounts.",
-					403
-				);
-			}
-
-			if (path === "/api/access/approve" && request.method === "POST") {
-				const body = (await request.json()) as { requestId?: string; monthKey?: string };
-				if (!body.requestId) return errorResponse(request, allowedOrigin, "requestId required.", 400);
-				const req = await env.DB
-					.prepare("SELECT * FROM rota_access_requests WHERE id = ? LIMIT 1")
-					.bind(body.requestId)
-					.first<StoredRequestRow>();
-				if (!req) return errorResponse(request, allowedOrigin, "Request not found.", 404);
-
-				const existingUser = await env.DB
-					.prepare("SELECT id FROM rota_users WHERE lower(name) = lower(?) LIMIT 1")
-					.bind(req.name)
+			// -------------------------------------------------------
+			// SUPER ADMIN TEAM MANAGEMENT (/api/teams*)
+			// -------------------------------------------------------
+			if (path === "/api/teams" && request.method === "POST") {
+				if (sessionUser.role !== "super_admin") {
+					return errorResponse(
+						request,
+						allowedOrigin,
+						"Only Super Admin can create teams.",
+						403
+					);
+				}
+				const body = (await request.json()) as {
+					name?: string;
+					slug?: string;
+					locations?: string[];
+					defaultMorningHeadcount?: 2 | 3;
+					defaultWeekendMode?: "reduced" | "normal";
+					defaultStandby?: boolean;
+					adminName?: string;
+					adminPin?: string;
+					makeDefault?: boolean;
+				};
+				const name = (body.name ?? "").trim();
+				if (name.length < 2) {
+					return errorResponse(request, allowedOrigin, "Enter a valid team name (min 2 chars).", 400);
+				}
+				const slug = normalizeTeamSlug(body.slug?.trim() || name);
+				if (!slug || slug.length < 2) {
+					return errorResponse(request, allowedOrigin, "Enter a valid team slug.", 400);
+				}
+				const existingTeam = await env.DB
+					.prepare("SELECT id FROM rota_teams WHERE lower(slug) = lower(?) OR id = ? LIMIT 1")
+					.bind(slug, slug)
 					.first<{ id: string }>();
+				if (existingTeam) {
+					return errorResponse(request, allowedOrigin, `Team slug "${slug}" already exists.`, 409);
+				}
 
+				const adminName = (body.adminName ?? "").trim();
+				const adminPin = (body.adminPin ?? "").trim();
+				if (adminName && adminPin.length < 4) {
+					return errorResponse(
+						request,
+						allowedOrigin,
+						"Assigned Team Admin password must be at least 4 characters.",
+						400
+					);
+				}
+
+				const locations = sanitizeLocations(body.locations);
+				const settings: TeamSettings = {
+					defaultMorningHeadcount: body.defaultMorningHeadcount === 3 ? 3 : 2,
+					defaultWeekendMode: body.defaultWeekendMode === "normal" ? "normal" : "reduced",
+					defaultStandby:
+						typeof body.defaultStandby === "boolean" ? body.defaultStandby : true,
+				};
+
+				const sortRow = await env.DB
+					.prepare("SELECT COALESCE(MAX(sort_order), 0) as max_sort FROM rota_teams")
+					.first<{ max_sort: number }>();
+				const nextSort = (sortRow?.max_sort ?? 0) + 1;
 				const nowIso = new Date().toISOString();
+				const newTeamId = slug;
+
 				const stmts: D1PreparedStatement[] = [];
-				if (!existingUser) {
+				if (body.makeDefault) {
+					stmts.push(env.DB.prepare("UPDATE rota_teams SET is_default = 0"));
+				}
+				stmts.push(
+					env.DB
+						.prepare(
+							"INSERT INTO rota_teams (id, slug, name, locations, is_default, sort_order, settings, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+						)
+						.bind(
+							newTeamId,
+							slug,
+							name,
+							JSON.stringify(locations),
+							body.makeDefault ? 1 : 0,
+							nextSort,
+							JSON.stringify(settings),
+							nowIso,
+							nowIso
+						)
+				);
+
+				if (adminName) {
+					const adminPinHash = await hashPin(adminPin, secret);
+					const adminId = `tadmin-${crypto.randomUUID()}`;
+					const memberId = `m-${Date.now()}`;
 					stmts.push(
 						env.DB
 							.prepare(
-								"INSERT INTO rota_users (id, name, pin_hash, role, member_id, approved_by, approved_at, created_at) VALUES (?, ?, ?, 'editor', ?, ?, ?, ?)"
+								"INSERT INTO rota_users (id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at) VALUES (?, ?, ?, ?, 'admin', ?, ?, ?, ?)"
 							)
 							.bind(
-								`editor-${crypto.randomUUID()}`,
-								req.name,
-								req.desired_pin_hash,
-								req.member_id ?? null,
+								adminId,
+								newTeamId,
+								adminName,
+								adminPinHash,
+								memberId,
+								sessionUser.name,
+								nowIso,
+								nowIso
+							),
+						env.DB
+							.prepare(
+								"INSERT INTO rota_roster (team_id, id, name, location, role, sort_order) VALUES (?, ?, ?, ?, 'SME', 0)"
+							)
+							.bind(newTeamId, memberId, adminName, locations[0])
+					);
+				}
+
+				stmts.push(
+					buildAuditInsert(env.DB, {
+						teamId: newTeamId,
+						actor: sessionUser.name,
+						actorRole: sessionUser.role,
+						monthKey: new Date().toISOString().slice(0, 7),
+						action: `Created team "${name}" (${locations.join(", ")})${
+							adminName ? ` with Team Admin ${adminName}` : ""
+						}`,
+						category: "team",
+						isPostPublish: false,
+					})
+				);
+
+				await env.DB.batch(stmts);
+				const createdRow = await env.DB
+					.prepare("SELECT * FROM rota_teams WHERE id = ?")
+					.bind(newTeamId)
+					.first<StoredTeamRow>();
+				return jsonResponse(
+					request,
+					allowedOrigin,
+					{ ok: true, team: createdRow ? serializeTeamRow(createdRow) : null },
+					201
+				);
+			}
+
+			const teamAssignAdminMatch = /^\/api\/teams\/([^/]+)\/assign-admin$/.exec(path);
+			if (teamAssignAdminMatch && request.method === "POST") {
+				if (sessionUser.role !== "super_admin") {
+					return errorResponse(request, allowedOrigin, "Only Super Admin can assign Team Admins.", 403);
+				}
+				const targetTeam = await findExactTeam(env.DB, decodeURIComponent(teamAssignAdminMatch[1]));
+				if (!targetTeam) return errorResponse(request, allowedOrigin, "Team not found.", 404);
+
+				const body = (await request.json()) as {
+					userId?: string;
+					name?: string;
+					pin?: string;
+					memberId?: string;
+				};
+				const nowIso = new Date().toISOString();
+				const stmts: D1PreparedStatement[] = [];
+				let assignedName = "";
+
+				if (body.userId) {
+					const existingUser = await env.DB
+						.prepare("SELECT * FROM rota_users WHERE id = ? AND team_id = ? LIMIT 1")
+						.bind(body.userId, targetTeam.id)
+						.first<StoredUserRow>();
+					if (!existingUser) {
+						return errorResponse(request, allowedOrigin, "User not found in this team.", 404);
+					}
+					assignedName = existingUser.name;
+					stmts.push(
+						env.DB
+							.prepare("UPDATE rota_users SET role = 'editor' WHERE team_id = ? AND role = 'admin'")
+							.bind(targetTeam.id),
+						env.DB
+							.prepare("UPDATE rota_users SET role = 'admin', approved_by = ?, approved_at = ? WHERE id = ?")
+							.bind(sessionUser.name, nowIso, existingUser.id)
+					);
+				} else {
+					const name = (body.name ?? "").trim();
+					const pin = (body.pin ?? "").trim();
+					if (!name || pin.length < 4) {
+						return errorResponse(
+							request,
+							allowedOrigin,
+							"Select an existing team user or enter Team Admin name and password (min 4 chars).",
+							400
+						);
+					}
+					const dup = await env.DB
+						.prepare(
+							"SELECT id FROM rota_users WHERE lower(name) = lower(?) AND (team_id = ? OR role = 'super_admin') LIMIT 1"
+						)
+						.bind(name, targetTeam.id)
+						.first<{ id: string }>();
+					if (dup) {
+						return errorResponse(
+							request,
+							allowedOrigin,
+							`${name} already exists — select them from the existing team user dropdown to promote to Team Admin.`,
+							409
+						);
+					}
+					assignedName = name;
+					const hash = await hashPin(pin, secret);
+					stmts.push(
+						env.DB
+							.prepare("UPDATE rota_users SET role = 'editor' WHERE team_id = ? AND role = 'admin'")
+							.bind(targetTeam.id),
+						env.DB
+							.prepare(
+								"INSERT INTO rota_users (id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at) VALUES (?, ?, ?, ?, 'admin', ?, ?, ?, ?)"
+							)
+							.bind(
+								`tadmin-${crypto.randomUUID()}`,
+								targetTeam.id,
+								name,
+								hash,
+								body.memberId ?? null,
 								sessionUser.name,
 								nowIso,
 								nowIso
 							)
 					);
 				}
+
 				stmts.push(
-					env.DB
-						.prepare(
-							"UPDATE rota_access_requests SET status = 'approved', reviewed_by = ?, reviewed_at = ? WHERE id = ?"
-						)
-						.bind(sessionUser.name, nowIso, req.id),
 					buildAuditInsert(env.DB, {
+						teamId: targetTeam.id,
 						actor: sessionUser.name,
 						actorRole: sessionUser.role,
-						monthKey: body.monthKey ?? "2026-12",
-						action: `Approved edit access for ${req.name}`,
+						monthKey: new Date().toISOString().slice(0, 7),
+						action: `Assigned ${assignedName} as Team Admin for ${targetTeam.name}`,
 						category: "access",
 						isPostPublish: false,
 					})
@@ -793,166 +1344,375 @@ export default {
 				return jsonResponse(request, allowedOrigin, { ok: true });
 			}
 
-			if (path === "/api/access/reject" && request.method === "POST") {
-				const body = (await request.json()) as { requestId?: string; monthKey?: string };
-				if (!body.requestId) return errorResponse(request, allowedOrigin, "requestId required.", 400);
-				const req = await env.DB
-					.prepare("SELECT * FROM rota_access_requests WHERE id = ? LIMIT 1")
-					.bind(body.requestId)
-					.first<StoredRequestRow>();
-				if (!req) return errorResponse(request, allowedOrigin, "Request not found.", 404);
-				const nowIso = new Date().toISOString();
-				await env.DB.batch([
-					env.DB
-						.prepare(
-							"UPDATE rota_access_requests SET status = 'rejected', reviewed_by = ?, reviewed_at = ? WHERE id = ?"
-						)
-						.bind(sessionUser.name, nowIso, req.id),
-					buildAuditInsert(env.DB, {
-						actor: sessionUser.name,
-						actorRole: sessionUser.role,
-						monthKey: body.monthKey ?? "2026-12",
-						action: `Declined edit access request for ${req.name}`,
-						category: "access",
-						isPostPublish: false,
-					}),
-				]);
-				return jsonResponse(request, allowedOrigin, { ok: true });
-			}
+			const teamIdMatch = /^\/api\/teams\/([^/]+)$/.exec(path);
+			if (teamIdMatch && request.method === "PUT") {
+				if (sessionUser.role !== "super_admin") {
+					return errorResponse(request, allowedOrigin, "Only Super Admin can update team settings.", 403);
+				}
+				const targetTeam = await findExactTeam(env.DB, decodeURIComponent(teamIdMatch[1]));
+				if (!targetTeam) return errorResponse(request, allowedOrigin, "Team not found.", 404);
 
-			if (path === "/api/access/grant" && request.method === "POST") {
 				const body = (await request.json()) as {
 					name?: string;
-					pin?: string;
-					memberId?: string;
-					monthKey?: string;
+					locations?: string[];
+					defaultMorningHeadcount?: 2 | 3;
+					defaultWeekendMode?: "reduced" | "normal";
+					defaultStandby?: boolean;
+					makeDefault?: boolean;
 				};
-				const name = (body.name ?? "").trim();
-				const pin = (body.pin ?? "").trim();
-				if (!name || pin.length < 4) {
-					return errorResponse(
-						request,
-						allowedOrigin,
-						"Enter member name and password (min 4 characters).",
-						400
-					);
+				const name = (body.name ?? targetTeam.name).trim();
+				if (name.length < 2) {
+					return errorResponse(request, allowedOrigin, "Team name must be at least 2 characters.", 400);
 				}
-				const existing = await env.DB
-					.prepare("SELECT id FROM rota_users WHERE lower(name) = lower(?) LIMIT 1")
-					.bind(name)
-					.first<{ id: string }>();
-				if (existing) {
-					return errorResponse(request, allowedOrigin, "An editor with that name already exists.", 409);
-				}
+				const locations = body.locations ? sanitizeLocations(body.locations) : parseTeamLocations(targetTeam.locations);
+				const prevSettings = parseTeamSettings(targetTeam.settings);
+				const nextSettings: TeamSettings = {
+					defaultMorningHeadcount:
+						body.defaultMorningHeadcount ?? prevSettings.defaultMorningHeadcount,
+					defaultWeekendMode: body.defaultWeekendMode ?? prevSettings.defaultWeekendMode,
+					defaultStandby:
+						typeof body.defaultStandby === "boolean"
+							? body.defaultStandby
+							: prevSettings.defaultStandby,
+				};
 				const nowIso = new Date().toISOString();
-				const pinHash = await hashPin(pin, secret);
-				await env.DB.batch([
+				const stmts: D1PreparedStatement[] = [];
+				if (body.makeDefault) {
+					stmts.push(env.DB.prepare("UPDATE rota_teams SET is_default = 0"));
+				}
+				stmts.push(
 					env.DB
 						.prepare(
-							"INSERT INTO rota_users (id, name, pin_hash, role, member_id, approved_by, approved_at, created_at) VALUES (?, ?, ?, 'editor', ?, ?, ?, ?)"
+							"UPDATE rota_teams SET name = ?, locations = ?, is_default = ?, settings = ?, updated_at = ? WHERE id = ?"
 						)
 						.bind(
-							`editor-${crypto.randomUUID()}`,
 							name,
-							pinHash,
-							body.memberId ?? null,
-							sessionUser.name,
+							JSON.stringify(locations),
+							body.makeDefault ? 1 : targetTeam.is_default,
+							JSON.stringify(nextSettings),
 							nowIso,
-							nowIso
+							targetTeam.id
 						),
 					buildAuditInsert(env.DB, {
+						teamId: targetTeam.id,
 						actor: sessionUser.name,
 						actorRole: sessionUser.role,
-						monthKey: body.monthKey ?? "2026-12",
-						action: `Granted edit access to ${name}`,
-						category: "access",
+						monthKey: new Date().toISOString().slice(0, 7),
+						action: `Updated team "${name}" (${locations.join(", ")})`,
+						category: "team",
 						isPostPublish: false,
-					}),
-				]);
-				return jsonResponse(request, allowedOrigin, { ok: true }, 201);
+					})
+				);
+				await env.DB.batch(stmts);
+				return jsonResponse(request, allowedOrigin, { ok: true });
 			}
 
-			if (path === "/api/access/reset-pin" && request.method === "POST") {
-				const body = (await request.json()) as {
-					userId?: string;
-					newPin?: string;
-					monthKey?: string;
-				};
-				const newPin = (body.newPin ?? "").trim();
-				if (!body.userId || newPin.length < 4) {
+			if (teamIdMatch && request.method === "DELETE") {
+				if (sessionUser.role !== "super_admin") {
+					return errorResponse(request, allowedOrigin, "Only Super Admin can delete teams.", 403);
+				}
+				const targetTeam = await findExactTeam(env.DB, decodeURIComponent(teamIdMatch[1]));
+				if (!targetTeam) return errorResponse(request, allowedOrigin, "Team not found.", 404);
+				if (targetTeam.is_default === 1) {
 					return errorResponse(
 						request,
 						allowedOrigin,
-						"Target user and new password (min 4 chars) required.",
+						"Default primary team cannot be deleted. Make another team default first.",
 						400
 					);
 				}
-				const target = await env.DB
-					.prepare("SELECT id, name FROM rota_users WHERE id = ? LIMIT 1")
-					.bind(body.userId)
-					.first<{ id: string; name: string }>();
-				if (!target) return errorResponse(request, allowedOrigin, "User not found.", 404);
-				const hash = await hashPin(newPin, secret);
-				await env.DB.batch([
-					env.DB.prepare("UPDATE rota_users SET pin_hash = ? WHERE id = ?").bind(hash, target.id),
-					buildAuditInsert(env.DB, {
-						actor: sessionUser.name,
-						actorRole: sessionUser.role,
-						monthKey: body.monthKey ?? "2026-12",
-						action: `Reset password for ${target.name}`,
-						category: "access",
-						isPostPublish: false,
-					}),
-				]);
-				return jsonResponse(request, allowedOrigin, { ok: true });
-			}
-
-			if (path === "/api/access/revoke" && request.method === "POST") {
-				const body = (await request.json()) as { userId?: string; monthKey?: string };
-				if (!body.userId) return errorResponse(request, allowedOrigin, "userId required.", 400);
-				const target = await env.DB
-					.prepare("SELECT id, name, role FROM rota_users WHERE id = ? LIMIT 1")
-					.bind(body.userId)
-					.first<{ id: string; name: string; role: string }>();
-				if (!target) return errorResponse(request, allowedOrigin, "User not found.", 404);
-				if (target.role === "admin") {
-					return errorResponse(request, allowedOrigin, "Primary admin cannot be revoked.", 400);
+				const totalTeams = await env.DB
+					.prepare("SELECT COUNT(*) as cnt FROM rota_teams")
+					.first<{ cnt: number }>();
+				if ((totalTeams?.cnt ?? 0) <= 1) {
+					return errorResponse(request, allowedOrigin, "At least one team must remain.", 400);
 				}
 				await env.DB.batch([
-					env.DB.prepare("DELETE FROM rota_users WHERE id = ?").bind(target.id),
-					buildAuditInsert(env.DB, {
-						actor: sessionUser.name,
-						actorRole: sessionUser.role,
-						monthKey: body.monthKey ?? "2026-12",
-						action: `Revoked edit access for ${target.name}`,
-						category: "access",
-						isPostPublish: false,
-					}),
+					env.DB.prepare("DELETE FROM rota_roster WHERE team_id = ?").bind(targetTeam.id),
+					env.DB.prepare("DELETE FROM rota_months WHERE team_id = ?").bind(targetTeam.id),
+					env.DB.prepare("DELETE FROM rota_users WHERE team_id = ?").bind(targetTeam.id),
+					env.DB.prepare("DELETE FROM rota_access_requests WHERE team_id = ?").bind(targetTeam.id),
+					env.DB.prepare("DELETE FROM rota_audit_log WHERE team_id = ?").bind(targetTeam.id),
+					env.DB.prepare("DELETE FROM rota_teams WHERE id = ?").bind(targetTeam.id),
 				]);
 				return jsonResponse(request, allowedOrigin, { ok: true });
 			}
 
-			// PUT /api/roster — replace team roster
+			// -------------------------------------------------------
+			// TEAM-SCOPED ADMIN USER & REQUEST MANAGEMENT (/api/access/*)
+			// -------------------------------------------------------
+			if (path.startsWith("/api/access/")) {
+				const body = (await request.json()) as Record<string, unknown>;
+				const targetTeam = await resolveTeam(
+					env.DB,
+					url.searchParams.get("team") ?? (body.teamId as string | undefined)
+				);
+				const teamId = targetTeam.id;
+
+				if (!isTeamAdmin(sessionUser, teamId)) {
+					return errorResponse(
+						request,
+						allowedOrigin,
+						"Only Super Admin or this team's Team Admin can approve, grant, revoke, or reset accounts.",
+						403
+					);
+				}
+
+				if (path === "/api/access/approve" && request.method === "POST") {
+					const requestId = String(body.requestId ?? "");
+					const monthKey = String(body.monthKey ?? "2026-12");
+					if (!requestId) return errorResponse(request, allowedOrigin, "requestId required.", 400);
+					const req = await env.DB
+						.prepare("SELECT * FROM rota_access_requests WHERE id = ? AND team_id = ? LIMIT 1")
+						.bind(requestId, teamId)
+						.first<StoredRequestRow>();
+					if (!req) return errorResponse(request, allowedOrigin, "Request not found for this team.", 404);
+
+					const existingUser = await env.DB
+						.prepare(
+							"SELECT id FROM rota_users WHERE lower(name) = lower(?) AND (team_id = ? OR role = 'super_admin') LIMIT 1"
+						)
+						.bind(req.name, teamId)
+						.first<{ id: string }>();
+
+					const nowIso = new Date().toISOString();
+					const stmts: D1PreparedStatement[] = [];
+					if (!existingUser) {
+						stmts.push(
+							env.DB
+								.prepare(
+									"INSERT INTO rota_users (id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at) VALUES (?, ?, ?, ?, 'editor', ?, ?, ?, ?)"
+								)
+								.bind(
+									`editor-${crypto.randomUUID()}`,
+									teamId,
+									req.name,
+									req.desired_pin_hash,
+									req.member_id ?? null,
+									sessionUser.name,
+									nowIso,
+									nowIso
+								)
+						);
+					}
+					stmts.push(
+						env.DB
+							.prepare(
+								"UPDATE rota_access_requests SET status = 'approved', reviewed_by = ?, reviewed_at = ? WHERE id = ?"
+							)
+							.bind(sessionUser.name, nowIso, req.id),
+						buildAuditInsert(env.DB, {
+							teamId,
+							actor: sessionUser.name,
+							actorRole: sessionUser.role,
+							monthKey,
+							action: `Approved edit access for ${req.name}`,
+							category: "access",
+							isPostPublish: false,
+						})
+					);
+					await env.DB.batch(stmts);
+					return jsonResponse(request, allowedOrigin, { ok: true });
+				}
+
+				if (path === "/api/access/reject" && request.method === "POST") {
+					const requestId = String(body.requestId ?? "");
+					const monthKey = String(body.monthKey ?? "2026-12");
+					if (!requestId) return errorResponse(request, allowedOrigin, "requestId required.", 400);
+					const req = await env.DB
+						.prepare("SELECT * FROM rota_access_requests WHERE id = ? AND team_id = ? LIMIT 1")
+						.bind(requestId, teamId)
+						.first<StoredRequestRow>();
+					if (!req) return errorResponse(request, allowedOrigin, "Request not found for this team.", 404);
+					const nowIso = new Date().toISOString();
+					await env.DB.batch([
+						env.DB
+							.prepare(
+								"UPDATE rota_access_requests SET status = 'rejected', reviewed_by = ?, reviewed_at = ? WHERE id = ?"
+							)
+							.bind(sessionUser.name, nowIso, req.id),
+						buildAuditInsert(env.DB, {
+							teamId,
+							actor: sessionUser.name,
+							actorRole: sessionUser.role,
+							monthKey,
+							action: `Declined edit access request for ${req.name}`,
+							category: "access",
+							isPostPublish: false,
+						}),
+					]);
+					return jsonResponse(request, allowedOrigin, { ok: true });
+				}
+
+				if (path === "/api/access/grant" && request.method === "POST") {
+					const name = String(body.name ?? "").trim();
+					const pin = String(body.pin ?? "").trim();
+					const memberId = typeof body.memberId === "string" ? body.memberId : undefined;
+					const monthKey = String(body.monthKey ?? "2026-12");
+					if (!name || pin.length < 4) {
+						return errorResponse(
+							request,
+							allowedOrigin,
+							"Enter member name and password (min 4 characters).",
+							400
+						);
+					}
+					const existing = await env.DB
+						.prepare(
+							"SELECT id FROM rota_users WHERE lower(name) = lower(?) AND (team_id = ? OR role = 'super_admin') LIMIT 1"
+						)
+						.bind(name, teamId)
+						.first<{ id: string }>();
+					if (existing) {
+						return errorResponse(
+							request,
+							allowedOrigin,
+							"An editor with that name already exists in this team.",
+							409
+						);
+					}
+					const nowIso = new Date().toISOString();
+					const pinHash = await hashPin(pin, secret);
+					await env.DB.batch([
+						env.DB
+							.prepare(
+								"INSERT INTO rota_users (id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at) VALUES (?, ?, ?, ?, 'editor', ?, ?, ?, ?)"
+							)
+							.bind(
+								`editor-${crypto.randomUUID()}`,
+								teamId,
+								name,
+								pinHash,
+								memberId ?? null,
+								sessionUser.name,
+								nowIso,
+								nowIso
+							),
+						buildAuditInsert(env.DB, {
+							teamId,
+							actor: sessionUser.name,
+							actorRole: sessionUser.role,
+							monthKey,
+							action: `Granted edit access to ${name}`,
+							category: "access",
+							isPostPublish: false,
+						}),
+					]);
+					return jsonResponse(request, allowedOrigin, { ok: true }, 201);
+				}
+
+				if (path === "/api/access/reset-pin" && request.method === "POST") {
+					const userId = String(body.userId ?? "");
+					const newPin = String(body.newPin ?? "").trim();
+					const monthKey = String(body.monthKey ?? "2026-12");
+					if (!userId || newPin.length < 4) {
+						return errorResponse(
+							request,
+							allowedOrigin,
+							"Target user and new password (min 4 chars) required.",
+							400
+						);
+					}
+					const target = await env.DB
+						.prepare("SELECT id, team_id, name, role FROM rota_users WHERE id = ? AND team_id = ? LIMIT 1")
+						.bind(userId, teamId)
+						.first<{ id: string; team_id: string | null; name: string; role: AdminRole }>();
+					if (!target) return errorResponse(request, allowedOrigin, "User not found in this team.", 404);
+					if (target.role === "super_admin") {
+						return errorResponse(request, allowedOrigin, "Cannot reset Super Admin here.", 403);
+					}
+					if (target.role === "admin" && sessionUser.role !== "super_admin") {
+						return errorResponse(request, allowedOrigin, "Only Super Admin can reset a Team Admin password.", 403);
+					}
+					const hash = await hashPin(newPin, secret);
+					await env.DB.batch([
+						env.DB.prepare("UPDATE rota_users SET pin_hash = ? WHERE id = ?").bind(hash, target.id),
+						buildAuditInsert(env.DB, {
+							teamId,
+							actor: sessionUser.name,
+							actorRole: sessionUser.role,
+							monthKey,
+							action: `Reset password for ${target.name}`,
+							category: "access",
+							isPostPublish: false,
+						}),
+					]);
+					return jsonResponse(request, allowedOrigin, { ok: true });
+				}
+
+				if (path === "/api/access/revoke" && request.method === "POST") {
+					const userId = String(body.userId ?? "");
+					const monthKey = String(body.monthKey ?? "2026-12");
+					if (!userId) return errorResponse(request, allowedOrigin, "userId required.", 400);
+					const target = await env.DB
+						.prepare("SELECT id, team_id, name, role FROM rota_users WHERE id = ? AND team_id = ? LIMIT 1")
+						.bind(userId, teamId)
+						.first<{ id: string; team_id: string | null; name: string; role: AdminRole }>();
+					if (!target) return errorResponse(request, allowedOrigin, "User not found in this team.", 404);
+					if (target.role === "super_admin") {
+						return errorResponse(request, allowedOrigin, "Super Admin cannot be revoked.", 400);
+					}
+					if (target.role === "admin" && sessionUser.role !== "super_admin") {
+						return errorResponse(
+							request,
+							allowedOrigin,
+							"Only Super Admin can revoke or replace a Team Admin.",
+							403
+						);
+					}
+					await env.DB.batch([
+						env.DB.prepare("DELETE FROM rota_users WHERE id = ?").bind(target.id),
+						buildAuditInsert(env.DB, {
+							teamId,
+							actor: sessionUser.name,
+							actorRole: sessionUser.role,
+							monthKey,
+							action: `Revoked edit access for ${target.name}`,
+							category: "access",
+							isPostPublish: false,
+						}),
+					]);
+					return jsonResponse(request, allowedOrigin, { ok: true });
+				}
+			}
+
+			// -------------------------------------------------------
+			// TEAM-SCOPED ROSTER, MONTHS & BACKUP IMPORT
+			// -------------------------------------------------------
 			if (path === "/api/roster" && request.method === "PUT") {
 				const body = (await request.json()) as {
+					teamId?: string;
 					roster?: RosterMemberPayload[];
 					monthKey?: string;
 				};
+				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team") ?? body.teamId);
+				const teamId = targetTeam.id;
+				if (!canWriteTeam(sessionUser, teamId)) {
+					return errorResponse(
+						request,
+						allowedOrigin,
+						`You do not have edit permission for team "${targetTeam.name}".`,
+						403
+					);
+				}
 				if (!Array.isArray(body.roster) || body.roster.length === 0) {
 					return errorResponse(request, allowedOrigin, "Non-empty roster array required.", 400);
 				}
-				const stmts: D1PreparedStatement[] = [env.DB.prepare("DELETE FROM rota_roster")];
+				const stmts: D1PreparedStatement[] = [
+					env.DB.prepare("DELETE FROM rota_roster WHERE team_id = ?").bind(teamId),
+				];
 				body.roster.forEach((m, idx) => {
 					stmts.push(
 						env.DB
 							.prepare(
-								"INSERT INTO rota_roster (id, name, location, role, sort_order) VALUES (?, ?, ?, ?, ?)"
+								"INSERT INTO rota_roster (team_id, id, name, location, role, sort_order) VALUES (?, ?, ?, ?, ?, ?)"
 							)
-							.bind(m.id, m.name, m.location, m.role, idx)
+							.bind(teamId, m.id, m.name, m.location, m.role, idx)
 					);
 				});
 				stmts.push(
 					buildAuditInsert(env.DB, {
+						teamId,
 						actor: sessionUser.name,
 						actorRole: sessionUser.role,
 						monthKey: body.monthKey ?? "2026-12",
@@ -965,20 +1725,32 @@ export default {
 				return jsonResponse(request, allowedOrigin, { ok: true });
 			}
 
-			// PUT /api/months/:monthKey
 			const monthMatch = /^\/api\/months\/(\d{4}-\d{2})$/.exec(path);
 			if (monthMatch && request.method === "PUT") {
 				const monthKey = monthMatch[1];
 				const body = (await request.json()) as {
+					teamId?: string;
 					record?: MonthPayload;
 					audit?: AuditInput;
 				};
+				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team") ?? body.teamId);
+				const teamId = targetTeam.id;
+				if (!canWriteTeam(sessionUser, teamId)) {
+					return errorResponse(
+						request,
+						allowedOrigin,
+						`You do not have edit permission for team "${targetTeam.name}".`,
+						403
+					);
+				}
 				if (!body.record || typeof body.record !== "object") {
 					return errorResponse(request, allowedOrigin, "Valid month record required.", 400);
 				}
 				const existing = await env.DB
-					.prepare("SELECT first_published_at, first_published_by FROM rota_months WHERE month_key = ? LIMIT 1")
-					.bind(monthKey)
+					.prepare(
+						"SELECT first_published_at, first_published_by FROM rota_months WHERE team_id = ? AND month_key = ? LIMIT 1"
+					)
+					.bind(teamId, monthKey)
 					.first<{ first_published_at: string | null; first_published_by: string | null }>();
 
 				const rec = body.record;
@@ -1003,9 +1775,10 @@ export default {
 				const stmts: D1PreparedStatement[] = [
 					env.DB
 						.prepare(
-							"INSERT OR REPLACE INTO rota_months (month_key, year, month_index, is_published, first_published_at, first_published_by, published_at, published_by, updated_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+							"INSERT OR REPLACE INTO rota_months (team_id, month_key, year, month_index, is_published, first_published_at, first_published_by, published_at, published_by, updated_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 						)
 						.bind(
+							teamId,
 							monthKey,
 							rec.year,
 							rec.monthIndex,
@@ -1022,6 +1795,7 @@ export default {
 				if (body.audit?.action) {
 					stmts.push(
 						buildAuditInsert(env.DB, {
+							teamId,
 							actor: sessionUser.name,
 							actorRole: sessionUser.role,
 							monthKey: body.audit.monthKey || monthKey,
@@ -1037,12 +1811,24 @@ export default {
 				return jsonResponse(request, allowedOrigin, { ok: true, updatedAt: nowIso });
 			}
 
-			// DELETE /api/months/:monthKey
 			if (monthMatch && request.method === "DELETE") {
 				const monthKey = monthMatch[1];
+				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team"));
+				const teamId = targetTeam.id;
+				if (!canWriteTeam(sessionUser, teamId)) {
+					return errorResponse(
+						request,
+						allowedOrigin,
+						`You do not have edit permission for team "${targetTeam.name}".`,
+						403
+					);
+				}
 				await env.DB.batch([
-					env.DB.prepare("DELETE FROM rota_months WHERE month_key = ?").bind(monthKey),
+					env.DB
+						.prepare("DELETE FROM rota_months WHERE team_id = ? AND month_key = ?")
+						.bind(teamId, monthKey),
 					buildAuditInsert(env.DB, {
+						teamId,
 						actor: sessionUser.name,
 						actorRole: sessionUser.role,
 						monthKey,
@@ -1054,39 +1840,48 @@ export default {
 				return jsonResponse(request, allowedOrigin, { ok: true });
 			}
 
-			// POST /api/backup/import — full restore (Admin only)
+			// POST /api/backup/import — team-scoped full restore (Super Admin or Team Admin only)
 			if (path === "/api/backup/import" && request.method === "POST") {
-				if (sessionUser.role !== "admin") {
-					return errorResponse(request, allowedOrigin, "Only Sandeep (Admin) can import full JSON backups.", 403);
-				}
 				const body = (await request.json()) as {
+					teamId?: string;
 					roster?: RosterMemberPayload[];
 					months?: Record<string, MonthPayload>;
 				};
+				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team") ?? body.teamId);
+				const teamId = targetTeam.id;
+				if (!isTeamAdmin(sessionUser, teamId)) {
+					return errorResponse(
+						request,
+						allowedOrigin,
+						"Only Super Admin or Team Admin can import JSON backups.",
+						403
+					);
+				}
 				if (!Array.isArray(body.roster) || !body.months) {
 					return errorResponse(request, allowedOrigin, "Invalid backup payload.", 400);
 				}
 				const nowIso = new Date().toISOString();
 				const stmts: D1PreparedStatement[] = [
-					env.DB.prepare("DELETE FROM rota_roster"),
-					env.DB.prepare("DELETE FROM rota_months"),
+					env.DB.prepare("DELETE FROM rota_roster WHERE team_id = ?").bind(teamId),
+					env.DB.prepare("DELETE FROM rota_months WHERE team_id = ?").bind(teamId),
 				];
 				body.roster.forEach((m, idx) => {
 					stmts.push(
 						env.DB
 							.prepare(
-								"INSERT INTO rota_roster (id, name, location, role, sort_order) VALUES (?, ?, ?, ?, ?)"
+								"INSERT INTO rota_roster (team_id, id, name, location, role, sort_order) VALUES (?, ?, ?, ?, ?, ?)"
 							)
-							.bind(m.id, m.name, m.location, m.role, idx)
+							.bind(teamId, m.id, m.name, m.location, m.role, idx)
 					);
 				});
 				for (const [key, rec] of Object.entries(body.months)) {
 					stmts.push(
 						env.DB
 							.prepare(
-								"INSERT INTO rota_months (month_key, year, month_index, is_published, first_published_at, first_published_by, published_at, published_by, updated_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+								"INSERT INTO rota_months (team_id, month_key, year, month_index, is_published, first_published_at, first_published_by, published_at, published_by, updated_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 							)
 							.bind(
+								teamId,
 								key,
 								rec.year,
 								rec.monthIndex,
@@ -1102,6 +1897,7 @@ export default {
 				}
 				stmts.push(
 					buildAuditInsert(env.DB, {
+						teamId,
 						actor: sessionUser.name,
 						actorRole: sessionUser.role,
 						monthKey: "2026-12",

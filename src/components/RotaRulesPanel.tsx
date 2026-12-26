@@ -148,8 +148,9 @@ export const RotaRulesPanel: React.FC = () => {
           </div>
           <ul className="list-disc pl-4 space-y-1.5 leading-relaxed">
             <li>
-              <strong>Holiday Coverage Rule:</strong> Supports per-city (<code>Chennai</code>,{' '}
-              <code>Pune</code>, <code>Bangalore</code>) or <strong>All-Cities</strong> holidays.
+              <strong>Holiday Coverage Rule:</strong> Supports per-city (configured per team, e.g.{' '}
+              <code>Chennai</code>, <code>Pune</code>, <code>Bangalore</code>) or{' '}
+              <strong>All-Cities</strong> holidays.
               Non-holiday cities cover shifts first; holidays (<code>H</code>) are granted to
               unscheduled holiday-city DBAs <strong>only after</strong> all mandatory shift roles
               and headcounts are met. Any leave (<code>CL</code>/<code>FL</code>/<code>SL</code>/

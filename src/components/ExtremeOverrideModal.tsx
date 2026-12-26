@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Check, X } from 'lucide-react';
-import { LOCATION_BADGE_STYLES, ROLE_BADGE_STYLES, SHIFT_STYLES } from '../constants';
+import { ROLE_BADGE_STYLES, SHIFT_STYLES, getLocationBadgeStyle } from '../constants';
 import { ExtremeOverrideProposal } from '../types';
 
 interface ExtremeOverrideModalProps {
@@ -85,7 +85,7 @@ export const ExtremeOverrideModal: React.FC<ExtremeOverrideModalProps> = ({
                     <span className="text-slate-400">→</span>
                     <span className="font-semibold text-slate-800">{p.memberName}</span>
                     <span
-                      className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${LOCATION_BADGE_STYLES[p.memberLocation]}`}
+                      className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${getLocationBadgeStyle(p.memberLocation)}`}
                     >
                       {p.memberLocation}
                     </span>

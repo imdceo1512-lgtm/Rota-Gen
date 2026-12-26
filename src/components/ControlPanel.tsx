@@ -21,7 +21,7 @@ import {
   Unlock,
   CheckCircle2,
 } from 'lucide-react';
-import { LOCATIONS, LOCATION_BADGE_STYLES, MONTH_NAMES } from '../constants';
+import { LOCATIONS, MONTH_NAMES, getLocationBadgeStyle } from '../constants';
 import {
   HolidayMap,
   LeaveRequest,
@@ -58,6 +58,7 @@ function formatDateRangesSummary(dates: string[]): string {
 }
 
 interface ControlPanelProps {
+  locations?: string[];
   year: number;
   monthIndex: number;
   maxDateIso: string;
@@ -99,6 +100,7 @@ interface ControlPanelProps {
 const YEAR_OPTIONS = [2025, 2026, 2027, 2028, 2029];
 
 export const ControlPanel: React.FC<ControlPanelProps> = ({
+  locations,
   year,
   monthIndex,
   maxDateIso,
@@ -145,13 +147,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const monthMin = `${year}-${pad2(monthIndex + 1)}-01`;
   const monthMax = maxDateIso;
 
+  const activeLocations = locations && locations.length > 0 ? locations : LOCATIONS;
   // Local holiday picker state per city + All Locations
   const [allHolDate, setAllHolDate] = useState<string>('');
-  const [holInput, setHolInput] = useState<Record<Location, string>>({
-    Chennai: '',
-    Pune: '',
-    Bangalore: '',
-  });
+  const [holInput, setHolInput] = useState<Record<string, string>>({});
 
   // Local leave request form state
   const [leaveMemberId, setLeaveMemberId] = useState<string>(roster[0]?.id ?? '');
@@ -179,7 +178,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     setEditingLeaveId(null);
     setEditingCustomDates(null);
     setAllHolDate('');
-    setHolInput({ Chennai: '', Pune: '', Bangalore: '' });
+    setHolInput({});
     setGenFeedback(null);
     pendingGenSnapshotRef.current = null;
   }, [monthMin]);
@@ -341,8 +340,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
   const memberNameById = new Map(roster.map((m) => [m.id, m.name]));
 
-  const totalHolidays =
-    holidays.Chennai.length + holidays.Pune.length + holidays.Bangalore.length;
+  const totalHolidays = activeLocations.reduce(
+    (sum, loc) => sum + (holidays[loc]?.length ?? 0),
+    0
+  );
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
@@ -635,20 +636,20 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 onClick={handleAddAllHolidaysClick}
                 disabled={!allHolDate}
                 className="inline-flex h-7 items-center gap-1 rounded-md bg-orange-600 px-2 text-[11px] font-semibold text-white hover:bg-orange-700 disabled:opacity-40"
-                title="Add holiday to Chennai, Pune, and Bangalore at once"
+                title="Add holiday to all team cities at once"
               >
                 <Plus className="h-3.5 w-3.5" />
                 All
               </button>
             </div>
             <div className="space-y-3">
-              {LOCATIONS.map((loc) => {
-                const dates = holidays[loc];
+              {activeLocations.map((loc) => {
+                const dates = holidays[loc] ?? [];
                 return (
                   <div key={loc} className="space-y-1.5">
                     <div className="flex items-center gap-2">
                       <span
-                        className={`inline-flex w-20 justify-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${LOCATION_BADGE_STYLES[loc]}`}
+                        className={`inline-flex w-20 justify-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${getLocationBadgeStyle(loc, activeLocations)}`}
                       >
                         {loc}
                       </span>
@@ -656,7 +657,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                         type="date"
                         min={monthMin}
                         max={monthMax}
-                        value={holInput[loc]}
+                        value={holInput[loc] ?? ''}
                         onChange={(e) =>
                           setHolInput((prev) => ({ ...prev, [loc]: e.target.value }))
                         }
@@ -763,11 +764,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 <div className="flex flex-wrap items-center gap-2 rounded-md border border-purple-200 bg-purple-50/70 px-2.5 py-1.5 text-[11px]">
                   <span className="font-semibold text-purple-900">For Holiday Date:</span>
                   {Array.from(
-                    new Set([
-                      ...holidays.Chennai,
-                      ...holidays.Pune,
-                      ...holidays.Bangalore,
-                    ])
+                    new Set(Object.values(holidays).flat())
                   )
                     .sort()
                     .map((iso) => (
@@ -1030,9 +1027,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               )}
             </div>
             <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
-              {weekends.map((wk) => (
+              {weekends.map((wk, wkIdx) => (
                 <div
-                  key={wk.id}
+                  key={wk.id || wk.satDate || `wk-${wkIdx}`}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
                 >
                   <span className="text-xs font-semibold text-slate-800 min-w-[74px]">

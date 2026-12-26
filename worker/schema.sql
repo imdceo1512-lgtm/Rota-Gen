@@ -1,4 +1,4 @@
--- DB2 / Oracle DBA Shift Rota Generator — Cloudflare D1 Schema
+-- Multi-Team Shift Rota Generator — Cloudflare D1 Schema
 
 CREATE TABLE IF NOT EXISTS rota_app_meta (
   key TEXT PRIMARY KEY,
@@ -6,16 +6,31 @@ CREATE TABLE IF NOT EXISTS rota_app_meta (
   updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS rota_roster (
+CREATE TABLE IF NOT EXISTS rota_teams (
   id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  name TEXT NOT NULL,
+  locations TEXT NOT NULL,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  settings TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rota_roster (
+  team_id TEXT NOT NULL,
+  id TEXT NOT NULL,
   name TEXT NOT NULL,
   location TEXT NOT NULL,
   role TEXT NOT NULL,
-  sort_order INTEGER NOT NULL
+  sort_order INTEGER NOT NULL,
+  PRIMARY KEY (team_id, id)
 );
 
 CREATE TABLE IF NOT EXISTS rota_months (
-  month_key TEXT PRIMARY KEY,
+  team_id TEXT NOT NULL,
+  month_key TEXT NOT NULL,
   year INTEGER NOT NULL,
   month_index INTEGER NOT NULL,
   is_published INTEGER NOT NULL DEFAULT 0,
@@ -24,22 +39,26 @@ CREATE TABLE IF NOT EXISTS rota_months (
   published_at TEXT,
   published_by TEXT,
   updated_at TEXT NOT NULL,
-  payload TEXT NOT NULL
+  payload TEXT NOT NULL,
+  PRIMARY KEY (team_id, month_key)
 );
 
 CREATE TABLE IF NOT EXISTS rota_users (
   id TEXT PRIMARY KEY,
-  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  team_id TEXT,
+  name TEXT NOT NULL COLLATE NOCASE,
   pin_hash TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('admin', 'editor')),
+  role TEXT NOT NULL CHECK (role IN ('super_admin', 'admin', 'editor')),
   member_id TEXT,
   approved_by TEXT,
   approved_at TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  UNIQUE (team_id, name)
 );
 
 CREATE TABLE IF NOT EXISTS rota_access_requests (
   id TEXT PRIMARY KEY,
+  team_id TEXT NOT NULL,
   member_id TEXT,
   name TEXT NOT NULL,
   desired_pin_hash TEXT NOT NULL,
@@ -52,6 +71,7 @@ CREATE TABLE IF NOT EXISTS rota_access_requests (
 
 CREATE TABLE IF NOT EXISTS rota_audit_log (
   id TEXT PRIMARY KEY,
+  team_id TEXT NOT NULL,
   timestamp TEXT NOT NULL,
   actor TEXT NOT NULL,
   actor_role TEXT,
@@ -62,6 +82,6 @@ CREATE TABLE IF NOT EXISTS rota_audit_log (
   details TEXT
 );
 
-CREATE INDEX IF NOT EXISTS idx_rota_months_pub ON rota_months (is_published, month_key);
-CREATE INDEX IF NOT EXISTS idx_rota_requests_status ON rota_access_requests (status, requested_at);
-CREATE INDEX IF NOT EXISTS idx_rota_audit_ts ON rota_audit_log (timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_rota_months_pub ON rota_months (team_id, is_published, month_key);
+CREATE INDEX IF NOT EXISTS idx_rota_requests_status ON rota_access_requests (team_id, status, requested_at);
+CREATE INDEX IF NOT EXISTS idx_rota_audit_ts ON rota_audit_log (team_id, timestamp DESC);

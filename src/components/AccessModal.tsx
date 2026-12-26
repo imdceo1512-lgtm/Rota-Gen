@@ -17,6 +17,9 @@ import { AccessConfig, AdminUser, EditAccessRequest, TeamMember } from '../types
 interface AccessModalProps {
   isOpen: boolean;
   onClose: () => void;
+  teamId: string;
+  teamName: string;
+  teamAdminName?: string;
   roster: TeamMember[];
   accessConfig: AccessConfig;
   currentAdmin: AdminUser | null;
@@ -40,6 +43,9 @@ interface AccessModalProps {
 export const AccessModal: React.FC<AccessModalProps> = ({
   isOpen,
   onClose,
+  teamId,
+  teamName,
+  teamAdminName,
   roster,
   accessConfig,
   currentAdmin,
@@ -89,10 +95,22 @@ export const AccessModal: React.FC<AccessModalProps> = ({
 
   if (!isOpen) return null;
 
-  const isPrimaryAdmin =
-    currentAdmin?.role === 'admin' || currentAdmin?.name.trim().toLowerCase() === 'sandeep';
+  const approverLabel = teamAdminName || 'Team Admin';
+  const isSuperAdmin = currentAdmin?.role === 'super_admin';
+  const isTeamOrSuperAdmin = Boolean(
+    currentAdmin &&
+      (isSuperAdmin ||
+        (currentAdmin.role === 'admin' && (!currentAdmin.teamId || currentAdmin.teamId === teamId)))
+  );
+  const isCrossTeamSession = Boolean(
+    currentAdmin && !isSuperAdmin && currentAdmin.teamId && currentAdmin.teamId !== teamId
+  );
+  const isPrimaryAdmin = isTeamOrSuperAdmin;
   const requests = accessConfig.requests ?? [];
   const pendingRequests = requests.filter((r) => r.status === 'pending');
+
+  const roleDisplay = (r?: AdminUser['role']) =>
+    r === 'super_admin' ? 'Super Admin' : r === 'admin' ? 'Team Admin' : 'Approved Editor';
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -138,7 +156,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
     if (pendingRequests.some((r) => r.name.trim().toLowerCase() === finalName.toLowerCase())) {
       setReqFeedback({
         type: 'err',
-        text: `An access request for ${finalName} is already pending Sandeep's approval.`,
+        text: `An access request for ${finalName} is already pending ${approverLabel}'s approval.`,
       });
       return;
     }
@@ -164,7 +182,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
       setReqCustomName('');
       setReqFeedback({
         type: 'ok',
-        text: `Request sent for ${finalName}. It is now synced across devices — sign in once Sandeep approves it.`,
+        text: `Request sent for ${finalName}. It is now synced across devices — sign in once ${approverLabel} approves it.`,
       });
     } finally {
       setBusy(false);
@@ -288,17 +306,23 @@ export const AccessModal: React.FC<AccessModalProps> = ({
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
                 {!currentAdmin
-                  ? 'Editor Login & Access Request'
-                  : isPrimaryAdmin
-                  ? 'Admin Access Management (Sandeep)'
+                  ? `Login & Access · ${teamName}`
+                  : isSuperAdmin
+                  ? `Super Admin Access (${currentAdmin.name})`
+                  : isTeamOrSuperAdmin
+                  ? `Team Admin · ${currentAdmin.name} (${teamName})`
                   : `Editor Settings · ${currentAdmin.name}`}
               </h2>
               <p className="text-[11px] text-slate-500">
                 {!currentAdmin
-                  ? 'Cloud-synced users · Sandeep approves team requests'
-                  : isPrimaryAdmin
-                  ? 'Approve requests, manage editors & sync across all devices'
-                  : 'Authorized to edit rotas and update only your own password'}
+                  ? `Cloud-synced users · ${approverLabel} approves requests for ${teamName}`
+                  : isSuperAdmin
+                  ? `Super Admin across all teams · Managing ${teamName}`
+                  : isTeamOrSuperAdmin
+                  ? `Approve requests & manage editors inside ${teamName}`
+                  : isCrossTeamSession
+                  ? `Signed into another team — ${teamName} is Read-Only`
+                  : `Authorized to edit ${teamName} rotas and update only your own password`}
               </p>
             </div>
           </div>
@@ -362,7 +386,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                     >
                       {accessConfig.admins.map((a) => (
                         <option key={a.id} value={a.id}>
-                          {a.name} ({a.role === 'admin' ? 'Admin' : 'Approved Editor'})
+                          {a.name} ({roleDisplay(a.role)})
                         </option>
                       ))}
                     </select>
@@ -388,8 +412,9 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                     {error && <p className="mt-1.5 text-xs font-medium text-red-600">{error}</p>}
                   </div>
                   <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-                    Need edit access? Switch to <strong>Request Edit Access</strong> above. Once
-                    Sandeep approves your request, you can sign in from any device.
+                    Need edit access to <strong>{teamName}</strong>? Switch to{' '}
+                    <strong>Request Edit Access</strong> above. Once {approverLabel} approves your
+                    request, you can sign in from any device.
                   </div>
                   <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
                     <button
@@ -486,7 +511,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                       disabled={busy}
                       className="min-h-[42px] w-full rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
                     >
-                      {busy ? 'Submitting...' : 'Send Edit Access Request to Sandeep'}
+                      {busy ? 'Submitting...' : `Send Edit Access Request (${teamName})`}
                     </button>
                   </form>
 
@@ -515,7 +540,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                               {r.status === 'approved' && <CheckCircle2 className="h-3 w-3" />}
                               {r.status === 'rejected' && <XCircle className="h-3 w-3" />}
                               {r.status === 'pending'
-                                ? 'Pending Sandeep Approval'
+                                ? `Pending ${approverLabel} Approval`
                                 : r.status === 'approved'
                                 ? 'Approved'
                                 : 'Declined'}
@@ -535,7 +560,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                 <div>
                   <span className="font-bold">{currentAdmin.name}</span>{' '}
                   <span className="ml-1 rounded-full bg-emerald-700 px-2 py-0.5 text-[10px] font-semibold text-white">
-                    {isPrimaryAdmin ? 'Admin' : 'Approved Editor'}
+                    {roleDisplay(currentAdmin.role)}
                   </span>
                 </div>
                 <button
@@ -611,11 +636,17 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                 </div>
               </form>
 
-              {!isPrimaryAdmin ? (
+              {isCrossTeamSession ? (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-950">
+                  You are signed into your own team, so <strong>{teamName}</strong> opens in{' '}
+                  <strong>Read-Only</strong> mode. Switch back to your assigned team to edit, or
+                  sign out to log into {teamName}.
+                </div>
+              ) : !isPrimaryAdmin ? (
                 <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5 text-xs text-sky-900">
-                  You can generate, publish, and edit rotas as normal, and update only your own
-                  password. Only <strong>Sandeep (Admin)</strong> can approve requests or manage
-                  other editors.
+                  You can generate, publish, and edit <strong>{teamName}</strong> rotas and update
+                  only your own password. Only <strong>{approverLabel}</strong> or{' '}
+                  <strong>Super Admin</strong> can approve requests or manage editors for this team.
                 </div>
               ) : (
                 <>
@@ -695,7 +726,9 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                     </div>
                     <div className="space-y-2 max-h-48 overflow-y-auto">
                       {accessConfig.admins.map((a) => {
-                        const isSelfAdmin = a.role === 'admin';
+                        const isProtected =
+                          a.role === 'super_admin' ||
+                          (a.role === 'admin' && !isSuperAdmin);
                         const isResetting = resetTargetId === a.id;
                         return (
                           <div
@@ -709,16 +742,16 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                                 </span>
                                 <span
                                   className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                                    isSelfAdmin
+                                    a.role === 'super_admin' || a.role === 'admin'
                                       ? 'bg-emerald-100 text-emerald-800'
                                       : 'bg-indigo-100 text-indigo-800'
                                   }`}
                                 >
-                                  {isSelfAdmin ? 'Admin' : 'Editor'}
+                                  {roleDisplay(a.role)}
                                 </span>
                               </div>
                               <div className="flex items-center gap-1.5">
-                                {!isSelfAdmin && (
+                                {!isProtected && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -734,10 +767,12 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => handleRevoke(a.id, a.name)}
-                                  disabled={isSelfAdmin || busy}
+                                  disabled={isProtected || busy}
                                   className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-25"
                                   title={
-                                    isSelfAdmin ? 'Primary admin cannot be removed' : 'Revoke edit access'
+                                    isProtected
+                                      ? 'Super Admin / Team Admin cannot be removed here'
+                                      : 'Revoke edit access'
                                   }
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />

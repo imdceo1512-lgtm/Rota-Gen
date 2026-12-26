@@ -2,16 +2,19 @@ import React, { useState } from 'react';
 import { Pencil, Plus, Trash2, Users, X, Check, RotateCcw } from 'lucide-react';
 import {
   LOCATIONS,
-  LOCATION_BADGE_STYLES,
   ROLES,
   ROLE_BADGE_STYLES,
   SEED_ROSTER,
+  getLocationBadgeStyle,
 } from '../constants';
 import { Location, Role, TeamMember } from '../types';
 
 interface TeamManagerModalProps {
   isOpen: boolean;
   onClose: () => void;
+  teamName?: string;
+  locations?: string[];
+  showDefaultSeedButton?: boolean;
   roster: TeamMember[];
   onChangeRoster: (next: TeamMember[]) => void;
 }
@@ -19,19 +22,27 @@ interface TeamManagerModalProps {
 export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
   isOpen,
   onClose,
+  teamName,
+  locations,
+  showDefaultSeedButton = true,
   roster,
   onChangeRoster,
 }) => {
+  const activeLocations = locations && locations.length > 0 ? locations : LOCATIONS;
   const [newName, setNewName] = useState('');
-  const [newLocation, setNewLocation] = useState<Location>('Chennai');
+  const [newLocation, setNewLocation] = useState<Location>(activeLocations[0] ?? 'Chennai');
   const [newRole, setNewRole] = useState<Role>('Mid');
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
-  const [editLocation, setEditLocation] = useState<Location>('Chennai');
+  const [editLocation, setEditLocation] = useState<Location>(activeLocations[0] ?? 'Chennai');
   const [editRole, setEditRole] = useState<Role>('Mid');
 
   if (!isOpen) return null;
+
+  const validNewLocation = activeLocations.includes(newLocation)
+    ? newLocation
+    : activeLocations[0] ?? newLocation;
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,7 +51,7 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
     const nextMember: TeamMember = {
       id: `m-${Date.now()}`,
       name: trimmed,
-      location: newLocation,
+      location: validNewLocation,
       role: newRole,
     };
     onChangeRoster([...roster, nextMember]);
@@ -92,7 +103,9 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
               <Users className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-slate-900">Team Manager</h2>
+              <h2 className="text-base font-semibold text-slate-900">
+                Team Manager{teamName ? ` · ${teamName}` : ''}
+              </h2>
               <p className="text-xs text-slate-500">
                 {roster.length} members · Lead: {roleCounts.Lead} · SME: {roleCounts.SME} · Mid:{' '}
                 {roleCounts.Mid} · Junior: {roleCounts.Junior} · Sub Jr: {roleCounts['Sub Junior']} · New Joinee:{' '}
@@ -101,15 +114,17 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleResetSeed}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              title="Restore default 12 members"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Restore Default 12
-            </button>
+            {showDefaultSeedButton && (
+              <button
+                type="button"
+                onClick={handleResetSeed}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                title="Restore default 12 members"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Restore Default 12
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -142,11 +157,11 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
               Location
             </label>
             <select
-              value={newLocation}
+              value={validNewLocation}
               onChange={(e) => setNewLocation(e.target.value as Location)}
               className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600"
             >
-              {LOCATIONS.map((loc) => (
+              {activeLocations.map((loc) => (
                 <option key={loc} value={loc}>
                   {loc}
                 </option>
@@ -224,7 +239,7 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
                           onChange={(e) => setEditLocation(e.target.value as Location)}
                           className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                         >
-                          {LOCATIONS.map((loc) => (
+                          {Array.from(new Set([...activeLocations, editLocation])).map((loc) => (
                             <option key={loc} value={loc}>
                               {loc}
                             </option>
@@ -232,7 +247,7 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
                         </select>
                       ) : (
                         <span
-                          className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-medium ${LOCATION_BADGE_STYLES[m.location]}`}
+                          className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-medium ${getLocationBadgeStyle(m.location, activeLocations)}`}
                         >
                           {m.location}
                         </span>

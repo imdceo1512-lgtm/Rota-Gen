@@ -1,5 +1,23 @@
-export type Location = 'Chennai' | 'Pune' | 'Bangalore';
+export type Location = string;
 export type Role = 'Lead' | 'SME' | 'Mid' | 'Junior' | 'Sub Junior' | 'New Joinee';
+export type AdminRole = 'super_admin' | 'admin' | 'editor';
+
+export interface TeamConfig {
+  id: string;
+  slug: string;
+  name: string;
+  locations: string[];
+  isDefault: boolean;
+  sortOrder?: number;
+  defaultMorningHeadcount: 2 | 3;
+  defaultWeekendMode: WeekendMode;
+  defaultStandby: boolean;
+  memberCount?: number;
+  teamAdminName?: string;
+  latestPublishedMonthKey?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
 
 export type ShiftCode =
   | ''
@@ -56,11 +74,7 @@ export interface WeekendConfig {
   enableStandby: boolean;
 }
 
-export interface HolidayMap {
-  Chennai: string[]; // ISO YYYY-MM-DD
-  Pune: string[];
-  Bangalore: string[];
-}
+export type HolidayMap = Record<string, string[]>;
 
 export interface DayInfo {
   iso: string; // YYYY-MM-DD
@@ -225,9 +239,10 @@ export type AuditCategory =
 
 export interface AuditEntry {
   id: string;
+  teamId?: string;
   timestamp: string;
   actor: string;
-  actorRole?: 'admin' | 'editor';
+  actorRole?: AdminRole;
   monthKey: string;
   action: string;
   category?: AuditCategory;
@@ -237,9 +252,10 @@ export interface AuditEntry {
 
 export interface AdminUser {
   id: string;
+  teamId?: string;
   name: string;
   pin: string;
-  role?: 'admin' | 'editor';
+  role?: AdminRole;
   memberId?: string;
   approvedBy?: string;
   approvedAt?: string;
@@ -247,6 +263,7 @@ export interface AdminUser {
 
 export interface EditAccessRequest {
   id: string;
+  teamId?: string;
   memberId?: string;
   name: string;
   desiredPin: string;
@@ -258,7 +275,7 @@ export interface EditAccessRequest {
 }
 
 export interface AccessConfig {
-  /** Primary admin (Sandeep) + Sandeep-approved editors who can edit rotas & view audit logs */
+  /** Super Admin + Team Admin + approved Team Editors for the active team */
   admins: AdminUser[];
   requests?: EditAccessRequest[];
 }

@@ -1,6 +1,28 @@
-import { Location, Role, ShiftCode, TeamMember } from './types';
+import { HolidayMap, Location, Role, ShiftCode, TeamConfig, TeamMember } from './types';
 
-export const LOCATIONS: Location[] = ['Chennai', 'Pune', 'Bangalore'];
+export const DEFAULT_TEAM_ID = 'db2-oracle';
+export const DEFAULT_LOCATIONS: Location[] = ['Chennai', 'Pune', 'Bangalore'];
+export const LOCATIONS: Location[] = DEFAULT_LOCATIONS;
+
+export const DEFAULT_TEAM_CONFIG: TeamConfig = {
+  id: DEFAULT_TEAM_ID,
+  slug: DEFAULT_TEAM_ID,
+  name: 'DB2 / Oracle DBA',
+  locations: [...DEFAULT_LOCATIONS],
+  isDefault: true,
+  sortOrder: 0,
+  defaultMorningHeadcount: 2,
+  defaultWeekendMode: 'reduced',
+  defaultStandby: true,
+};
+
+export function createEmptyHolidayMap(locations: string[] = DEFAULT_LOCATIONS): HolidayMap {
+  const map: HolidayMap = {};
+  for (const loc of locations) {
+    map[loc] = [];
+  }
+  return map;
+}
 export const ROLES: Role[] = ['Lead', 'SME', 'Mid', 'Junior', 'Sub Junior', 'New Joinee'];
 
 export const MONTH_NAMES = [
@@ -223,8 +245,64 @@ export const ROLE_BADGE_STYLES: Record<Role, string> = {
   'New Joinee': 'bg-slate-100 text-slate-700 border-slate-300',
 };
 
-export const LOCATION_BADGE_STYLES: Record<Location, string> = {
+const FIXED_LOCATION_BADGE: Record<string, string> = {
   Chennai: 'bg-orange-50 text-orange-700 border-orange-200',
   Pune: 'bg-indigo-50 text-indigo-700 border-indigo-200',
   Bangalore: 'bg-cyan-50 text-cyan-700 border-cyan-200',
 };
+
+const LOCATION_BADGE_PALETTE = [
+  'bg-orange-50 text-orange-700 border-orange-200',
+  'bg-indigo-50 text-indigo-700 border-indigo-200',
+  'bg-cyan-50 text-cyan-700 border-cyan-200',
+  'bg-emerald-50 text-emerald-700 border-emerald-200',
+  'bg-rose-50 text-rose-700 border-rose-200',
+  'bg-amber-50 text-amber-700 border-amber-200',
+  'bg-violet-50 text-violet-700 border-violet-200',
+  'bg-teal-50 text-teal-700 border-teal-200',
+];
+
+const FIXED_LOCATION_DOT: Record<string, string> = {
+  Chennai: 'bg-orange-500',
+  Pune: 'bg-indigo-500',
+  Bangalore: 'bg-cyan-500',
+};
+
+const LOCATION_DOT_PALETTE = [
+  'bg-orange-500',
+  'bg-indigo-500',
+  'bg-cyan-500',
+  'bg-emerald-500',
+  'bg-rose-500',
+  'bg-amber-500',
+  'bg-violet-500',
+  'bg-teal-500',
+];
+
+function hashLocationIndex(loc: string, length: number): number {
+  let h = 0;
+  for (let i = 0; i < loc.length; i++) {
+    h = (h * 31 + loc.charCodeAt(i)) >>> 0;
+  }
+  return h % length;
+}
+
+export function getLocationBadgeStyle(location: string, teamLocations?: string[]): string {
+  if (FIXED_LOCATION_BADGE[location]) return FIXED_LOCATION_BADGE[location];
+  if (teamLocations && teamLocations.length > 0) {
+    const idx = teamLocations.indexOf(location);
+    if (idx >= 0) return LOCATION_BADGE_PALETTE[idx % LOCATION_BADGE_PALETTE.length];
+  }
+  return LOCATION_BADGE_PALETTE[hashLocationIndex(location, LOCATION_BADGE_PALETTE.length)];
+}
+
+export function getLocationDotClass(location: string, teamLocations?: string[]): string {
+  if (FIXED_LOCATION_DOT[location]) return FIXED_LOCATION_DOT[location];
+  if (teamLocations && teamLocations.length > 0) {
+    const idx = teamLocations.indexOf(location);
+    if (idx >= 0) return LOCATION_DOT_PALETTE[idx % LOCATION_DOT_PALETTE.length];
+  }
+  return LOCATION_DOT_PALETTE[hashLocationIndex(location, LOCATION_DOT_PALETTE.length)];
+}
+
+export const LOCATION_BADGE_STYLES: Record<string, string> = FIXED_LOCATION_BADGE;

@@ -15,6 +15,8 @@ import {
 import { formatShortDate } from './dateUtils';
 
 interface ExportArgs {
+  teamName?: string;
+  locations?: string[];
   year: number;
   monthIndex: number;
   roster: TeamMember[];
@@ -24,6 +26,14 @@ interface ExportArgs {
   holidayRefCells?: Record<string, Record<string, string>>;
   stats: MemberStats[];
   coverage: DayCoverage[];
+}
+
+function buildExportPrefix(teamName?: string): string {
+  const clean = (teamName ?? '')
+    .trim()
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return clean || 'DBA_Shift_Rota';
 }
 
 const THIN_BORDER = {
@@ -165,7 +175,8 @@ function styleTableHeader(ws: XLSX.WorkSheet, colCount: number, headerRowIndex =
 }
 
 export function exportToExcel(args: ExportArgs): void {
-  const { year, monthIndex, roster, days, grid, holidays, stats, coverage } = args;
+  const { teamName, locations, year, monthIndex, roster, days, grid, holidays, stats, coverage } = args;
+  const activeLocations = locations && locations.length > 0 ? locations : LOCATIONS;
   const monthName = MONTH_NAMES[monthIndex];
   const wb = XLSX.utils.book_new();
 
@@ -376,11 +387,11 @@ export function exportToExcel(args: ExportArgs): void {
   // Sheet 4: Holidays & Leave List (CL / FL / SL)
   const infoRows: (string | number)[][] = [
     ['Section', 'Location / Member', 'Type / Role', 'Dates'],
-    ...LOCATIONS.map((loc) => [
+    ...activeLocations.map((loc) => [
       'Holiday',
       loc,
       'City Holiday',
-      holidays[loc].length > 0 ? holidays[loc].map(formatShortDate).join(', ') : 'None',
+      (holidays[loc] ?? []).length > 0 ? (holidays[loc] ?? []).map(formatShortDate).join(', ') : 'None',
     ]),
     [],
     ...roster.flatMap((m) => {
@@ -398,11 +409,12 @@ export function exportToExcel(args: ExportArgs): void {
   wsInfo['!cols'] = [{ wch: 12 }, { wch: 20 }, { wch: 14 }, { wch: 50 }];
   XLSX.utils.book_append_sheet(wb, wsInfo, 'Holidays & Leaves');
 
-  XLSX.writeFile(wb, `DBA_Shift_Rota_${monthName}_${year}.xlsx`);
+  const prefix = buildExportPrefix(teamName);
+  XLSX.writeFile(wb, `${prefix}_${monthName}_${year}.xlsx`);
 }
 
 export function exportToCsv(args: ExportArgs): void {
-  const { year, monthIndex } = args;
+  const { teamName, year, monthIndex } = args;
   const monthName = MONTH_NAMES[monthIndex];
   const rows = buildRows(args);
   const csv = rows
@@ -423,7 +435,8 @@ export function exportToCsv(args: ExportArgs): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `DBA_Shift_Rota_${monthName}_${year}.csv`;
+  const prefix = buildExportPrefix(teamName);
+  a.download = `${prefix}_${monthName}_${year}.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

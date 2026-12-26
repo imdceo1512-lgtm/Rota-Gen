@@ -5,7 +5,9 @@ import {
   AuditEntry,
   EditAccessRequest,
   MonthRecord,
+  TeamConfig,
   TeamMember,
+  WeekendMode,
 } from '../types';
 
 export const CLOUD_API_BASE =
@@ -24,6 +26,8 @@ export interface CloudAuditInput {
 
 export interface CloudStateResponse {
   sessionUser: AdminUser | null;
+  teams: TeamConfig[];
+  activeTeam: TeamConfig;
   roster: TeamMember[];
   months: Record<string, MonthRecord>;
   accessConfig: AccessConfig;
@@ -89,23 +93,28 @@ async function apiRequest<T>(
   return payload as T;
 }
 
-export async function fetchCloudState(): Promise<CloudStateResponse> {
-  return apiRequest<CloudStateResponse>('/api/state');
+function teamQuery(teamSlugOrId?: string): string {
+  return teamSlugOrId ? `?team=${encodeURIComponent(teamSlugOrId)}` : '';
+}
+
+export async function fetchCloudState(teamSlugOrId?: string): Promise<CloudStateResponse> {
+  return apiRequest<CloudStateResponse>(`/api/state${teamQuery(teamSlugOrId)}`);
 }
 
 export async function bootstrapCloudState(
   roster: TeamMember[],
-  months: Record<string, MonthRecord>
+  months: Record<string, MonthRecord>,
+  teamId?: string
 ): Promise<void> {
-  await apiRequest('/api/bootstrap', {
+  await apiRequest(`/api/bootstrap${teamQuery(teamId)}`, {
     method: 'POST',
-    body: { roster, months },
+    body: { teamId, roster, months },
     skipAuth: true,
   });
 }
 
 export async function cloudLogin(
-  userIdOrName: { userId?: string; name?: string },
+  userIdOrName: { userId?: string; name?: string; teamId?: string },
   pin: string
 ): Promise<{ token: string; user: AdminUser }> {
   return apiRequest<{ token: string; user: AdminUser }>('/api/auth/login', {
@@ -116,9 +125,9 @@ export async function cloudLogin(
 }
 
 export async function cloudRequestEditAccess(
-  req: Omit<EditAccessRequest, 'id' | 'status' | 'requestedAt'> & { monthKey?: string }
+  req: Omit<EditAccessRequest, 'id' | 'status' | 'requestedAt'> & { monthKey?: string; teamId?: string }
 ): Promise<{ ok: boolean; id: string }> {
-  return apiRequest('/api/access/request', {
+  return apiRequest(`/api/access/request${teamQuery(req.teamId)}`, {
     method: 'POST',
     body: req,
     skipAuth: true,
@@ -127,21 +136,23 @@ export async function cloudRequestEditAccess(
 
 export async function cloudApproveAccessRequest(
   requestId: string,
-  monthKey: string
+  monthKey: string,
+  teamId?: string
 ): Promise<void> {
-  await apiRequest('/api/access/approve', {
+  await apiRequest(`/api/access/approve${teamQuery(teamId)}`, {
     method: 'POST',
-    body: { requestId, monthKey },
+    body: { teamId, requestId, monthKey },
   });
 }
 
 export async function cloudRejectAccessRequest(
   requestId: string,
-  monthKey: string
+  monthKey: string,
+  teamId?: string
 ): Promise<void> {
-  await apiRequest('/api/access/reject', {
+  await apiRequest(`/api/access/reject${teamQuery(teamId)}`, {
     method: 'POST',
-    body: { requestId, monthKey },
+    body: { teamId, requestId, monthKey },
   });
 }
 
@@ -149,73 +160,136 @@ export async function cloudGrantEditor(
   name: string,
   pin: string,
   memberId: string | undefined,
-  monthKey: string
+  monthKey: string,
+  teamId?: string
 ): Promise<void> {
-  await apiRequest('/api/access/grant', {
+  await apiRequest(`/api/access/grant${teamQuery(teamId)}`, {
     method: 'POST',
-    body: { name, pin, memberId, monthKey },
+    body: { teamId, name, pin, memberId, monthKey },
   });
 }
 
-export async function cloudRevokeEditor(userId: string, monthKey: string): Promise<void> {
-  await apiRequest('/api/access/revoke', {
+export async function cloudRevokeEditor(
+  userId: string,
+  monthKey: string,
+  teamId?: string
+): Promise<void> {
+  await apiRequest(`/api/access/revoke${teamQuery(teamId)}`, {
     method: 'POST',
-    body: { userId, monthKey },
+    body: { teamId, userId, monthKey },
   });
 }
 
 export async function cloudResetEditorPin(
   userId: string,
   newPin: string,
-  monthKey: string
+  monthKey: string,
+  teamId?: string
 ): Promise<void> {
-  await apiRequest('/api/access/reset-pin', {
+  await apiRequest(`/api/access/reset-pin${teamQuery(teamId)}`, {
     method: 'POST',
-    body: { userId, newPin, monthKey },
+    body: { teamId, userId, newPin, monthKey },
   });
 }
 
 export async function cloudChangeOwnPassword(
   currentPin: string,
   nextPin: string,
-  monthKey: string
+  monthKey: string,
+  teamId?: string
 ): Promise<void> {
-  await apiRequest('/api/access/password', {
+  await apiRequest(`/api/access/password${teamQuery(teamId)}`, {
     method: 'POST',
-    body: { currentPin, nextPin, monthKey },
+    body: { teamId, currentPin, nextPin, monthKey },
   });
 }
 
-export async function cloudSaveRoster(roster: TeamMember[], monthKey: string): Promise<void> {
-  await apiRequest('/api/roster', {
+export async function cloudSaveRoster(
+  roster: TeamMember[],
+  monthKey: string,
+  teamId?: string
+): Promise<void> {
+  await apiRequest(`/api/roster${teamQuery(teamId)}`, {
     method: 'PUT',
-    body: { roster, monthKey },
+    body: { teamId, roster, monthKey },
   });
 }
 
 export async function cloudSaveMonth(
   monthKey: string,
   record: MonthRecord,
-  audit?: CloudAuditInput
+  audit?: CloudAuditInput,
+  teamId?: string
 ): Promise<void> {
-  await apiRequest(`/api/months/${encodeURIComponent(monthKey)}`, {
+  await apiRequest(`/api/months/${encodeURIComponent(monthKey)}${teamQuery(teamId)}`, {
     method: 'PUT',
-    body: { record, audit },
+    body: { teamId, record, audit },
   });
 }
 
-export async function cloudDeleteMonth(monthKey: string): Promise<void> {
-  await apiRequest(`/api/months/${encodeURIComponent(monthKey)}`, {
+export async function cloudDeleteMonth(monthKey: string, teamId?: string): Promise<void> {
+  await apiRequest(`/api/months/${encodeURIComponent(monthKey)}${teamQuery(teamId)}`, {
     method: 'DELETE',
   });
 }
 
 export async function cloudImportBackup(
   roster: TeamMember[],
-  months: Record<string, MonthRecord>
+  months: Record<string, MonthRecord>,
+  teamId?: string
 ): Promise<void> {
-  await apiRequest('/api/backup/import', {
+  await apiRequest(`/api/backup/import${teamQuery(teamId)}`, {
     method: 'POST',
-    body: { roster, months },
+    body: { teamId, roster, months },
+  });
+}
+
+export async function cloudCreateTeam(input: {
+  name: string;
+  slug?: string;
+  locations: string[];
+  defaultMorningHeadcount?: 2 | 3;
+  defaultWeekendMode?: WeekendMode;
+  defaultStandby?: boolean;
+  adminName?: string;
+  adminPin?: string;
+  makeDefault?: boolean;
+}): Promise<{ ok: boolean; team: TeamConfig | null }> {
+  return apiRequest('/api/teams', {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export async function cloudUpdateTeam(
+  teamId: string,
+  patch: {
+    name?: string;
+    locations?: string[];
+    defaultMorningHeadcount?: 2 | 3;
+    defaultWeekendMode?: WeekendMode;
+    defaultStandby?: boolean;
+    makeDefault?: boolean;
+  }
+): Promise<void> {
+  await apiRequest(`/api/teams/${encodeURIComponent(teamId)}`, {
+    method: 'PUT',
+    body: patch,
+  });
+}
+
+export async function cloudAssignTeamAdmin(
+  teamId: string,
+  input: { userId?: string; name?: string; pin?: string; memberId?: string }
+): Promise<void> {
+  await apiRequest(`/api/teams/${encodeURIComponent(teamId)}/assign-admin`, {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export async function cloudDeleteTeam(teamId: string): Promise<void> {
+  await apiRequest(`/api/teams/${encodeURIComponent(teamId)}`, {
+    method: 'DELETE',
   });
 }

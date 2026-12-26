@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
+  Building2,
   CalendarRange,
   CheckCircle2,
+  ChevronDown,
   Cloud,
   CloudOff,
   Database,
@@ -11,6 +13,7 @@ import {
   LayoutGrid,
   List,
   Lock,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Users,
@@ -22,12 +25,19 @@ import { EmergencyUnpublishModal } from './components/EmergencyUnpublishModal';
 import { ExtremeOverrideModal } from './components/ExtremeOverrideModal';
 import { FairnessSummaryTable } from './components/FairnessSummaryTable';
 import { HistoryView } from './components/HistoryView';
+import { ManageTeamsModal } from './components/ManageTeamsModal';
 import { RotaGridTable } from './components/RotaGridTable';
 import { RotaRulesPanel } from './components/RotaRulesPanel';
 import { ShiftLegend } from './components/ShiftLegend';
 import { TeamManagerModal } from './components/TeamManagerModal';
 import { ViewerDashboard } from './components/ViewerDashboard';
-import { MONTH_NAMES } from './constants';
+import {
+  DEFAULT_LOCATIONS,
+  DEFAULT_TEAM_CONFIG,
+  DEFAULT_TEAM_ID,
+  MONTH_NAMES,
+  createEmptyHolidayMap,
+} from './constants';
 import { computeCarryOver } from './engine/carryOver';
 import { generateRota } from './engine/scheduler';
 import {
@@ -38,20 +48,22 @@ import {
 } from './engine/stats';
 import {
   AccessConfig,
+  AdminRole,
   AdminUser,
   AuditCategory,
   AuditEntry,
   EditAccessRequest,
   ExtremeOverrideProposal,
-  HolidayMap,
   LeaveRequest,
   Location,
   MonthRecord,
   RotaGrid,
   RotaMetadata,
   ShiftCode,
+  TeamConfig,
   TeamMember,
   WeekendConfig,
+  WeekendMode,
 } from './types';
 import {
   addDaysIso,
@@ -68,8 +80,11 @@ import {
 import {
   bootstrapCloudState,
   cloudApproveAccessRequest,
+  cloudAssignTeamAdmin,
   cloudChangeOwnPassword,
+  cloudCreateTeam,
   cloudDeleteMonth,
+  cloudDeleteTeam,
   cloudGrantEditor,
   cloudImportBackup,
   cloudLogin,
@@ -79,6 +94,7 @@ import {
   cloudRevokeEditor,
   cloudSaveMonth,
   cloudSaveRoster,
+  cloudUpdateTeam,
   fetchCloudState,
   loadSessionToken,
   saveSessionToken,
@@ -89,11 +105,13 @@ import {
   loadAuditLog,
   loadMonthRecords,
   loadRoster,
+  loadTeamsConfig,
   normalizeAccessConfig,
   saveAccessConfig,
   saveAuditLog,
   saveMonthRecords,
   saveRoster,
+  saveTeamsConfig,
   toMonthKey,
 } from './utils/storage';
 
@@ -118,17 +136,44 @@ function buildEmptyGrid(roster: TeamMember[], year: number, monthIndex: number):
   return grid;
 }
 
+function getInitialTeamParam(): string {
+  try {
+    return new URLSearchParams(window.location.search).get('team')?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function setTeamUrlParam(slug: string): void {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('team', slug);
+    window.history.replaceState(null, '', url.toString());
+  } catch {
+    // Ignore history restrictions gracefully
+  }
+}
+
 function createInitialRecord(
   year: number,
   monthIndex: number,
   roster: TeamMember[],
   preGenerate = false,
-  prevMonthRecord?: MonthRecord | null
+  prevMonthRecord?: MonthRecord | null,
+  teamConfig?: TeamConfig
 ): MonthRecord {
   const days = getExtendedMonthDays(year, monthIndex);
-  const holidays: HolidayMap = { Chennai: [], Pune: [], Bangalore: [] };
+  const teamLocations = teamConfig?.locations ?? DEFAULT_LOCATIONS;
+  const holidays = createEmptyHolidayMap(teamLocations);
   const leaveRequests: LeaveRequest[] = [];
-  let weekends = buildWeekendsForMonth(year, monthIndex);
+  const defaultMorning = teamConfig?.defaultMorningHeadcount ?? 2;
+  const defaultMode = teamConfig?.defaultWeekendMode ?? 'reduced';
+  const defaultStandby = teamConfig?.defaultStandby ?? true;
+  let weekends = buildWeekendsForMonth(year, monthIndex).map((wk) => ({
+    ...wk,
+    mode: defaultMode,
+    enableStandby: defaultStandby,
+  }));
 
   if (preGenerate) {
     const out = generateRota({
@@ -137,13 +182,13 @@ function createInitialRecord(
       holidays,
       leaveRequests,
       weekends,
-      morningHeadcount: 2,
+      morningHeadcount: defaultMorning,
     });
     return {
       monthKey: toMonthKey(year, monthIndex),
       year,
       monthIndex,
-      morningHeadcount: 2,
+      morningHeadcount: defaultMorning,
       rosterSnapshot: roster.map((m) => ({ ...m })),
       holidays,
       leaveRequests,
@@ -205,7 +250,7 @@ function createInitialRecord(
     monthKey: toMonthKey(year, monthIndex),
     year,
     monthIndex,
-    morningHeadcount: 2,
+    morningHeadcount: defaultMorning,
     holidays,
     leaveRequests,
     weekends,
@@ -217,14 +262,32 @@ function createInitialRecord(
 }
 
 export function App() {
-  const [roster, setRoster] = useState<TeamMember[]>(() => loadRoster());
-  const [accessConfig, setAccessConfig] = useState<AccessConfig>(() => loadAccessConfig());
-  const [auditLog, setAuditLog] = useState<AuditEntry[]>(() => loadAuditLog());
+  const [teams, setTeams] = useState<TeamConfig[]>(() => loadTeamsConfig());
+  const [selectedTeamKey, setSelectedTeamKey] = useState<string>(() => getInitialTeamParam());
+  const activeTeam = useMemo(() => {
+    if (selectedTeamKey) {
+      const match = teams.find(
+        (t) =>
+          t.slug.toLowerCase() === selectedTeamKey.toLowerCase() || t.id === selectedTeamKey
+      );
+      if (match) return match;
+    }
+    return teams.find((t) => t.isDefault) ?? teams[0] ?? DEFAULT_TEAM_CONFIG;
+  }, [teams, selectedTeamKey]);
+
+  const initialCacheTeamId = activeTeam.id;
+  const [roster, setRoster] = useState<TeamMember[]>(() => loadRoster(initialCacheTeamId));
+  const [accessConfig, setAccessConfig] = useState<AccessConfig>(() =>
+    loadAccessConfig(initialCacheTeamId)
+  );
+  const [auditLog, setAuditLog] = useState<AuditEntry[]>(() => loadAuditLog(initialCacheTeamId));
 
   // Default to Viewer mode
   const [currentAdmin, setCurrentAdmin] = useState<AdminUser | null>(null);
   const [isAccessModalOpen, setIsAccessModalOpen] = useState(false);
   const [isTeamModalOpen, setIsTeamModalOpen] = useState(false);
+  const [isManageTeamsModalOpen, setIsManageTeamsModalOpen] = useState(false);
+  const [isTeamMenuOpen, setIsTeamMenuOpen] = useState(false);
   const [isForceUnpublishOpen, setIsForceUnpublishOpen] = useState(false);
   const [editLockedNotice, setEditLockedNotice] = useState(false);
   const [gridViewMode, setGridViewMode] = useState<'grid' | 'cards'>(() =>
@@ -240,10 +303,16 @@ export function App() {
   );
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const inFlightWritesRef = useRef(0);
+  const syncSeqRef = useRef(0);
   const isEditModeRef = useRef(false);
+  const teamMenuRef = useRef<HTMLDivElement | null>(null);
+  const activeTeamRef = useRef(activeTeam);
+  activeTeamRef.current = activeTeam;
+  const selectedTeamKeyRef = useRef(selectedTeamKey);
+  selectedTeamKeyRef.current = selectedTeamKey;
 
   const [allRecords, setAllRecords] = useState<Record<string, MonthRecord>>(() =>
-    loadMonthRecords()
+    loadMonthRecords(initialCacheTeamId)
   );
 
   const [activeTab, setActiveTab] = useState<'grid' | 'fairness' | 'history' | 'rules'>('grid');
@@ -266,6 +335,24 @@ export function App() {
     isEditModeRef.current = isEditMode;
   }, [isEditMode]);
 
+  useEffect(() => {
+    if (!isTeamMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (teamMenuRef.current && !teamMenuRef.current.contains(e.target as Node)) {
+        setIsTeamMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsTeamMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [isTeamMenuOpen]);
+
   const handleAuthRevoked = useCallback(() => {
     saveSessionToken(null);
     setCurrentAdmin(null);
@@ -274,19 +361,29 @@ export function App() {
     setDraftGrid(null);
     setBufferedEdits([]);
     setIsForceUnpublishOpen(false);
+    setIsManageTeamsModalOpen(false);
     setEditLockedNotice(false);
     setSyncNotice('Session expired or revoked — returned to Viewer mode.');
   }, []);
 
   const syncFromCloud = useCallback(
-    async (quiet = true) => {
+    async (quiet = true, teamOverride?: string) => {
       if (inFlightWritesRef.current > 0) return;
       if (!quiet) setSyncState('syncing');
+      const targetTeamParam =
+        teamOverride ?? (selectedTeamKeyRef.current || activeTeamRef.current.slug);
+      const seq = ++syncSeqRef.current;
       try {
-        let state = await fetchCloudState();
-        if (state.roster.length === 0 && Object.keys(state.months).length === 0) {
-          const fallbackRoster = loadRoster();
-          const localMonths = loadMonthRecords();
+        let state = await fetchCloudState(targetTeamParam || undefined);
+        if (seq !== syncSeqRef.current) return;
+
+        if (
+          state.activeTeam.id === DEFAULT_TEAM_ID &&
+          state.roster.length === 0 &&
+          Object.keys(state.months).length === 0
+        ) {
+          const fallbackRoster = loadRoster(DEFAULT_TEAM_ID);
+          const localMonths = loadMonthRecords(DEFAULT_TEAM_ID);
           const now = new Date();
           const initY = now.getFullYear();
           const initM = now.getMonth();
@@ -295,16 +392,32 @@ export function App() {
             Object.keys(localMonths).length > 0
               ? localMonths
               : {
-                  [initKey]: createInitialRecord(initY, initM, fallbackRoster, false, null),
+                  [initKey]: createInitialRecord(
+                    initY,
+                    initM,
+                    fallbackRoster,
+                    false,
+                    null,
+                    state.activeTeam
+                  ),
                 };
-          await bootstrapCloudState(fallbackRoster, fallbackMonths);
-          state = await fetchCloudState();
+          await bootstrapCloudState(fallbackRoster, fallbackMonths, DEFAULT_TEAM_ID);
+          if (seq !== syncSeqRef.current) return;
+          state = await fetchCloudState(targetTeamParam || undefined);
+          if (seq !== syncSeqRef.current) return;
         }
         if (inFlightWritesRef.current > 0) return;
 
-        if (state.roster.length > 0) {
-          setRoster(state.roster);
+        if (Array.isArray(state.teams) && state.teams.length > 0) {
+          setTeams(state.teams);
+          saveTeamsConfig(state.teams);
         }
+        if (state.activeTeam) {
+          setSelectedTeamKey(state.activeTeam.slug);
+          selectedTeamKeyRef.current = state.activeTeam.slug;
+          activeTeamRef.current = state.activeTeam;
+        }
+        setRoster(state.roster);
         setAccessConfig(normalizeAccessConfig(state.accessConfig));
         setAuditLog(state.auditLog);
         setAllRecords(state.months);
@@ -320,7 +433,9 @@ export function App() {
         setSyncState('synced');
         setSyncNotice(null);
       } catch {
-        setSyncState('offline');
+        if (seq === syncSeqRef.current) {
+          setSyncState('offline');
+        }
       }
     },
     [handleAuthRevoked]
@@ -351,29 +466,41 @@ export function App() {
     };
   }, [syncFromCloud]);
 
-  // Debounced localStorage writes to eliminate typing/clicking lag (viewers cache published only)
+  const isSuperAdmin = currentAdmin?.role === 'super_admin';
+  const canEditCurrentTeam = Boolean(
+    currentAdmin &&
+      (isSuperAdmin || !currentAdmin.teamId || currentAdmin.teamId === activeTeam.id)
+  );
+  const isTeamAdminForCurrent = Boolean(
+    currentAdmin &&
+      (isSuperAdmin ||
+        (currentAdmin.role === 'admin' &&
+          (!currentAdmin.teamId || currentAdmin.teamId === activeTeam.id)))
+  );
+
+  // Debounced localStorage writes scoped per team (viewers / cross-team views cache published only)
   useEffect(() => {
-    const t = window.setTimeout(() => saveRoster(roster), 200);
+    const t = window.setTimeout(() => saveRoster(roster, activeTeam.id), 200);
     return () => window.clearTimeout(t);
-  }, [roster]);
+  }, [roster, activeTeam.id]);
 
   useEffect(() => {
-    const toPersist = currentAdmin
+    const toPersist = canEditCurrentTeam
       ? allRecords
       : Object.fromEntries(Object.entries(allRecords).filter(([, rec]) => Boolean(rec.isPublished)));
-    const t = window.setTimeout(() => saveMonthRecords(toPersist), 250);
+    const t = window.setTimeout(() => saveMonthRecords(toPersist, activeTeam.id), 250);
     return () => window.clearTimeout(t);
-  }, [allRecords, currentAdmin]);
+  }, [allRecords, canEditCurrentTeam, activeTeam.id]);
 
   useEffect(() => {
-    const t = window.setTimeout(() => saveAccessConfig(accessConfig), 200);
+    const t = window.setTimeout(() => saveAccessConfig(accessConfig, activeTeam.id), 200);
     return () => window.clearTimeout(t);
-  }, [accessConfig]);
+  }, [accessConfig, activeTeam.id]);
 
   useEffect(() => {
-    const t = window.setTimeout(() => saveAuditLog(auditLog), 200);
+    const t = window.setTimeout(() => saveAuditLog(auditLog, activeTeam.id), 200);
     return () => window.clearTimeout(t);
-  }, [auditLog]);
+  }, [auditLog, activeTeam.id]);
 
   useEffect(() => {
     if (!editLockedNotice) return;
@@ -405,18 +532,17 @@ export function App() {
       isPostPublish?: boolean;
       details?: string[];
       actorOverride?: string;
-      actorRoleOverride?: 'admin' | 'editor';
+      actorRoleOverride?: AdminRole;
     }
   ) => {
     const rec = allRecords[targetMonthKey];
     const postPublish = Boolean(rec?.firstPublishedAt || rec?.isPublished);
     const actor = opts?.actorOverride ?? currentAdmin?.name ?? 'Editor';
-    const actorRole =
-      opts?.actorRoleOverride ??
-      (currentAdmin ? (currentAdmin.role === 'admin' ? 'admin' : 'editor') : undefined);
+    const actorRole = opts?.actorRoleOverride ?? currentAdmin?.role;
     setAuditLog((prev) => [
       {
         id: `au-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        teamId: activeTeam.id,
         timestamp: new Date().toISOString(),
         actor,
         actorRole,
@@ -438,9 +564,16 @@ export function App() {
   const activeRecord: MonthRecord = useMemo(() => {
     return (
       allRecords[currentMonthKey] ??
-      createInitialRecord(year, monthIndex, roster, false, allRecords[prevMonthKey] ?? null)
+      createInitialRecord(
+        year,
+        monthIndex,
+        roster,
+        false,
+        allRecords[prevMonthKey] ?? null,
+        activeTeam
+      )
     );
-  }, [allRecords, currentMonthKey, prevMonthKey, year, monthIndex, roster]);
+  }, [allRecords, currentMonthKey, prevMonthKey, year, monthIndex, roster, activeTeam]);
 
   const persistMonthToCloud = async (
     targetMonthKey: string,
@@ -448,14 +581,17 @@ export function App() {
     audit?: CloudAuditInput
   ) => {
     if (!loadSessionToken()) return;
+    const teamId = activeTeamRef.current.id;
     inFlightWritesRef.current += 1;
     setSyncState('syncing');
     try {
-      await cloudSaveMonth(targetMonthKey, record, audit);
+      await cloudSaveMonth(targetMonthKey, record, audit, teamId);
       setSyncState('synced');
       if (audit) {
-        const refreshed = await fetchCloudState();
-        setAuditLog(refreshed.auditLog);
+        const refreshed = await fetchCloudState(teamId);
+        if (refreshed.activeTeam.id === activeTeamRef.current.id) {
+          setAuditLog(refreshed.auditLog);
+        }
       }
     } catch (err) {
       const status = (err as { status?: number })?.status;
@@ -486,7 +622,14 @@ export function App() {
     const prevKey = toMonthKey(prevMonthDt.getFullYear(), prevMonthDt.getMonth());
     const existing =
       prevMap[currentMonthKey] ??
-      createInitialRecord(year, monthIndex, rosterRef.current, false, prevMap[prevKey] ?? null);
+      createInitialRecord(
+        year,
+        monthIndex,
+        rosterRef.current,
+        false,
+        prevMap[prevKey] ?? null,
+        activeTeamRef.current
+      );
     const updatedRec: MonthRecord = {
       ...updater(existing),
       updatedAt: new Date().toISOString(),
@@ -625,15 +768,16 @@ export function App() {
   };
 
   const handleAddHoliday = (location: Location, dateIso: string) => {
-    if (activeRecord.isPublished) return;
+    if (activeRecord.isPublished || !canEditCurrentTeam) return;
     updateActiveRecord(
       (rec) => {
-        if (rec.holidays[location].includes(dateIso)) return rec;
+        const existingLoc = rec.holidays[location] ?? [];
+        if (existingLoc.includes(dateIso)) return rec;
         return {
           ...rec,
           holidays: {
             ...rec.holidays,
-            [location]: [...rec.holidays[location], dateIso].sort(),
+            [location]: [...existingLoc, dateIso].sort(),
           },
         };
       },
@@ -642,18 +786,19 @@ export function App() {
   };
 
   const handleAddHolidayAll = (dateIso: string) => {
-    if (activeRecord.isPublished) return;
+    if (activeRecord.isPublished || !canEditCurrentTeam) return;
     updateActiveRecord(
       (rec) => {
-        const addUnique = (arr: string[]) =>
-          arr.includes(dateIso) ? arr : [...arr, dateIso].sort();
+        const nextHolidays: Record<string, string[]> = { ...rec.holidays };
+        for (const loc of activeTeam.locations) {
+          const prevList = rec.holidays[loc] ?? [];
+          nextHolidays[loc] = prevList.includes(dateIso)
+            ? prevList
+            : [...prevList, dateIso].sort();
+        }
         return {
           ...rec,
-          holidays: {
-            Chennai: addUnique(rec.holidays.Chennai),
-            Pune: addUnique(rec.holidays.Pune),
-            Bangalore: addUnique(rec.holidays.Bangalore),
-          },
+          holidays: nextHolidays,
         };
       },
       { action: `Added ALL-location holiday on ${dateIso}` }
@@ -661,13 +806,13 @@ export function App() {
   };
 
   const handleRemoveHoliday = (location: Location, dateIso: string) => {
-    if (activeRecord.isPublished) return;
+    if (activeRecord.isPublished || !canEditCurrentTeam) return;
     updateActiveRecord(
       (rec) => ({
         ...rec,
         holidays: {
           ...rec.holidays,
-          [location]: rec.holidays[location].filter((d) => d !== dateIso),
+          [location]: (rec.holidays[location] ?? []).filter((d) => d !== dateIso),
         },
       }),
       { action: `Removed ${location} holiday on ${dateIso}` }
@@ -944,15 +1089,23 @@ export function App() {
   };
 
   const handleReset = () => {
-    if (activeRecord.isPublished) return;
+    if (activeRecord.isPublished || !canEditCurrentTeam) return;
     updateActiveRecord(
-      () => createInitialRecord(year, monthIndex, roster, false, allRecords[prevMonthKey] ?? null),
+      () =>
+        createInitialRecord(
+          year,
+          monthIndex,
+          roster,
+          false,
+          allRecords[prevMonthKey] ?? null,
+          activeTeam
+        ),
       { action: `Reset draft for ${MONTH_NAMES[monthIndex]} ${year} (spillover preserved)` }
     );
   };
 
   const handleToggleEditMode = () => {
-    if (!isAdmin || !activeRecord.hasGenerated) return;
+    if (!canEditCurrentTeam || !activeRecord.hasGenerated) return;
     const clonedGrid: RotaGrid = {};
     const clonedRedeemed: Record<string, Record<string, boolean>> = {};
     const clonedHolRef: Record<string, Record<string, string>> = {};
@@ -970,7 +1123,7 @@ export function App() {
   };
 
   const handleSaveManualEdits = () => {
-    if (!isAdmin || !draftGrid) return;
+    if (!canEditCurrentTeam || !draftGrid) return;
     const memberById = new Map(roster.map((m) => [m.id, m.name]));
     const origGrid = activeRecord.grid;
     const origRedeemed = activeRecord.metadata?.redeemedCOCells ?? {};
@@ -1071,7 +1224,7 @@ export function App() {
     redeemPCO = false,
     holidayRefDate?: string
   ) => {
-    if (!currentAdmin || !isEditMode || !draftGrid) return;
+    if (!canEditCurrentTeam || !isEditMode || !draftGrid) return;
     const prevCode = draftGrid[memberId]?.[dateIso] ?? '';
     const prevRedeemed = Boolean(draftRedeemedCO[memberId]?.[dateIso]);
     const prevHolRef = draftHolidayRef[memberId]?.[dateIso];
@@ -1116,6 +1269,7 @@ export function App() {
   };
 
   const handleDeleteMonth = (monthKey: string) => {
+    if (!canEditCurrentTeam) return;
     setAllRecords((prev) => {
       const next = { ...prev };
       delete next[monthKey];
@@ -1124,7 +1278,7 @@ export function App() {
     appendAudit(`Deleted saved month ${monthKey}`, monthKey);
     if (loadSessionToken()) {
       inFlightWritesRef.current += 1;
-      void cloudDeleteMonth(monthKey)
+      void cloudDeleteMonth(monthKey, activeTeam.id)
         .then(() => syncFromCloud(true))
         .catch(() => {})
         .finally(() => {
@@ -1135,6 +1289,8 @@ export function App() {
 
   const handleExportExcel = () => {
     exportToExcel({
+      teamName: activeTeam.name,
+      locations: activeTeam.locations,
       year,
       monthIndex,
       roster,
@@ -1150,6 +1306,8 @@ export function App() {
 
   const handleExportCsv = () => {
     exportToCsv({
+      teamName: activeTeam.name,
+      locations: activeTeam.locations,
       year,
       monthIndex,
       roster,
@@ -1173,7 +1331,7 @@ export function App() {
       const text = await file.text();
       const parsed = parseBackupJson(text);
       if (loadSessionToken()) {
-        await cloudImportBackup(parsed.roster, parsed.months);
+        await cloudImportBackup(parsed.roster, parsed.months, activeTeam.id);
         await syncFromCloud(false);
         return;
       }
@@ -1192,6 +1350,7 @@ export function App() {
   };
 
   const handleRosterChange = (nextRoster: TeamMember[]) => {
+    if (!canEditCurrentTeam) return;
     setRoster(nextRoster);
     if (currentAdmin) {
       appendAudit(`Updated team roster (${nextRoster.length} members)`, currentMonthKey, {
@@ -1200,7 +1359,7 @@ export function App() {
       if (loadSessionToken()) {
         inFlightWritesRef.current += 1;
         setSyncState('syncing');
-        void cloudSaveRoster(nextRoster, currentMonthKey)
+        void cloudSaveRoster(nextRoster, currentMonthKey, activeTeam.id)
           .then(() => syncFromCloud(true))
           .catch((err) => {
             if ((err as { status?: number })?.status === 401) handleAuthRevoked();
@@ -1213,9 +1372,43 @@ export function App() {
     }
   };
 
+  const handleSwitchTeam = (slugOrId: string) => {
+    if (isEditMode && bufferedEdits.length > 0) {
+      const ok = window.confirm(
+        `You have ${bufferedEdits.length} unsaved manual edit(s). Discard them and switch teams?`
+      );
+      if (!ok) return;
+    }
+    const target = teams.find(
+      (t) => t.slug.toLowerCase() === slugOrId.toLowerCase() || t.id === slugOrId
+    );
+    const targetSlug = target?.slug ?? slugOrId;
+    const targetId = target?.id ?? slugOrId;
+
+    setIsTeamMenuOpen(false);
+    setIsEditMode(false);
+    setDraftGrid(null);
+    setBufferedEdits([]);
+    setIsForceUnpublishOpen(false);
+    setEditLockedNotice(false);
+    setPendingOverrides([]);
+    setActiveTab('grid');
+
+    setSelectedTeamKey(targetSlug);
+    selectedTeamKeyRef.current = targetSlug;
+    setTeamUrlParam(targetSlug);
+
+    setRoster(loadRoster(targetId));
+    setAllRecords(loadMonthRecords(targetId));
+    setAccessConfig(loadAccessConfig(targetId));
+    setAuditLog(loadAuditLog(targetId));
+
+    void syncFromCloud(false, targetSlug);
+  };
+
   const handleLoginAttempt = async (userId: string, pin: string): Promise<string | null> => {
     try {
-      const res = await cloudLogin({ userId }, pin);
+      const res = await cloudLogin({ userId, teamId: activeTeam.id }, pin);
       saveSessionToken(res.token);
       setCurrentAdmin(res.user);
       await syncFromCloud(false);
@@ -1229,7 +1422,11 @@ export function App() {
     req: Omit<EditAccessRequest, 'id' | 'status' | 'requestedAt'>
   ): Promise<string | null> => {
     try {
-      await cloudRequestEditAccess({ ...req, monthKey: currentMonthKey });
+      await cloudRequestEditAccess({
+        ...req,
+        teamId: activeTeam.id,
+        monthKey: currentMonthKey,
+      });
       await syncFromCloud(true);
       return null;
     } catch (err) {
@@ -1238,9 +1435,9 @@ export function App() {
   };
 
   const handleApproveAccessRequest = async (requestId: string): Promise<string | null> => {
-    if (!currentAdmin || currentAdmin.role !== 'admin') return 'Admin access required.';
+    if (!isTeamAdminForCurrent) return 'Team Admin or Super Admin access required.';
     try {
-      await cloudApproveAccessRequest(requestId, currentMonthKey);
+      await cloudApproveAccessRequest(requestId, currentMonthKey, activeTeam.id);
       await syncFromCloud(true);
       return null;
     } catch (err) {
@@ -1249,9 +1446,9 @@ export function App() {
   };
 
   const handleRejectAccessRequest = async (requestId: string): Promise<string | null> => {
-    if (!currentAdmin || currentAdmin.role !== 'admin') return 'Admin access required.';
+    if (!isTeamAdminForCurrent) return 'Team Admin or Super Admin access required.';
     try {
-      await cloudRejectAccessRequest(requestId, currentMonthKey);
+      await cloudRejectAccessRequest(requestId, currentMonthKey, activeTeam.id);
       await syncFromCloud(true);
       return null;
     } catch (err) {
@@ -1264,9 +1461,9 @@ export function App() {
     pin: string,
     memberId?: string
   ): Promise<string | null> => {
-    if (!currentAdmin || currentAdmin.role !== 'admin') return 'Admin access required.';
+    if (!isTeamAdminForCurrent) return 'Team Admin or Super Admin access required.';
     try {
-      await cloudGrantEditor(name, pin, memberId, currentMonthKey);
+      await cloudGrantEditor(name, pin, memberId, currentMonthKey, activeTeam.id);
       await syncFromCloud(true);
       return null;
     } catch (err) {
@@ -1275,9 +1472,9 @@ export function App() {
   };
 
   const handleRevokeEditor = async (userId: string): Promise<string | null> => {
-    if (!currentAdmin || currentAdmin.role !== 'admin') return 'Admin access required.';
+    if (!isTeamAdminForCurrent) return 'Team Admin or Super Admin access required.';
     try {
-      await cloudRevokeEditor(userId, currentMonthKey);
+      await cloudRevokeEditor(userId, currentMonthKey, activeTeam.id);
       await syncFromCloud(true);
       return null;
     } catch (err) {
@@ -1289,9 +1486,9 @@ export function App() {
     userId: string,
     newPin: string
   ): Promise<string | null> => {
-    if (!currentAdmin || currentAdmin.role !== 'admin') return 'Admin access required.';
+    if (!isTeamAdminForCurrent) return 'Team Admin or Super Admin access required.';
     try {
-      await cloudResetEditorPin(userId, newPin, currentMonthKey);
+      await cloudResetEditorPin(userId, newPin, currentMonthKey, activeTeam.id);
       await syncFromCloud(true);
       return null;
     } catch (err) {
@@ -1308,7 +1505,7 @@ export function App() {
       return 'You can change only your own password.';
     }
     try {
-      await cloudChangeOwnPassword(currentPin, nextPin, currentMonthKey);
+      await cloudChangeOwnPassword(currentPin, nextPin, currentMonthKey, activeTeam.id);
       await syncFromCloud(true);
       return null;
     } catch (err) {
@@ -1316,10 +1513,82 @@ export function App() {
     }
   };
 
-  const isAdmin = currentAdmin !== null;
-  const isPrimaryAdmin =
-    Boolean(currentAdmin) &&
-    (currentAdmin?.role === 'admin' || currentAdmin?.name.trim().toLowerCase() === 'sandeep');
+  const handleCreateTeam = async (input: {
+    name: string;
+    slug?: string;
+    locations: string[];
+    defaultMorningHeadcount: 2 | 3;
+    defaultWeekendMode: WeekendMode;
+    defaultStandby: boolean;
+    adminName?: string;
+    adminPin?: string;
+    makeDefault?: boolean;
+  }): Promise<string | null> => {
+    if (!isSuperAdmin) return 'Super Admin access required.';
+    try {
+      const res = await cloudCreateTeam(input);
+      if (res.team) {
+        handleSwitchTeam(res.team.slug);
+      } else {
+        await syncFromCloud(false);
+      }
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Could not create team.';
+    }
+  };
+
+  const handleUpdateTeam = async (
+    teamId: string,
+    patch: {
+      name?: string;
+      locations?: string[];
+      defaultMorningHeadcount?: 2 | 3;
+      defaultWeekendMode?: WeekendMode;
+      defaultStandby?: boolean;
+      makeDefault?: boolean;
+    }
+  ): Promise<string | null> => {
+    if (!isSuperAdmin) return 'Super Admin access required.';
+    try {
+      await cloudUpdateTeam(teamId, patch);
+      await syncFromCloud(true);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Could not update team.';
+    }
+  };
+
+  const handleAssignTeamAdmin = async (
+    teamId: string,
+    input: { userId?: string; name?: string; pin?: string }
+  ): Promise<string | null> => {
+    if (!isSuperAdmin) return 'Super Admin access required.';
+    try {
+      await cloudAssignTeamAdmin(teamId, input);
+      await syncFromCloud(true);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Could not assign Team Admin.';
+    }
+  };
+
+  const handleDeleteTeam = async (teamId: string): Promise<string | null> => {
+    if (!isSuperAdmin) return 'Super Admin access required.';
+    try {
+      await cloudDeleteTeam(teamId);
+      const fallback = teams.find((t) => t.id !== teamId && t.isDefault) ?? teams.find((t) => t.id !== teamId);
+      if (fallback) {
+        handleSwitchTeam(fallback.slug);
+      } else {
+        await syncFromCloud(false);
+      }
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Could not delete team.';
+    }
+  };
+
   const pendingAccessCount = (accessConfig.requests ?? []).filter(
     (r) => r.status === 'pending'
   ).length;
@@ -1337,20 +1606,97 @@ export function App() {
       {/* Top Navbar */}
       <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:px-6 sm:py-3">
-          <div className="flex items-center gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg bg-emerald-800 text-white shadow-xs shrink-0">
               <Database className="h-4 w-4 sm:h-5 sm:w-5" />
             </div>
-            <div>
-              <h1 className="text-sm font-bold tracking-tight text-slate-900 sm:text-lg">
-                DB2 / Oracle DBA Shift Rota
-              </h1>
-              <p className="text-[11px] sm:text-xs text-slate-500">
+
+            {/* Direct Default Team + Header Team Switcher Dropdown */}
+            <div ref={teamMenuRef} className="relative min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setIsTeamMenuOpen((v) => !v)}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-left text-sm font-bold tracking-tight text-slate-900 hover:bg-slate-100 sm:text-base"
+                  title="Switch Team Rota"
+                  aria-expanded={isTeamMenuOpen}
+                >
+                  <span className="truncate">{activeTeam.name}</span>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-slate-500" />
+                </button>
+              </div>
+              <p className="text-[11px] sm:text-xs text-slate-500 truncate">
                 {MONTH_NAMES[monthIndex]} {year} ·{' '}
-                {isAdmin
-                  ? `${isPrimaryAdmin ? 'Admin' : 'Editor'} (${currentAdmin.name})`
+                {canEditCurrentTeam && currentAdmin
+                  ? `${
+                      isSuperAdmin
+                        ? 'Super Admin'
+                        : isTeamAdminForCurrent
+                        ? 'Team Admin'
+                        : 'Editor'
+                    } (${currentAdmin.name})`
                   : 'Team View · Published rotas only'}
               </p>
+
+              {isTeamMenuOpen && (
+                <div className="absolute left-0 top-full z-50 mt-2 w-72 sm:w-80 rounded-xl border border-slate-200 bg-white p-2 shadow-xl space-y-1">
+                  <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Teams ({teams.length})
+                  </div>
+                  <div className="max-h-64 overflow-y-auto space-y-1">
+                    {teams.map((t) => {
+                      const isSel = t.id === activeTeam.id;
+                      const latestPubMonth = isSel
+                        ? publishedMonths[0]?.monthKey
+                        : t.latestPublishedMonthKey;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => handleSwitchTeam(t.slug)}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition ${
+                            isSel
+                              ? 'border-emerald-300 bg-emerald-50/70 font-semibold text-emerald-950'
+                              : 'border-transparent hover:bg-slate-50 text-slate-800'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-slate-900">{t.name}</div>
+                            <div className="truncate text-[10px] text-slate-500">
+                              {t.locations.join(', ')}
+                              {t.teamAdminName ? ` · Admin: ${t.teamAdminName}` : ''}
+                            </div>
+                          </div>
+                          {latestPubMonth ? (
+                            <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                              {latestPubMonth}
+                            </span>
+                          ) : (
+                            <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-500">
+                              Unpublished
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {isSuperAdmin && (
+                    <div className="border-t border-slate-200 pt-1.5 mt-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsTeamMenuOpen(false);
+                          setIsManageTeamsModalOpen(true);
+                        }}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Create / Manage Teams
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1387,7 +1733,7 @@ export function App() {
               </span>
             </button>
 
-            {isAdmin && activeRecord.hasGenerated && (
+            {canEditCurrentTeam && activeRecord.hasGenerated && (
               <div className="hidden sm:flex items-center gap-1.5">
                 <div
                   className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
@@ -1428,7 +1774,19 @@ export function App() {
               </div>
             )}
 
-            {isAdmin && (
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => setIsManageTeamsModalOpen(true)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-indigo-800 shadow-xs hover:bg-indigo-100"
+              >
+                <Building2 className="h-4 w-4 text-indigo-700" />
+                <span className="hidden sm:inline">Manage Teams</span>
+                <span className="sm:hidden">Teams</span> ({teams.length})
+              </button>
+            )}
+
+            {canEditCurrentTeam && (
               <button
                 type="button"
                 onClick={() => setIsTeamModalOpen(true)}
@@ -1436,7 +1794,7 @@ export function App() {
               >
                 <Users className="h-4 w-4 text-slate-600" />
                 <span className="hidden sm:inline">Team Manager</span>
-                <span className="sm:hidden">Team</span> ({roster.length})
+                <span className="sm:hidden">Members</span> ({roster.length})
               </button>
             )}
 
@@ -1444,18 +1802,25 @@ export function App() {
               type="button"
               onClick={() => setIsAccessModalOpen(true)}
               className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 sm:px-3 py-1.5 text-xs font-semibold shadow-xs transition ${
-                isAdmin
+                currentAdmin
                   ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                   : 'bg-slate-900 text-white hover:bg-slate-800'
               }`}
             >
-              {isAdmin ? (
+              {currentAdmin ? (
                 <>
                   <ShieldCheck className="h-4 w-4 text-emerald-700" />
                   <span>
-                    {isPrimaryAdmin ? 'Admin' : 'Editor'}: {currentAdmin.name}
+                    {isSuperAdmin
+                      ? 'Super Admin'
+                      : isTeamAdminForCurrent
+                      ? 'Team Admin'
+                      : currentAdmin.teamId && currentAdmin.teamId !== activeTeam.id
+                      ? 'Signed In (Read-Only)'
+                      : 'Editor'}
+                    : {currentAdmin.name}
                   </span>
-                  {isPrimaryAdmin && pendingAccessCount > 0 && (
+                  {isTeamAdminForCurrent && pendingAccessCount > 0 && (
                     <span className="rounded-full bg-amber-500 px-1.5 py-0.2 text-[10px] font-bold text-white">
                       {pendingAccessCount} req
                     </span>
@@ -1473,6 +1838,23 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-[1600px] space-y-4 px-2.5 py-3 sm:px-6 sm:py-4">
+        {currentAdmin && !canEditCurrentTeam && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs text-indigo-950">
+            <span>
+              Viewing <strong>{activeTeam.name}</strong> in <strong>Read-Only</strong> mode — your
+              account edits another team.
+            </span>
+            {currentAdmin.teamId && (
+              <button
+                type="button"
+                onClick={() => handleSwitchTeam(currentAdmin.teamId!)}
+                className="font-semibold text-indigo-800 hover:underline"
+              >
+                Switch to My Team
+              </button>
+            )}
+          </div>
+        )}
         {syncNotice && (
           <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-950">
             <span>{syncNotice}</span>
@@ -1485,8 +1867,9 @@ export function App() {
             </button>
           </div>
         )}
-        {!isAdmin ? (
+        {!canEditCurrentTeam ? (
           <ViewerDashboard
+            locations={activeTeam.locations}
             year={year}
             monthIndex={monthIndex}
             onChangeMonthYear={handleChangeMonthYear}
@@ -1506,6 +1889,7 @@ export function App() {
         ) : (
           <>
             <ControlPanel
+              locations={activeTeam.locations}
               year={year}
               monthIndex={monthIndex}
               maxDateIso={maxDateIso}
@@ -1731,6 +2115,7 @@ export function App() {
                 )}
                 {gridViewMode === 'cards' ? (
                   <DayCardView
+                    locations={activeTeam.locations}
                     roster={roster}
                     days={days}
                     grid={displayedGrid}
@@ -1746,6 +2131,7 @@ export function App() {
                   />
                 ) : (
                   <RotaGridTable
+                    locations={activeTeam.locations}
                     roster={roster}
                     days={days}
                     grid={displayedGrid}
@@ -1761,18 +2147,27 @@ export function App() {
                     }}
                   />
                 )}
-                <FairnessSummaryTable stats={stats} carryOver={carryOver} />
+                <FairnessSummaryTable
+                  locations={activeTeam.locations}
+                  stats={stats}
+                  carryOver={carryOver}
+                />
               </>
             )}
 
             {activeTab === 'fairness' && (
-              <FairnessSummaryTable stats={stats} carryOver={carryOver} />
+              <FairnessSummaryTable
+                locations={activeTeam.locations}
+                stats={stats}
+                carryOver={carryOver}
+              />
             )}
 
             {activeTab === 'rules' && <RotaRulesPanel />}
 
             {activeTab === 'history' && (
               <HistoryView
+                locations={activeTeam.locations}
                 roster={roster}
                 allRecords={allRecords}
                 currentMonthKey={currentMonthKey}
@@ -1792,8 +2187,11 @@ export function App() {
       </main>
 
       <TeamManagerModal
-        isOpen={isTeamModalOpen && isAdmin}
+        isOpen={isTeamModalOpen && canEditCurrentTeam}
         onClose={() => setIsTeamModalOpen(false)}
+        teamName={activeTeam.name}
+        locations={activeTeam.locations}
+        showDefaultSeedButton={activeTeam.id === DEFAULT_TEAM_ID}
         roster={roster}
         onChangeRoster={handleRosterChange}
       />
@@ -1801,6 +2199,9 @@ export function App() {
       <AccessModal
         isOpen={isAccessModalOpen}
         onClose={() => setIsAccessModalOpen(false)}
+        teamId={activeTeam.id}
+        teamName={activeTeam.name}
+        teamAdminName={activeTeam.teamAdminName}
         roster={roster}
         accessConfig={accessConfig}
         currentAdmin={currentAdmin}
@@ -1813,6 +2214,7 @@ export function App() {
           setDraftGrid(null);
           setBufferedEdits([]);
           setIsForceUnpublishOpen(false);
+          setIsManageTeamsModalOpen(false);
           setEditLockedNotice(false);
           void syncFromCloud(false);
         }}
@@ -1825,6 +2227,19 @@ export function App() {
         onChangeOwnPassword={handleChangeOwnPassword}
       />
 
+      <ManageTeamsModal
+        isOpen={isManageTeamsModalOpen && isSuperAdmin}
+        onClose={() => setIsManageTeamsModalOpen(false)}
+        teams={teams}
+        activeTeamId={activeTeam.id}
+        activeTeamUsers={accessConfig.admins}
+        onSwitchTeam={handleSwitchTeam}
+        onCreateTeam={handleCreateTeam}
+        onUpdateTeam={handleUpdateTeam}
+        onAssignTeamAdmin={handleAssignTeamAdmin}
+        onDeleteTeam={handleDeleteTeam}
+      />
+
       <ExtremeOverrideModal
         proposals={pendingOverrides}
         onAcceptSelected={handleAcceptExtremeOverrides}
@@ -1832,7 +2247,7 @@ export function App() {
       />
 
       <EmergencyUnpublishModal
-        isOpen={isForceUnpublishOpen && isAdmin && Boolean(activeRecord.isPublished)}
+        isOpen={isForceUnpublishOpen && canEditCurrentTeam && Boolean(activeRecord.isPublished)}
         monthLabel={`${MONTH_NAMES[monthIndex]} ${year}`}
         publishedAt={activeRecord.publishedAt}
         publishedBy={activeRecord.publishedBy}

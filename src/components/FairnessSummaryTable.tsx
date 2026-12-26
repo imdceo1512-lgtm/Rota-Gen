@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, BarChart3, CheckCircle2 } from 'lucide-react';
-import { LOCATION_BADGE_STYLES, ROLE_BADGE_STYLES } from '../constants';
+import { ROLE_BADGE_STYLES, getLocationBadgeStyle } from '../constants';
 import { computeFairnessAlerts } from '../engine/stats';
 import { CarryOverMap, MemberStats } from '../types';
 
@@ -24,9 +24,14 @@ type SortKey =
 interface FairnessSummaryTableProps {
   stats: MemberStats[];
   carryOver?: CarryOverMap;
+  locations?: string[];
 }
 
-export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({ stats, carryOver }) => {
+export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
+  stats,
+  carryOver,
+  locations,
+}) => {
   const [sortKey, setSortKey] = useState<SortKey>('totalShifts');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [scope, setScope] = useState<'month' | 'cumulative'>('month');
@@ -226,7 +231,7 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({ stat
                 </td>
                 <td className="px-3 py-2 whitespace-nowrap">
                   <span
-                    className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${LOCATION_BADGE_STYLES[s.location]}`}
+                    className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${getLocationBadgeStyle(s.location, locations)}`}
                   >
                     {s.location}
                   </span>

@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import { BookOpen, Calendar, CalendarOff, ChevronLeft, ChevronRight, Clock, LayoutGrid, List, Lock, MapPin } from 'lucide-react';
-import { LOCATIONS, LOCATION_BADGE_STYLES, MONTH_NAMES, ROLE_BADGE_STYLES } from '../constants';
+import {
+  LOCATIONS,
+  MONTH_NAMES,
+  ROLE_BADGE_STYLES,
+  getLocationBadgeStyle,
+} from '../constants';
 import { DayInfo, HolidayMap, LeaveRequest, MemberStats, RotaGrid, TeamMember } from '../types';
 import { formatShortDate } from '../utils/dateUtils';
 import { DayCardView } from './DayCardView';
@@ -9,6 +14,7 @@ import { RotaRulesPanel } from './RotaRulesPanel';
 import { ShiftLegend } from './ShiftLegend';
 
 interface ViewerDashboardProps {
+  locations?: string[];
   year: number;
   monthIndex: number;
   onChangeMonthYear: (year: number, monthIndex: number) => void;
@@ -29,6 +35,7 @@ interface ViewerDashboardProps {
 const YEAR_OPTIONS = [2025, 2026, 2027, 2028, 2029];
 
 export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
+  locations,
   year,
   monthIndex,
   onChangeMonthYear,
@@ -68,8 +75,11 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
     })
     .filter((entry) => entry.items.length > 0);
 
-  const totalHolidays =
-    holidays.Chennai.length + holidays.Pune.length + holidays.Bangalore.length;
+  const activeLocations = locations && locations.length > 0 ? locations : LOCATIONS;
+  const totalHolidays = activeLocations.reduce(
+    (sum, loc) => sum + (holidays[loc]?.length ?? 0),
+    0
+  );
 
   const stepMonth = (delta: number) => {
     const dt = new Date(year, monthIndex + delta, 1);
@@ -244,6 +254,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
           {/* Read-only Published Rota View (Grid OR Day-by-Day Cards, NO audit columns) */}
           {viewMode === 'cards' ? (
             <DayCardView
+              locations={activeLocations}
               roster={roster}
               days={days}
               grid={grid}
@@ -256,6 +267,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
             />
           ) : (
             <RotaGridTable
+              locations={activeLocations}
               roster={roster}
               days={days}
               grid={grid}
@@ -298,7 +310,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
                   <div className="flex items-center gap-2">
                     <span className="font-semibold text-slate-800">{s.name}</span>
                     <span
-                      className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${LOCATION_BADGE_STYLES[s.location]}`}
+                      className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${getLocationBadgeStyle(s.location, activeLocations)}`}
                     >
                       {s.location}
                     </span>
@@ -328,18 +340,18 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
             </span>
           </div>
           <div className="space-y-2.5 p-3">
-            {LOCATIONS.map((loc) => (
+            {activeLocations.map((loc) => (
               <div key={loc} className="flex items-start justify-between gap-2 text-xs">
                 <span
-                  className={`inline-flex w-20 justify-center rounded-full border px-2 py-0.5 text-[10px] font-semibold shrink-0 ${LOCATION_BADGE_STYLES[loc]}`}
+                  className={`inline-flex w-20 justify-center rounded-full border px-2 py-0.5 text-[10px] font-semibold shrink-0 ${getLocationBadgeStyle(loc, activeLocations)}`}
                 >
                   {loc}
                 </span>
                 <div className="flex flex-1 flex-wrap justify-end gap-1">
-                  {holidays[loc].length === 0 ? (
+                  {(holidays[loc]?.length ?? 0) === 0 ? (
                     <span className="text-[11px] text-slate-400 italic">None</span>
                   ) : (
-                    holidays[loc].map((iso) => (
+                    (holidays[loc] ?? []).map((iso) => (
                       <span
                         key={iso}
                         className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700"

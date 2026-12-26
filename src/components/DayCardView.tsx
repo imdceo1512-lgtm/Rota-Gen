@@ -13,9 +13,10 @@ import {
 } from 'lucide-react';
 import {
   ALL_SHIFT_CODES,
-  LOCATION_BADGE_STYLES,
+  LOCATIONS,
   ROLE_BADGE_STYLES,
   SHIFT_STYLES,
+  getLocationBadgeStyle,
   getShiftStyle,
 } from '../constants';
 import {
@@ -28,6 +29,7 @@ import {
 import { formatShortDate, getTodayLocalIso } from '../utils/dateUtils';
 
 interface DayCardViewProps {
+  locations?: string[];
   roster: TeamMember[];
   days: DayInfo[];
   grid: Record<string, Record<string, ShiftCode>>;
@@ -48,6 +50,7 @@ interface DayCardViewProps {
 }
 
 export const DayCardView: React.FC<DayCardViewProps> = ({
+  locations,
   roster,
   days,
   grid,
@@ -93,7 +96,8 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
 
   if (!activeDay) return null;
 
-  const holidayCities = (['Chennai', 'Pune', 'Bangalore'] as const).filter((city) =>
+  const activeLocations = locations && locations.length > 0 ? locations : LOCATIONS;
+  const holidayCities = activeLocations.filter((city) =>
     holidays[city]?.includes(activeDay.iso)
   );
 
@@ -168,7 +172,7 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
                       {member.role}
                     </span>
                     <span
-                      className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${LOCATION_BADGE_STYLES[member.location]}`}
+                      className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${getLocationBadgeStyle(member.location, activeLocations)}`}
                     >
                       {member.location}
                     </span>
@@ -259,10 +263,9 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
           {days.map((d) => {
             const active = d.iso === activeDay.iso;
             const isToday = d.iso === todayIso;
-            const hasHol =
-              holidays.Chennai.includes(d.iso) ||
-              holidays.Pune.includes(d.iso) ||
-              holidays.Bangalore.includes(d.iso);
+            const hasHol = activeLocations.some((city) =>
+              holidays[city]?.includes(d.iso)
+            );
             return (
               <button
                 key={d.iso}

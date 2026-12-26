@@ -9,10 +9,11 @@ import {
   Upload,
   Lock,
 } from 'lucide-react';
-import { LOCATION_BADGE_STYLES, MONTH_NAMES, ROLE_BADGE_STYLES } from '../constants';
+import { MONTH_NAMES, ROLE_BADGE_STYLES, getLocationBadgeStyle } from '../constants';
 import { AuditEntry, CarryOverMap, MonthRecord, TeamMember } from '../types';
 
 interface HistoryViewProps {
+  locations?: string[];
   roster: TeamMember[];
   allRecords: Record<string, MonthRecord>;
   currentMonthKey: string;
@@ -25,6 +26,7 @@ interface HistoryViewProps {
 }
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
+  locations,
   roster,
   allRecords,
   currentMonthKey,
@@ -273,7 +275,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     <td className="px-3 py-2 font-medium text-slate-800">{m.name}</td>
                     <td className="px-3 py-2">
                       <span
-                        className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${LOCATION_BADGE_STYLES[m.location]}`}
+                        className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${getLocationBadgeStyle(m.location, locations)}`}
                       >
                         {m.location}
                       </span>
@@ -379,15 +381,19 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       {entry.actor}
                     </span>
                     {entry.actorRole && (
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                          entry.actorRole === 'admin'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-sky-100 text-sky-800'
-                        }`}
-                      >
-                        {entry.actorRole === 'admin' ? 'Admin' : 'Editor'}
-                      </span>
+                        <span
+                          className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${
+                            entry.actorRole === 'super_admin' || entry.actorRole === 'admin'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-sky-100 text-sky-800'
+                          }`}
+                        >
+                          {entry.actorRole === 'super_admin'
+                            ? 'Super Admin'
+                            : entry.actorRole === 'admin'
+                            ? 'Admin'
+                            : 'Editor'}
+                        </span>
                     )}
                     <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] text-indigo-700">
                       {entry.monthKey}
