@@ -1,0 +1,21 @@
+{
+	"name": "worker",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "cf dev",
+		"build": "cf build",
+		"deploy": "cf deploy",
+		"typecheck": "cf workers types && tsc --noEmit",
+		"test": "node test/run-worker-tests.mjs"
+	},
+	"devDependencies": {
+		"cf": "^1.4.0",
+		"miniflare": "^4.0.0",
+		"typescript": "^5.7.3",
+		"wrangler": "^4.0.0"
+	},
+	"engines": {
+		"node": "^22.19.0 || ^24.11.0 || >=26.0.0"
+	}
+}

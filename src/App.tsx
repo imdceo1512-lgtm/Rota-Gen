@@ -1,14 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
   CalendarRange,
   CheckCircle2,
+  Cloud,
+  CloudOff,
   Database,
   History,
   LayoutGrid,
   List,
   Lock,
+  RefreshCw,
   ShieldCheck,
   Users,
 } from 'lucide-react';
@@ -59,6 +62,25 @@ import {
   exportToExcel,
   parseBackupJson,
 } from './utils/exportUtils';
+import {
+  bootstrapCloudState,
+  cloudApproveAccessRequest,
+  cloudChangeOwnPassword,
+  cloudDeleteMonth,
+  cloudGrantEditor,
+  cloudImportBackup,
+  cloudLogin,
+  cloudRejectAccessRequest,
+  cloudRequestEditAccess,
+  cloudResetEditorPin,
+  cloudRevokeEditor,
+  cloudSaveMonth,
+  cloudSaveRoster,
+  fetchCloudState,
+  loadSessionToken,
+  saveSessionToken,
+  type CloudAuditInput,
+} from './utils/cloudApi';
 import {
   isPhotoSeededDecRecord,
   loadAccessConfig,
@@ -301,6 +323,13 @@ export function App() {
   const [monthIndex, setMonthIndex] = useState<number>(() => new Date().getMonth());
   const currentMonthKey = toMonthKey(year, monthIndex);
 
+  const [syncState, setSyncState] = useState<'connecting' | 'synced' | 'syncing' | 'offline'>(
+    'connecting'
+  );
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const inFlightWritesRef = useRef(0);
+  const isEditModeRef = useRef(false);
+
   const [allRecords, setAllRecords] = useState<Record<string, MonthRecord>>(() => {
     const loaded = loadMonthRecords();
     const initialRoster = loadRoster();
@@ -346,16 +375,103 @@ export function App() {
   const [draftHolidayRef, setDraftHolidayRef] = useState<Record<string, Record<string, string>>>({});
   const [bufferedEdits, setBufferedEdits] = useState<BufferedEdit[]>([]);
 
-  // Debounced localStorage writes to eliminate typing/clicking lag
+  const allRecordsRef = useRef(allRecords);
+  allRecordsRef.current = allRecords;
+  const rosterRef = useRef(roster);
+  rosterRef.current = roster;
+  useEffect(() => {
+    isEditModeRef.current = isEditMode;
+  }, [isEditMode]);
+
+  const handleAuthRevoked = useCallback(() => {
+    saveSessionToken(null);
+    setCurrentAdmin(null);
+    setActiveTab('grid');
+    setIsEditMode(false);
+    setDraftGrid(null);
+    setBufferedEdits([]);
+    setIsForceUnpublishOpen(false);
+    setIsDecSeedModalOpen(false);
+    setEditLockedNotice(false);
+    setSyncNotice('Session expired or revoked — returned to Viewer mode.');
+  }, []);
+
+  const syncFromCloud = useCallback(
+    async (quiet = true) => {
+      if (inFlightWritesRef.current > 0) return;
+      if (!quiet) setSyncState('syncing');
+      try {
+        let state = await fetchCloudState();
+        if (state.roster.length === 0 || Object.keys(state.months).length === 0) {
+          const fallbackRoster = loadRoster();
+          const fallbackSeeded = createSeedRecords(fallbackRoster);
+          await bootstrapCloudState(fallbackRoster, fallbackSeeded);
+          state = await fetchCloudState();
+        }
+        if (inFlightWritesRef.current > 0) return;
+
+        if (state.roster.length > 0) {
+          setRoster(state.roster);
+        }
+        setAccessConfig(normalizeAccessConfig(state.accessConfig));
+        setAuditLog(state.auditLog);
+        setAllRecords(state.months);
+
+        if (state.sessionUser) {
+          setCurrentAdmin(state.sessionUser);
+        } else if (loadSessionToken()) {
+          handleAuthRevoked();
+        } else {
+          setCurrentAdmin(null);
+        }
+
+        setSyncState('synced');
+        setSyncNotice(null);
+      } catch {
+        setSyncState('offline');
+      }
+    },
+    [handleAuthRevoked]
+  );
+
+  // Initial sync + automatic background & tab-focus sync across devices
+  useEffect(() => {
+    void syncFromCloud(false);
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible' && !isEditModeRef.current) {
+        void syncFromCloud(true);
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && !isEditModeRef.current) {
+        void syncFromCloud(true);
+      }
+    }, 15000);
+
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.clearInterval(interval);
+    };
+  }, [syncFromCloud]);
+
+  // Debounced localStorage writes to eliminate typing/clicking lag (viewers cache published only)
   useEffect(() => {
     const t = window.setTimeout(() => saveRoster(roster), 200);
     return () => window.clearTimeout(t);
   }, [roster]);
 
   useEffect(() => {
-    const t = window.setTimeout(() => saveMonthRecords(allRecords), 250);
+    const toPersist = currentAdmin
+      ? allRecords
+      : Object.fromEntries(Object.entries(allRecords).filter(([, rec]) => Boolean(rec.isPublished)));
+    const t = window.setTimeout(() => saveMonthRecords(toPersist), 250);
     return () => window.clearTimeout(t);
-  }, [allRecords]);
+  }, [allRecords, currentAdmin]);
 
   useEffect(() => {
     const t = window.setTimeout(() => saveAccessConfig(accessConfig), 200);
@@ -372,6 +488,12 @@ export function App() {
     const t = window.setTimeout(() => setEditLockedNotice(false), 5000);
     return () => window.clearTimeout(t);
   }, [editLockedNotice]);
+
+  useEffect(() => {
+    if (!syncNotice) return;
+    const t = window.setTimeout(() => setSyncNotice(null), 6000);
+    return () => window.clearTimeout(t);
+  }, [syncNotice]);
 
   useEffect(() => {
     if (!isEditMode || bufferedEdits.length === 0) return;
@@ -428,20 +550,78 @@ export function App() {
     );
   }, [allRecords, currentMonthKey, prevMonthKey, year, monthIndex, roster]);
 
-  const updateActiveRecord = (updater: (rec: MonthRecord) => MonthRecord) => {
-    setAllRecords((prev) => {
-      const existing =
-        prev[currentMonthKey] ??
-        createInitialRecord(year, monthIndex, roster, false, prev[prevMonthKey] ?? null);
-      const next = updater(existing);
-      return {
-        ...prev,
-        [currentMonthKey]: {
-          ...next,
-          updatedAt: new Date().toISOString(),
-        },
-      };
-    });
+  const persistMonthToCloud = async (
+    targetMonthKey: string,
+    record: MonthRecord,
+    audit?: CloudAuditInput
+  ) => {
+    if (!loadSessionToken()) return;
+    inFlightWritesRef.current += 1;
+    setSyncState('syncing');
+    try {
+      await cloudSaveMonth(targetMonthKey, record, audit);
+      setSyncState('synced');
+      if (audit) {
+        const refreshed = await fetchCloudState();
+        setAuditLog(refreshed.auditLog);
+      }
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 401) {
+        handleAuthRevoked();
+      } else {
+        setSyncState('offline');
+        setSyncNotice(
+          `Saved locally; cloud sync error: ${err instanceof Error ? err.message : 'network error'}`
+        );
+      }
+    } finally {
+      inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
+    }
+  };
+
+  const updateActiveRecord = (
+    updater: (rec: MonthRecord) => MonthRecord,
+    auditOpts?: {
+      action: string;
+      category?: AuditCategory;
+      isPostPublish?: boolean;
+      details?: string[];
+    }
+  ) => {
+    const prevMap = allRecordsRef.current;
+    const prevMonthDt = new Date(year, monthIndex - 1, 1);
+    const prevKey = toMonthKey(prevMonthDt.getFullYear(), prevMonthDt.getMonth());
+    const existing =
+      prevMap[currentMonthKey] ??
+      createInitialRecord(year, monthIndex, rosterRef.current, false, prevMap[prevKey] ?? null);
+    const updatedRec: MonthRecord = {
+      ...updater(existing),
+      updatedAt: new Date().toISOString(),
+    };
+    setAllRecords((prev) => ({
+      ...prev,
+      [currentMonthKey]: updatedRec,
+    }));
+    const cloudAudit: CloudAuditInput | undefined = auditOpts
+      ? {
+          action: auditOpts.action,
+          monthKey: currentMonthKey,
+          category: auditOpts.category ?? 'other',
+          isPostPublish:
+            auditOpts.isPostPublish ??
+            Boolean(updatedRec.firstPublishedAt || updatedRec.isPublished),
+          details: auditOpts.details,
+        }
+      : undefined;
+    if (auditOpts) {
+      appendAudit(auditOpts.action, currentMonthKey, {
+        category: auditOpts.category,
+        isPostPublish: cloudAudit?.isPostPublish,
+        details: auditOpts.details,
+      });
+    }
+    void persistMonthToCloud(currentMonthKey, updatedRec, cloudAudit);
   };
 
   const days = useMemo(() => getExtendedMonthDays(year, monthIndex), [year, monthIndex]);
@@ -534,83 +714,93 @@ export function App() {
 
   const handleAddHoliday = (location: Location, dateIso: string) => {
     if (activeRecord.isPublished) return;
-    updateActiveRecord((rec) => {
-      if (rec.holidays[location].includes(dateIso)) return rec;
-      return {
-        ...rec,
-        holidays: {
-          ...rec.holidays,
-          [location]: [...rec.holidays[location], dateIso].sort(),
-        },
-      };
-    });
-    appendAudit(`Added ${location} holiday on ${dateIso}`);
+    updateActiveRecord(
+      (rec) => {
+        if (rec.holidays[location].includes(dateIso)) return rec;
+        return {
+          ...rec,
+          holidays: {
+            ...rec.holidays,
+            [location]: [...rec.holidays[location], dateIso].sort(),
+          },
+        };
+      },
+      { action: `Added ${location} holiday on ${dateIso}` }
+    );
   };
 
   const handleAddHolidayAll = (dateIso: string) => {
     if (activeRecord.isPublished) return;
-    updateActiveRecord((rec) => {
-      const addUnique = (arr: string[]) =>
-        arr.includes(dateIso) ? arr : [...arr, dateIso].sort();
-      return {
-        ...rec,
-        holidays: {
-          Chennai: addUnique(rec.holidays.Chennai),
-          Pune: addUnique(rec.holidays.Pune),
-          Bangalore: addUnique(rec.holidays.Bangalore),
-        },
-      };
-    });
-    appendAudit(`Added ALL-location holiday on ${dateIso}`);
+    updateActiveRecord(
+      (rec) => {
+        const addUnique = (arr: string[]) =>
+          arr.includes(dateIso) ? arr : [...arr, dateIso].sort();
+        return {
+          ...rec,
+          holidays: {
+            Chennai: addUnique(rec.holidays.Chennai),
+            Pune: addUnique(rec.holidays.Pune),
+            Bangalore: addUnique(rec.holidays.Bangalore),
+          },
+        };
+      },
+      { action: `Added ALL-location holiday on ${dateIso}` }
+    );
   };
 
   const handleRemoveHoliday = (location: Location, dateIso: string) => {
     if (activeRecord.isPublished) return;
-    updateActiveRecord((rec) => ({
-      ...rec,
-      holidays: {
-        ...rec.holidays,
-        [location]: rec.holidays[location].filter((d) => d !== dateIso),
-      },
-    }));
-    appendAudit(`Removed ${location} holiday on ${dateIso}`);
+    updateActiveRecord(
+      (rec) => ({
+        ...rec,
+        holidays: {
+          ...rec.holidays,
+          [location]: rec.holidays[location].filter((d) => d !== dateIso),
+        },
+      }),
+      { action: `Removed ${location} holiday on ${dateIso}` }
+    );
   };
 
   const handleAddLeaveRequest = (req: Omit<LeaveRequest, 'id'>) => {
     if (activeRecord.isPublished) return;
     const memberName = roster.find((m) => m.id === req.memberId)?.name ?? 'Member';
-    updateActiveRecord((rec) => ({
-      ...rec,
-      leaveRequests: [
-        ...rec.leaveRequests,
-        {
-          ...req,
-          id: `lr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        },
-      ],
-    }));
-    appendAudit(`Added ${req.type} for ${memberName} (${req.dates.length}d)`);
+    updateActiveRecord(
+      (rec) => ({
+        ...rec,
+        leaveRequests: [
+          ...rec.leaveRequests,
+          {
+            ...req,
+            id: `lr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          },
+        ],
+      }),
+      { action: `Added ${req.type} for ${memberName} (${req.dates.length}d)` }
+    );
   };
 
   const handleRemoveLeaveRequest = (id: string) => {
     if (activeRecord.isPublished) return;
-    updateActiveRecord((rec) => ({
-      ...rec,
-      leaveRequests: rec.leaveRequests.filter((r) => r.id !== id),
-    }));
-    appendAudit('Removed a leave request');
+    updateActiveRecord(
+      (rec) => ({
+        ...rec,
+        leaveRequests: rec.leaveRequests.filter((r) => r.id !== id),
+      }),
+      { action: 'Removed a leave request' }
+    );
   };
 
   const handleUpdateLeaveRequest = (id: string, patch: Omit<LeaveRequest, 'id'>) => {
     if (activeRecord.isPublished) return;
     const memberName = roster.find((m) => m.id === patch.memberId)?.name ?? 'Member';
-    updateActiveRecord((rec) => ({
-      ...rec,
-      leaveRequests: rec.leaveRequests.map((r) =>
-        r.id === id ? { ...patch, id } : r
-      ),
-    }));
-    appendAudit(`Updated ${patch.type} for ${memberName} (${patch.dates.length}d)`);
+    updateActiveRecord(
+      (rec) => ({
+        ...rec,
+        leaveRequests: rec.leaveRequests.map((r) => (r.id === id ? { ...patch, id } : r)),
+      }),
+      { action: `Updated ${patch.type} for ${memberName} (${patch.dates.length}d)` }
+    );
   };
 
   const handleUpdateWeekend = (id: string, patch: Partial<WeekendConfig>) => {
@@ -632,20 +822,23 @@ export function App() {
       carryOver,
       morningHeadcount: activeRecord.morningHeadcount ?? 2,
     });
-    updateActiveRecord((rec) => ({
-      ...rec,
-      rosterSnapshot: roster.map((m) => ({ ...m })),
-      grid: out.grid,
-      metadata: {
-        ...out.metadata,
-        generatedAt: new Date().toISOString(),
-      },
-      hasGenerated: true,
-    }));
-    appendAudit(
-      `Generated rota for ${MONTH_NAMES[monthIndex]} ${year} (Morning=${
-        activeRecord.morningHeadcount ?? 2
-      })`
+    updateActiveRecord(
+      (rec) => ({
+        ...rec,
+        rosterSnapshot: roster.map((m) => ({ ...m })),
+        grid: out.grid,
+        metadata: {
+          ...out.metadata,
+          generatedAt: new Date().toISOString(),
+        },
+        hasGenerated: true,
+      }),
+      {
+        action: `Generated rota for ${MONTH_NAMES[monthIndex]} ${year} (Morning=${
+          activeRecord.morningHeadcount ?? 2
+        })`,
+        category: 'generate',
+      }
     );
     if (out.extremeOverrides.length > 0) {
       setPendingOverrides(out.extremeOverrides);
@@ -656,91 +849,95 @@ export function App() {
     const selectedIds = new Set(selected.map((s) => s.id));
     const rejected = pendingOverrides.filter((p) => !selectedIds.has(p.id));
 
-    updateActiveRecord((rec) => {
-      const nextGrid: RotaGrid = { ...rec.grid };
-      const nextDeferred = { ...(rec.metadata?.deferredWeekendPendingCO ?? {}) };
-      const resolvedKeys = new Set<string>();
-      const resolvedSmeSides = new Set<string>();
+    const overrideAudit =
+      selected.length > 0
+        ? {
+            action: `Approved ${selected.length} override(s): ${selected
+              .map((p) => `${p.dateLabel} ${p.role}→${p.memberName}`)
+              .join(', ')}`,
+          }
+        : undefined;
 
-      for (const p of selected) {
-        if (p.kind === 'weekend-shift' || p.kind === 'weekend-standby') {
-          const sat = p.satDate ?? p.dateIso;
-          const sun = p.sunDate ?? addDaysIso(sat, 1);
-          const row = { ...(nextGrid[p.memberId] ?? {}) };
-          if (sat in row) row[sat] = p.role;
-          if (sun in row) row[sun] = p.role;
-          if (p.kind === 'weekend-shift') {
-            const monIso = addDaysIso(sat, -5);
-            for (let offset = 0; offset < 5; offset++) {
-              const wdIso = addDaysIso(monIso, offset);
-              if (wdIso in row && (row[wdIso] === '' || row[wdIso] === 'H')) {
-                row[wdIso] = 'Weekend';
+    updateActiveRecord(
+      (rec) => {
+        const nextGrid: RotaGrid = { ...rec.grid };
+        const nextDeferred = { ...(rec.metadata?.deferredWeekendPendingCO ?? {}) };
+        const resolvedKeys = new Set<string>();
+        const resolvedSmeSides = new Set<string>();
+
+        for (const p of selected) {
+          if (p.kind === 'weekend-shift' || p.kind === 'weekend-standby') {
+            const sat = p.satDate ?? p.dateIso;
+            const sun = p.sunDate ?? addDaysIso(sat, 1);
+            const row = { ...(nextGrid[p.memberId] ?? {}) };
+            if (sat in row) row[sat] = p.role;
+            if (sun in row) row[sun] = p.role;
+            if (p.kind === 'weekend-shift') {
+              const monIso = addDaysIso(sat, -5);
+              for (let offset = 0; offset < 5; offset++) {
+                const wdIso = addDaysIso(monIso, offset);
+                if (wdIso in row && (row[wdIso] === '' || row[wdIso] === 'H')) {
+                  row[wdIso] = 'Weekend';
+                }
               }
+              // Grant 2 Pending CO recovery days cleanly without silently forcing weekday offs
+              nextDeferred[p.memberId] = (nextDeferred[p.memberId] ?? 0) + 2;
             }
-            // Grant 2 Pending CO recovery days cleanly without silently forcing weekday offs
-            nextDeferred[p.memberId] = (nextDeferred[p.memberId] ?? 0) + 2;
-          }
-          nextGrid[p.memberId] = row;
-          resolvedKeys.add(`${sat}|${p.role}`);
-        } else {
-          nextGrid[p.memberId] = {
-            ...(nextGrid[p.memberId] ?? {}),
-            [p.dateIso]: p.role,
-          };
-          resolvedKeys.add(`${p.dateIso}|${p.role}`);
-          if (p.memberRole === 'SME' && (p.role === 'SLA' || p.role === 'IA')) {
-            resolvedSmeSides.add(`${p.dateIso}|IA`);
-          }
-        }
-      }
-
-      let nextWarnings = (rec.metadata?.warnings ?? []).filter((w) => {
-        for (const rk of resolvedKeys) {
-          const [dIso, role] = rk.split('|');
-          if (w.dateIso === dIso && w.message.includes(role)) return false;
-          if (w.dateIso === dIso && role === 'STANDBY' && w.message.includes('STANDBY')) return false;
-        }
-        for (const sk of resolvedSmeSides) {
-          const [dIso, side] = sk.split('|');
-          if (w.dateIso === dIso && w.message.includes(`No free SME available for ${side}`)) {
-            return false;
-          }
-        }
-        return true;
-      });
-
-      // Convert any rejected overrides into visible warnings so nothing silently stays unfilled
-      for (const r of rejected) {
-        nextWarnings = [
-          ...nextWarnings,
-          {
-            dateIso: r.dateIso,
-            message: `${r.dateLabel}: ${r.role} left unfilled (exception cancelled).`,
-            severity: 'warning',
-          },
-        ];
-      }
-
-      return {
-        ...rec,
-        grid: nextGrid,
-        metadata: rec.metadata
-          ? {
-              ...rec.metadata,
-              deferredWeekendPendingCO: nextDeferred,
-              warnings: nextWarnings,
+            nextGrid[p.memberId] = row;
+            resolvedKeys.add(`${sat}|${p.role}`);
+          } else {
+            nextGrid[p.memberId] = {
+              ...(nextGrid[p.memberId] ?? {}),
+              [p.dateIso]: p.role,
+            };
+            resolvedKeys.add(`${p.dateIso}|${p.role}`);
+            if (p.memberRole === 'SME' && (p.role === 'SLA' || p.role === 'IA')) {
+              resolvedSmeSides.add(`${p.dateIso}|IA`);
             }
-          : null,
-      };
-    });
+          }
+        }
 
-    if (selected.length > 0) {
-      appendAudit(
-        `Approved ${selected.length} override(s): ${selected
-          .map((p) => `${p.dateLabel} ${p.role}→${p.memberName}`)
-          .join(', ')}`
-      );
-    }
+        let nextWarnings = (rec.metadata?.warnings ?? []).filter((w) => {
+          for (const rk of resolvedKeys) {
+            const [dIso, role] = rk.split('|');
+            if (w.dateIso === dIso && w.message.includes(role)) return false;
+            if (w.dateIso === dIso && role === 'STANDBY' && w.message.includes('STANDBY')) return false;
+          }
+          for (const sk of resolvedSmeSides) {
+            const [dIso, side] = sk.split('|');
+            if (w.dateIso === dIso && w.message.includes(`No free SME available for ${side}`)) {
+              return false;
+            }
+          }
+          return true;
+        });
+
+        // Convert any rejected overrides into visible warnings so nothing silently stays unfilled
+        for (const r of rejected) {
+          nextWarnings = [
+            ...nextWarnings,
+            {
+              dateIso: r.dateIso,
+              message: `${r.dateLabel}: ${r.role} left unfilled (exception cancelled).`,
+              severity: 'warning',
+            },
+          ];
+        }
+
+        return {
+          ...rec,
+          grid: nextGrid,
+          metadata: rec.metadata
+            ? {
+                ...rec.metadata,
+                deferredWeekendPendingCO: nextDeferred,
+                warnings: nextWarnings,
+              }
+            : null,
+        };
+      },
+      overrideAudit
+    );
     setPendingOverrides([]);
   };
 
@@ -758,6 +955,12 @@ export function App() {
       '2026-12': nextDecRecord,
     }));
     appendAudit(auditSummary, '2026-12');
+    void persistMonthToCloud('2026-12', nextDecRecord, {
+      action: auditSummary,
+      monthKey: '2026-12',
+      category: 'manual_edit',
+      isPostPublish: true,
+    });
   };
 
   const handlePublish = () => {
@@ -770,25 +973,27 @@ export function App() {
     const actor = currentAdmin?.name ?? 'Editor';
     const firstPubBy = activeRecord.firstPublishedBy ?? actor;
     const isFirstPublish = !activeRecord.firstPublishedAt;
-    updateActiveRecord((rec) => ({
-      ...rec,
-      isPublished: true,
-      firstPublishedAt: rec.firstPublishedAt ?? nowIso,
-      firstPublishedBy: rec.firstPublishedBy ?? actor,
-      rosterSnapshot: roster.map((m) => ({ ...m })),
-      publishedAt: nowIso,
-      publishedBy: actor,
-    }));
-    appendAudit(
-      isFirstPublish
-        ? `FIRST PUBLISH: Published ${MONTH_NAMES[monthIndex]} ${year} rota (locked)`
-        : `RE-PUBLISHED: Published ${MONTH_NAMES[monthIndex]} ${year} rota (first published by ${firstPubBy})`,
-      currentMonthKey,
-      { category: 'publish', isPostPublish: true }
+    updateActiveRecord(
+      (rec) => ({
+        ...rec,
+        isPublished: true,
+        firstPublishedAt: rec.firstPublishedAt ?? nowIso,
+        firstPublishedBy: rec.firstPublishedBy ?? actor,
+        rosterSnapshot: roster.map((m) => ({ ...m })),
+        publishedAt: nowIso,
+        publishedBy: actor,
+      }),
+      {
+        action: isFirstPublish
+          ? `FIRST PUBLISH: Published ${MONTH_NAMES[monthIndex]} ${year} rota (locked)`
+          : `RE-PUBLISHED: Published ${MONTH_NAMES[monthIndex]} ${year} rota (first published by ${firstPubBy})`,
+        category: 'publish',
+        isPostPublish: true,
+      }
     );
   };
 
-  const handleForceUnpublish = (reason: string, pin: string): string | null => {
+  const handleForceUnpublish = async (reason: string, pin: string): Promise<string | null> => {
     if (!currentAdmin || !activeRecord.hasGenerated || !activeRecord.isPublished) {
       return 'Only an authorized Editor can unpublish a published month.';
     }
@@ -796,46 +1001,56 @@ export function App() {
     if (cleanReason.length < 3) {
       return 'Please enter an emergency reason (at least 3 characters).';
     }
-    if (pin.trim() !== currentAdmin.pin) {
-      return 'Incorrect Editor PIN. Emergency unlock cancelled.';
+    if (!pin.trim()) {
+      return 'Please enter your PIN / Password.';
     }
+    try {
+      await cloudLogin({ userId: currentAdmin.id }, pin.trim());
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Incorrect password / PIN.';
+    }
+
     const prevPubNote =
       activeRecord.publishedBy || activeRecord.publishedAt
         ? ` [prev publish: ${activeRecord.publishedBy ?? 'Editor'}${
             activeRecord.publishedAt ? ` @ ${activeRecord.publishedAt}` : ''
           }]`
         : '';
-    updateActiveRecord((rec) => ({
-      ...rec,
-      isPublished: false,
-      publishedAt: undefined,
-      publishedBy: undefined,
-    }));
-    appendAudit(
-      `FORCE UNPUBLISHED (Emergency) ${MONTH_NAMES[monthIndex]} ${year} — Reason: ${cleanReason}${prevPubNote}`,
-      currentMonthKey,
-      { category: 'unpublish', isPostPublish: true }
+    updateActiveRecord(
+      (rec) => ({
+        ...rec,
+        isPublished: false,
+        publishedAt: undefined,
+        publishedBy: undefined,
+      }),
+      {
+        action: `FORCE UNPUBLISHED (Emergency) ${MONTH_NAMES[monthIndex]} ${year} — Reason: ${cleanReason}${prevPubNote}`,
+        category: 'unpublish',
+        isPostPublish: true,
+      }
     );
     return null;
   };
 
   const handleChangeMorningHeadcount = (count: 2 | 3) => {
     if (activeRecord.isPublished) return;
-    updateActiveRecord((rec) => ({
-      ...rec,
-      morningHeadcount: count,
-    }));
-    appendAudit(
-      `Set morning shift size to ${count} (${count === 2 ? 'SLM+IML' : 'SLM+IML+IM'})`
+    updateActiveRecord(
+      (rec) => ({
+        ...rec,
+        morningHeadcount: count,
+      }),
+      {
+        action: `Set morning shift size to ${count} (${count === 2 ? 'SLM+IML' : 'SLM+IML+IM'})`,
+      }
     );
   };
 
   const handleReset = () => {
     if (activeRecord.isPublished) return;
-    updateActiveRecord(() =>
-      createInitialRecord(year, monthIndex, roster, false, allRecords[prevMonthKey] ?? null)
+    updateActiveRecord(
+      () => createInitialRecord(year, monthIndex, roster, false, allRecords[prevMonthKey] ?? null),
+      { action: `Reset draft for ${MONTH_NAMES[monthIndex]} ${year} (spillover preserved)` }
     );
-    appendAudit(`Reset draft for ${MONTH_NAMES[monthIndex]} ${year} (spillover preserved)`);
   };
 
   const handleToggleEditMode = () => {
@@ -897,37 +1112,42 @@ export function App() {
     }
 
     const postPublish = Boolean(activeRecord.firstPublishedAt || activeRecord.isPublished);
-    updateActiveRecord((rec) => ({
-      ...rec,
-      grid: draftGrid,
-      hasGenerated: true,
-      metadata: rec.metadata
+    const preview = netDetails.slice(0, 4).join('; ');
+    const extra = netDetails.length > 4 ? ` (+${netDetails.length - 4} more)` : '';
+    updateActiveRecord(
+      (rec) => ({
+        ...rec,
+        grid: draftGrid,
+        hasGenerated: true,
+        metadata: rec.metadata
+          ? {
+              ...rec.metadata,
+              redeemedCOCells: draftRedeemedCO,
+              holidayRefCells: draftHolidayRef,
+            }
+          : {
+              holidayWorkedCells: {},
+              redeemedCOCells: draftRedeemedCO,
+              holidayRefCells: draftHolidayRef,
+              warnings: [],
+              generatedAt: new Date().toISOString(),
+            },
+      }),
+      netDetails.length > 0
         ? {
-            ...rec.metadata,
-            redeemedCOCells: draftRedeemedCO,
-            holidayRefCells: draftHolidayRef,
+            action: `Manual edits (${
+              activeRecord.isPublished
+                ? 'Published'
+                : postPublish
+                ? 'After 1st Publish'
+                : 'Draft'
+            }): ${preview}${extra}`,
+            category: 'manual_edit',
+            isPostPublish: postPublish,
+            details: netDetails,
           }
-        : {
-            holidayWorkedCells: {},
-            redeemedCOCells: draftRedeemedCO,
-            holidayRefCells: draftHolidayRef,
-            warnings: [],
-            generatedAt: new Date().toISOString(),
-          },
-    }));
-    if (netDetails.length > 0) {
-      const preview = netDetails.slice(0, 4).join('; ');
-      const extra = netDetails.length > 4 ? ` (+${netDetails.length - 4} more)` : '';
-      appendAudit(
-        `Manual edits (${activeRecord.isPublished ? 'Published' : postPublish ? 'After 1st Publish' : 'Draft'}): ${preview}${extra}`,
-        currentMonthKey,
-        {
-          category: 'manual_edit',
-          isPostPublish: postPublish,
-          details: netDetails,
-        }
-      );
-    }
+        : undefined
+    );
     setIsEditMode(false);
     setDraftGrid(null);
     setBufferedEdits([]);
@@ -997,6 +1217,15 @@ export function App() {
       return next;
     });
     appendAudit(`Deleted saved month ${monthKey}`, monthKey);
+    if (loadSessionToken()) {
+      inFlightWritesRef.current += 1;
+      void cloudDeleteMonth(monthKey)
+        .then(() => syncFromCloud(true))
+        .catch(() => {})
+        .finally(() => {
+          inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
+        });
+    }
   };
 
   const handleExportExcel = () => {
@@ -1038,6 +1267,11 @@ export function App() {
     try {
       const text = await file.text();
       const parsed = parseBackupJson(text);
+      if (loadSessionToken()) {
+        await cloudImportBackup(parsed.roster, parsed.months);
+        await syncFromCloud(false);
+        return;
+      }
       setRoster(parsed.roster);
       setAllRecords(parsed.months);
       if (parsed.accessConfig.admins.length > 0) {
@@ -1045,8 +1279,10 @@ export function App() {
       }
       setAuditLog(parsed.auditLog);
       appendAudit(`Imported JSON backup (${Object.keys(parsed.months).length} month(s))`);
-    } catch {
-      window.alert('Could not import backup: invalid JSON file.');
+    } catch (err) {
+      window.alert(
+        err instanceof Error ? err.message : 'Could not import backup: invalid JSON file.'
+      );
     }
   };
 
@@ -1056,108 +1292,123 @@ export function App() {
       appendAudit(`Updated team roster (${nextRoster.length} members)`, currentMonthKey, {
         category: 'team',
       });
+      if (loadSessionToken()) {
+        inFlightWritesRef.current += 1;
+        setSyncState('syncing');
+        void cloudSaveRoster(nextRoster, currentMonthKey)
+          .then(() => syncFromCloud(true))
+          .catch((err) => {
+            if ((err as { status?: number })?.status === 401) handleAuthRevoked();
+            else setSyncState('offline');
+          })
+          .finally(() => {
+            inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
+          });
+      }
     }
   };
 
-  const handleSubmitAccessRequest = (
+  const handleLoginAttempt = async (userId: string, pin: string): Promise<string | null> => {
+    try {
+      const res = await cloudLogin({ userId }, pin);
+      saveSessionToken(res.token);
+      setCurrentAdmin(res.user);
+      await syncFromCloud(false);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Incorrect password / PIN.';
+    }
+  };
+
+  const handleSubmitAccessRequest = async (
     req: Omit<EditAccessRequest, 'id' | 'status' | 'requestedAt'>
-  ) => {
-    const newReq: EditAccessRequest = {
-      ...req,
-      id: `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      status: 'pending',
-      requestedAt: new Date().toISOString(),
-    };
-    setAccessConfig((prev) => ({
-      ...prev,
-      requests: [newReq, ...(prev.requests ?? [])],
-    }));
-    appendAudit(`Requested edit access${req.reason ? ` (${req.reason})` : ''}`, currentMonthKey, {
-      category: 'access',
-      isPostPublish: false,
-      actorOverride: req.name,
-      actorRoleOverride: 'editor',
-    });
+  ): Promise<string | null> => {
+    try {
+      await cloudRequestEditAccess({ ...req, monthKey: currentMonthKey });
+      await syncFromCloud(true);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Could not submit access request.';
+    }
   };
 
-  const handleApproveAccessRequest = (requestId: string) => {
-    if (!currentAdmin || currentAdmin.role !== 'admin') return;
-    const req = (accessConfig.requests ?? []).find((r) => r.id === requestId);
-    if (!req) return;
-    const nowIso = new Date().toISOString();
-    const newEditor: AdminUser = {
-      id: `editor-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      name: req.name,
-      pin: req.desiredPin,
-      role: 'editor',
-      memberId: req.memberId,
-      approvedBy: currentAdmin.name,
-      approvedAt: nowIso,
-    };
-    setAccessConfig((prev) => {
-      const exists = prev.admins.some(
-        (a) => a.name.trim().toLowerCase() === req.name.trim().toLowerCase()
-      );
-      return normalizeAccessConfig({
-        admins: exists ? prev.admins : [...prev.admins, newEditor],
-        requests: (prev.requests ?? []).map((r) =>
-          r.id === requestId
-            ? { ...r, status: 'approved', reviewedBy: currentAdmin.name, reviewedAt: nowIso }
-            : r
-        ),
-      });
-    });
-    appendAudit(`Approved edit access for ${req.name}`, currentMonthKey, {
-      category: 'access',
-      isPostPublish: false,
-    });
+  const handleApproveAccessRequest = async (requestId: string): Promise<string | null> => {
+    if (!currentAdmin || currentAdmin.role !== 'admin') return 'Admin access required.';
+    try {
+      await cloudApproveAccessRequest(requestId, currentMonthKey);
+      await syncFromCloud(true);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Could not approve request.';
+    }
   };
 
-  const handleRejectAccessRequest = (requestId: string) => {
-    if (!currentAdmin || currentAdmin.role !== 'admin') return;
-    const req = (accessConfig.requests ?? []).find((r) => r.id === requestId);
-    if (!req) return;
-    const nowIso = new Date().toISOString();
-    setAccessConfig((prev) =>
-      normalizeAccessConfig({
-        ...prev,
-        requests: (prev.requests ?? []).map((r) =>
-          r.id === requestId
-            ? { ...r, status: 'rejected', reviewedBy: currentAdmin.name, reviewedAt: nowIso }
-            : r
-        ),
-      })
-    );
-    appendAudit(`Declined edit access request for ${req.name}`, currentMonthKey, {
-      category: 'access',
-      isPostPublish: false,
-    });
+  const handleRejectAccessRequest = async (requestId: string): Promise<string | null> => {
+    if (!currentAdmin || currentAdmin.role !== 'admin') return 'Admin access required.';
+    try {
+      await cloudRejectAccessRequest(requestId, currentMonthKey);
+      await syncFromCloud(true);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Could not decline request.';
+    }
   };
 
-  const handleChangeOwnPassword = (
+  const handleGrantEditor = async (
+    name: string,
+    pin: string,
+    memberId?: string
+  ): Promise<string | null> => {
+    if (!currentAdmin || currentAdmin.role !== 'admin') return 'Admin access required.';
+    try {
+      await cloudGrantEditor(name, pin, memberId, currentMonthKey);
+      await syncFromCloud(true);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Could not add editor.';
+    }
+  };
+
+  const handleRevokeEditor = async (userId: string): Promise<string | null> => {
+    if (!currentAdmin || currentAdmin.role !== 'admin') return 'Admin access required.';
+    try {
+      await cloudRevokeEditor(userId, currentMonthKey);
+      await syncFromCloud(true);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Could not revoke access.';
+    }
+  };
+
+  const handleResetEditorPin = async (
+    userId: string,
+    newPin: string
+  ): Promise<string | null> => {
+    if (!currentAdmin || currentAdmin.role !== 'admin') return 'Admin access required.';
+    try {
+      await cloudResetEditorPin(userId, newPin, currentMonthKey);
+      await syncFromCloud(true);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Could not reset password.';
+    }
+  };
+
+  const handleChangeOwnPassword = async (
     adminId: string,
     currentPin: string,
     nextPin: string
-  ): string | null => {
-    const target = accessConfig.admins.find((a) => a.id === adminId);
-    if (!target || currentAdmin?.id !== adminId) {
+  ): Promise<string | null> => {
+    if (!currentAdmin || currentAdmin.id !== adminId) {
       return 'You can change only your own password.';
     }
-    if (target.pin !== currentPin) {
-      return 'Current password / PIN is incorrect.';
+    try {
+      await cloudChangeOwnPassword(currentPin, nextPin, currentMonthKey);
+      await syncFromCloud(true);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Could not update password.';
     }
-    setAccessConfig((prev) =>
-      normalizeAccessConfig({
-        ...prev,
-        admins: prev.admins.map((a) => (a.id === adminId ? { ...a, pin: nextPin } : a)),
-      })
-    );
-    setCurrentAdmin((prev) => (prev && prev.id === adminId ? { ...prev, pin: nextPin } : prev));
-    appendAudit(`Updated own password`, currentMonthKey, {
-      category: 'access',
-      isPostPublish: false,
-    });
-    return null;
   };
 
   const isAdmin = currentAdmin !== null;
@@ -1199,6 +1450,38 @@ export function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void syncFromCloud(false)}
+              title={
+                syncState === 'offline'
+                  ? 'Cloud connection unreachable — tap to retry sync'
+                  : 'Synced across all devices via Cloudflare D1 — tap to refresh'
+              }
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                syncState === 'offline'
+                  ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                  : syncState === 'syncing' || syncState === 'connecting'
+                  ? 'border-sky-200 bg-sky-50 text-sky-800'
+                  : 'border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100'
+              }`}
+            >
+              {syncState === 'offline' ? (
+                <CloudOff className="h-3.5 w-3.5" />
+              ) : syncState === 'syncing' || syncState === 'connecting' ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Cloud className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {syncState === 'offline'
+                  ? 'Offline'
+                  : syncState === 'syncing' || syncState === 'connecting'
+                  ? 'Syncing'
+                  : 'Live Sync'}
+              </span>
+            </button>
+
             {isAdmin && activeRecord.hasGenerated && (
               <div className="hidden sm:flex items-center gap-1.5">
                 <div
@@ -1285,6 +1568,18 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-[1600px] space-y-4 px-2.5 py-3 sm:px-6 sm:py-4">
+        {syncNotice && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-950">
+            <span>{syncNotice}</span>
+            <button
+              type="button"
+              onClick={() => setSyncNotice(null)}
+              className="font-semibold text-amber-900 hover:underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         {!isAdmin ? (
           <ViewerDashboard
             year={year}
@@ -1606,8 +1901,9 @@ export function App() {
         roster={roster}
         accessConfig={accessConfig}
         currentAdmin={currentAdmin}
-        onLoginSuccess={(admin) => setCurrentAdmin(admin)}
+        onLoginAttempt={handleLoginAttempt}
         onLogout={() => {
+          saveSessionToken(null);
           setCurrentAdmin(null);
           setActiveTab('grid');
           setIsEditMode(false);
@@ -1616,19 +1912,11 @@ export function App() {
           setIsForceUnpublishOpen(false);
           setIsDecSeedModalOpen(false);
           setEditLockedNotice(false);
+          void syncFromCloud(false);
         }}
-        onUpdateAccessConfig={(next) => {
-          const normalized = normalizeAccessConfig(next);
-          setAccessConfig(normalized);
-          if (currentAdmin) {
-            const refreshed = normalized.admins.find((a) => a.id === currentAdmin.id);
-            if (refreshed) setCurrentAdmin(refreshed);
-          }
-          appendAudit('Updated authorized editor access settings', currentMonthKey, {
-            category: 'access',
-            isPostPublish: false,
-          });
-        }}
+        onGrantEditor={handleGrantEditor}
+        onRevokeEditor={handleRevokeEditor}
+        onResetEditorPin={handleResetEditorPin}
         onSubmitAccessRequest={handleSubmitAccessRequest}
         onApproveRequest={handleApproveAccessRequest}
         onRejectRequest={handleRejectAccessRequest}

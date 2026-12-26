@@ -3,8 +3,6 @@ import {
   Check,
   CheckCircle2,
   Clock,
-  Eye,
-  EyeOff,
   KeyRound,
   Lock,
   ShieldCheck,
@@ -22,13 +20,21 @@ interface AccessModalProps {
   roster: TeamMember[];
   accessConfig: AccessConfig;
   currentAdmin: AdminUser | null;
-  onLoginSuccess: (admin: AdminUser) => void;
+  onLoginAttempt: (userId: string, pin: string) => Promise<string | null>;
   onLogout: () => void;
-  onUpdateAccessConfig: (next: AccessConfig) => void;
-  onSubmitAccessRequest: (req: Omit<EditAccessRequest, 'id' | 'status' | 'requestedAt'>) => void;
-  onApproveRequest: (requestId: string) => void;
-  onRejectRequest: (requestId: string) => void;
-  onChangeOwnPassword: (adminId: string, currentPin: string, nextPin: string) => string | null;
+  onGrantEditor: (name: string, pin: string, memberId?: string) => Promise<string | null>;
+  onRevokeEditor: (userId: string) => Promise<string | null>;
+  onResetEditorPin: (userId: string, newPin: string) => Promise<string | null>;
+  onSubmitAccessRequest: (
+    req: Omit<EditAccessRequest, 'id' | 'status' | 'requestedAt'>
+  ) => Promise<string | null>;
+  onApproveRequest: (requestId: string) => Promise<string | null>;
+  onRejectRequest: (requestId: string) => Promise<string | null>;
+  onChangeOwnPassword: (
+    adminId: string,
+    currentPin: string,
+    nextPin: string
+  ) => Promise<string | null>;
 }
 
 export const AccessModal: React.FC<AccessModalProps> = ({
@@ -37,9 +43,11 @@ export const AccessModal: React.FC<AccessModalProps> = ({
   roster,
   accessConfig,
   currentAdmin,
-  onLoginSuccess,
+  onLoginAttempt,
   onLogout,
-  onUpdateAccessConfig,
+  onGrantEditor,
+  onRevokeEditor,
+  onResetEditorPin,
   onSubmitAccessRequest,
   onApproveRequest,
   onRejectRequest,
@@ -51,6 +59,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
   );
   const [pinInput, setPinInput] = useState('');
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
 
   // Access request form (for non-admin team members)
   const eligibleRequestMembers = useMemo(() => {
@@ -75,35 +84,42 @@ export const AccessModal: React.FC<AccessModalProps> = ({
   const [newPin, setNewPin] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
   const [adminError, setAdminError] = useState('');
-  const [showPins, setShowPins] = useState(false);
+  const [resetTargetId, setResetTargetId] = useState<string | null>(null);
+  const [resetPinValue, setResetPinValue] = useState('');
 
   if (!isOpen) return null;
 
-  const isPrimaryAdmin = currentAdmin?.role === 'admin' || currentAdmin?.name.trim().toLowerCase() === 'sandeep';
+  const isPrimaryAdmin =
+    currentAdmin?.role === 'admin' || currentAdmin?.name.trim().toLowerCase() === 'sandeep';
   const requests = accessConfig.requests ?? [];
   const pendingRequests = requests.filter((r) => r.status === 'pending');
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const target = accessConfig.admins.find(
-      (a) => a.id === (selectedAdminId || accessConfig.admins[0]?.id)
-    );
-    if (!target) {
+    if (busy) return;
+    const targetId = selectedAdminId || accessConfig.admins[0]?.id;
+    if (!targetId) {
       setError('No authorized editor configured.');
       return;
     }
-    if (pinInput.trim() === target.pin) {
-      setError('');
-      setPinInput('');
-      onLoginSuccess(target);
-      onClose();
-    } else {
-      setError('Incorrect password / PIN. Please try again.');
+    setBusy(true);
+    setError('');
+    try {
+      const err = await onLoginAttempt(targetId, pinInput.trim());
+      if (err) {
+        setError(err);
+      } else {
+        setPinInput('');
+        onClose();
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
-  const handleRequestSubmit = (e: React.FormEvent) => {
+  const handleRequestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const pickedMember =
       roster.find((m) => m.id === (reqMemberId || eligibleRequestMembers[0]?.id)) ?? null;
     const finalName = (reqMemberId === '__custom__' ? reqCustomName : pickedMember?.name ?? '').trim();
@@ -119,9 +135,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
       });
       return;
     }
-    if (
-      pendingRequests.some((r) => r.name.trim().toLowerCase() === finalName.toLowerCase())
-    ) {
+    if (pendingRequests.some((r) => r.name.trim().toLowerCase() === finalName.toLowerCase())) {
       setReqFeedback({
         type: 'err',
         text: `An access request for ${finalName} is already pending Sandeep's approval.`,
@@ -133,24 +147,33 @@ export const AccessModal: React.FC<AccessModalProps> = ({
       return;
     }
 
-    onSubmitAccessRequest({
-      memberId: reqMemberId !== '__custom__' ? pickedMember?.id : undefined,
-      name: finalName,
-      desiredPin: reqPin.trim(),
-      reason: reqReason.trim() || undefined,
-    });
-    setReqPin('');
-    setReqReason('');
-    setReqCustomName('');
-    setReqFeedback({
-      type: 'ok',
-      text: `Request submitted for ${finalName}. You can log in once Sandeep approves it.`,
-    });
+    setBusy(true);
+    try {
+      const err = await onSubmitAccessRequest({
+        memberId: reqMemberId !== '__custom__' ? pickedMember?.id : undefined,
+        name: finalName,
+        desiredPin: reqPin.trim(),
+        reason: reqReason.trim() || undefined,
+      });
+      if (err) {
+        setReqFeedback({ type: 'err', text: err });
+        return;
+      }
+      setReqPin('');
+      setReqReason('');
+      setReqCustomName('');
+      setReqFeedback({
+        type: 'ok',
+        text: `Request sent for ${finalName}. It is now synced across devices — sign in once Sandeep approves it.`,
+      });
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleOwnPasswordSubmit = (e: React.FormEvent) => {
+  const handleOwnPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentAdmin) return;
+    if (!currentAdmin || busy) return;
     if (nextPwd.trim().length < 4) {
       setPwdFeedback({ type: 'err', text: 'New password must be at least 4 characters.' });
       return;
@@ -159,76 +182,94 @@ export const AccessModal: React.FC<AccessModalProps> = ({
       setPwdFeedback({ type: 'err', text: 'New password and confirmation do not match.' });
       return;
     }
-    const err = onChangeOwnPassword(currentAdmin.id, currPwd.trim(), nextPwd.trim());
-    if (err) {
-      setPwdFeedback({ type: 'err', text: err });
-      return;
+    setBusy(true);
+    try {
+      const err = await onChangeOwnPassword(currentAdmin.id, currPwd.trim(), nextPwd.trim());
+      if (err) {
+        setPwdFeedback({ type: 'err', text: err });
+        return;
+      }
+      setCurrPwd('');
+      setNextPwd('');
+      setConfirmPwd('');
+      setPwdFeedback({ type: 'ok', text: 'Your password was updated across all devices.' });
+      setTimeout(() => setPwdFeedback(null), 3000);
+    } finally {
+      setBusy(false);
     }
-    setCurrPwd('');
-    setNextPwd('');
-    setConfirmPwd('');
-    setPwdFeedback({ type: 'ok', text: 'Your password was updated.' });
-    setTimeout(() => setPwdFeedback(null), 3000);
   };
 
-  const handleAddEditorDirect = (e: React.FormEvent) => {
+  const handleAddEditorDirect = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isPrimaryAdmin) return;
+    if (!isPrimaryAdmin || busy) return;
     const trimmedName = newName.trim();
     const trimmedPin = newPin.trim();
     if (!trimmedName || trimmedPin.length < 4) {
-      setAdminError('Enter editor name and password (min 4 chars).');
+      setAdminError('Enter member name and password (min 4 chars).');
       return;
     }
-    if (
-      accessConfig.admins.some((a) => a.name.toLowerCase() === trimmedName.toLowerCase())
-    ) {
+    if (accessConfig.admins.some((a) => a.name.toLowerCase() === trimmedName.toLowerCase())) {
       setAdminError('An editor with that name already exists.');
       return;
     }
     const matchedRoster = roster.find(
       (m) => m.name.trim().toLowerCase() === trimmedName.toLowerCase()
     );
-    const nextEditor: AdminUser = {
-      id: `editor-${Date.now()}`,
-      name: trimmedName,
-      pin: trimmedPin,
-      role: 'editor',
-      memberId: matchedRoster?.id,
-      approvedBy: currentAdmin?.name ?? 'Sandeep',
-      approvedAt: new Date().toISOString(),
-    };
-    onUpdateAccessConfig({
-      ...accessConfig,
-      admins: [...accessConfig.admins, nextEditor],
-    });
-    setNewName('');
-    setNewPin('');
+    setBusy(true);
     setAdminError('');
-    setSavedNotice(`Approved ${nextEditor.name} as editor.`);
-    setTimeout(() => setSavedNotice(''), 2500);
+    try {
+      const err = await onGrantEditor(trimmedName, trimmedPin, matchedRoster?.id);
+      if (err) {
+        setAdminError(err);
+        return;
+      }
+      setNewName('');
+      setNewPin('');
+      setSavedNotice(`Granted ${trimmedName} (synced).`);
+      setTimeout(() => setSavedNotice(''), 2500);
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleUpdateEditorPin = (id: string, pin: string) => {
-    if (!isPrimaryAdmin) return;
-    onUpdateAccessConfig({
-      ...accessConfig,
-      admins: accessConfig.admins.map((a) => (a.id === id ? { ...a, pin } : a)),
-    });
-    setSavedNotice('Updated.');
-    setTimeout(() => setSavedNotice(''), 2000);
+  const handleConfirmResetPin = async (userId: string, name: string) => {
+    if (!isPrimaryAdmin || busy) return;
+    if (resetPinValue.trim().length < 4) {
+      setAdminError('Password must be at least 4 characters.');
+      return;
+    }
+    setBusy(true);
+    setAdminError('');
+    try {
+      const err = await onResetEditorPin(userId, resetPinValue.trim());
+      if (err) {
+        setAdminError(err);
+        return;
+      }
+      setResetTargetId(null);
+      setResetPinValue('');
+      setSavedNotice(`Reset password for ${name}.`);
+      setTimeout(() => setSavedNotice(''), 2500);
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleRevokeEditor = (id: string) => {
-    if (!isPrimaryAdmin || currentAdmin?.id === id) return;
-    const target = accessConfig.admins.find((a) => a.id === id);
-    if (!target || target.role === 'admin') return;
-    onUpdateAccessConfig({
-      ...accessConfig,
-      admins: accessConfig.admins.filter((a) => a.id !== id),
-    });
-    setSavedNotice(`Revoked edit access for ${target.name}.`);
-    setTimeout(() => setSavedNotice(''), 2500);
+  const handleRevoke = async (id: string, name: string) => {
+    if (!isPrimaryAdmin || currentAdmin?.id === id || busy) return;
+    setBusy(true);
+    setAdminError('');
+    try {
+      const err = await onRevokeEditor(id);
+      if (err) {
+        setAdminError(err);
+        return;
+      }
+      setSavedNotice(`Revoked ${name}.`);
+      setTimeout(() => setSavedNotice(''), 2500);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -254,10 +295,10 @@ export const AccessModal: React.FC<AccessModalProps> = ({
               </h2>
               <p className="text-[11px] text-slate-500">
                 {!currentAdmin
-                  ? 'Sandeep has admin access; team members can request edit approval'
+                  ? 'Cloud-synced users · Sandeep approves team requests'
                   : isPrimaryAdmin
-                  ? 'Approve editor requests, manage passwords & edit all rotas'
-                  : 'Authorized to edit rotas and update your own password'}
+                  ? 'Approve requests, manage editors & sync across all devices'
+                  : 'Authorized to edit rotas and update only your own password'}
               </p>
             </div>
           </div>
@@ -347,8 +388,8 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                     {error && <p className="mt-1.5 text-xs font-medium text-red-600">{error}</p>}
                   </div>
                   <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-                    Need edit access? Switch to the <strong>Request Edit Access</strong> tab above.
-                    Sandeep (Admin) can approve your request.
+                    Need edit access? Switch to <strong>Request Edit Access</strong> above. Once
+                    Sandeep approves your request, you can sign in from any device.
                   </div>
                   <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
                     <button
@@ -360,9 +401,10 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                     </button>
                     <button
                       type="submit"
-                      className="min-h-[42px] rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+                      disabled={busy}
+                      className="min-h-[42px] rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
                     >
-                      Sign In
+                      {busy ? 'Signing in...' : 'Sign In'}
                     </button>
                   </div>
                 </form>
@@ -420,7 +462,10 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                       <input
                         type="text"
                         value={reqReason}
-                        onChange={(e) => setReqReason(e.target.value)}
+                        onChange={(e) => {
+                          setReqReason(e.target.value);
+                          setReqFeedback(null);
+                        }}
                         placeholder="e.g. Updating leave / managing backup shifts"
                         className="min-h-[40px] w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-emerald-600 focus:outline-none"
                       />
@@ -438,9 +483,10 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                     )}
                     <button
                       type="submit"
-                      className="min-h-[42px] w-full rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                      disabled={busy}
+                      className="min-h-[42px] w-full rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
                     >
-                      Send Edit Access Request to Sandeep
+                      {busy ? 'Submitting...' : 'Send Edit Access Request to Sandeep'}
                     </button>
                   </form>
 
@@ -557,9 +603,10 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                 <div className="flex justify-end">
                   <button
                     type="submit"
-                    className="min-h-[36px] rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                    disabled={busy}
+                    className="min-h-[36px] rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
                   >
-                    Update My Password
+                    {busy ? 'Saving...' : 'Update My Password'}
                   </button>
                 </div>
               </form>
@@ -603,15 +650,27 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                             <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => onApproveRequest(req.id)}
-                                className="min-h-[34px] rounded-md bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setBusy(true);
+                                  const err = await onApproveRequest(req.id);
+                                  if (err) setAdminError(err);
+                                  setBusy(false);
+                                }}
+                                className="min-h-[34px] rounded-md bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
                               >
                                 Approve
                               </button>
                               <button
                                 type="button"
-                                onClick={() => onRejectRequest(req.id)}
-                                className="min-h-[34px] rounded-md border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setBusy(true);
+                                  const err = await onRejectRequest(req.id);
+                                  if (err) setAdminError(err);
+                                  setBusy(false);
+                                }}
+                                className="min-h-[34px] rounded-md border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
                               >
                                 Reject
                               </button>
@@ -628,67 +687,82 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                       <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
                         Admin &amp; Approved Editors ({accessConfig.admins.length})
                       </h3>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setShowPins((s) => !s)}
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-800"
-                        >
-                          {showPins ? (
-                            <EyeOff className="h-3.5 w-3.5" />
-                          ) : (
-                            <Eye className="h-3.5 w-3.5" />
-                          )}
-                          {showPins ? 'Hide' : 'Show'}
-                        </button>
-                        {savedNotice && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
-                            <Check className="h-3 w-3" /> {savedNotice}
-                          </span>
-                        )}
-                      </div>
+                      {savedNotice && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                          <Check className="h-3 w-3" /> {savedNotice}
+                        </span>
+                      )}
                     </div>
-                    <div className="space-y-2 max-h-44 overflow-y-auto">
+                    <div className="space-y-2 max-h-48 overflow-y-auto">
                       {accessConfig.admins.map((a) => {
                         const isSelfAdmin = a.role === 'admin';
+                        const isResetting = resetTargetId === a.id;
                         return (
                           <div
                             key={a.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2"
+                            className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2.5"
                           >
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-semibold text-slate-800">
-                                {a.name}
-                              </span>
-                              <span
-                                className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                                  isSelfAdmin
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : 'bg-indigo-100 text-indigo-800'
-                                }`}
-                              >
-                                {isSelfAdmin ? 'Admin' : 'Editor'}
-                              </span>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-semibold text-slate-800">
+                                  {a.name}
+                                </span>
+                                <span
+                                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                    isSelfAdmin
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-indigo-100 text-indigo-800'
+                                  }`}
+                                >
+                                  {isSelfAdmin ? 'Admin' : 'Editor'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {!isSelfAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setResetTargetId(isResetting ? null : a.id);
+                                      setResetPinValue('');
+                                      setAdminError('');
+                                    }}
+                                    className="min-h-[30px] rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                                  >
+                                    {isResetting ? 'Cancel' : 'Reset Password'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleRevoke(a.id, a.name)}
+                                  disabled={isSelfAdmin || busy}
+                                  className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-25"
+                                  title={
+                                    isSelfAdmin ? 'Primary admin cannot be removed' : 'Revoke edit access'
+                                  }
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
                             </div>
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type={showPins ? 'text' : 'password'}
-                                value={a.pin}
-                                onChange={(e) => handleUpdateEditorPin(a.id, e.target.value)}
-                                className="min-h-[34px] w-24 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono"
-                                placeholder="Password"
-                                title="Password / PIN"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => handleRevokeEditor(a.id)}
-                                disabled={isSelfAdmin}
-                                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-25"
-                                title={isSelfAdmin ? 'Primary admin cannot be removed' : 'Revoke edit access'}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
+                            {isResetting && (
+                              <div className="flex items-center gap-1.5 pt-1">
+                                <input
+                                  type="password"
+                                  value={resetPinValue}
+                                  onChange={(e) => setResetPinValue(e.target.value)}
+                                  placeholder="New password (min 4 chars)"
+                                  className="min-h-[32px] flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleConfirmResetPin(a.id, a.name)}
+                                  className="min-h-[32px] rounded bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+                                >
+                                  Save
+                                </button>
+                              </div>
+                            )}
                           </div>
                         );
                       })}
@@ -701,7 +775,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                     className="space-y-1.5 border-t border-slate-200 pt-3"
                   >
                     <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                      Grant Edit Access Directly
+                      Grant Edit Access Directly (Syncs Across Devices)
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <input
@@ -715,7 +789,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                         className="min-h-[38px] flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
                       />
                       <input
-                        type="text"
+                        type="password"
                         value={newPin}
                         onChange={(e) => {
                           setNewPin(e.target.value);
@@ -726,7 +800,8 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                       />
                       <button
                         type="submit"
-                        className="min-h-[38px] inline-flex items-center gap-1 rounded bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                        disabled={busy}
+                        className="min-h-[38px] inline-flex items-center gap-1 rounded bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
                       >
                         <UserPlus className="h-3.5 w-3.5" />
                         Grant

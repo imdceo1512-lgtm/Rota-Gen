@@ -10,7 +10,7 @@ interface EmergencyUnpublishModalProps {
   currentAdmin: AdminUser | null;
   onClose: () => void;
   /** Returns null on success, or a validation error message string on failure */
-  onConfirmUnpublish: (reason: string, pin: string) => string | null;
+  onConfirmUnpublish: (reason: string, pin: string) => Promise<string | null> | string | null;
 }
 
 export const EmergencyUnpublishModal: React.FC<EmergencyUnpublishModalProps> = ({
@@ -25,28 +25,36 @@ export const EmergencyUnpublishModal: React.FC<EmergencyUnpublishModalProps> = (
   const [reason, setReason] = useState('');
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (!isOpen) {
       setReason('');
       setPin('');
       setError('');
+      setBusy(false);
     }
   }, [isOpen]);
 
   if (!isOpen || !currentAdmin) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const err = onConfirmUnpublish(reason, pin);
-    if (err) {
-      setError(err);
-      return;
+    if (busy) return;
+    setBusy(true);
+    try {
+      const err = await onConfirmUnpublish(reason, pin);
+      if (err) {
+        setError(err);
+        return;
+      }
+      setReason('');
+      setPin('');
+      setError('');
+      onClose();
+    } finally {
+      setBusy(false);
     }
-    setReason('');
-    setPin('');
-    setError('');
-    onClose();
   };
 
   return (
@@ -157,10 +165,11 @@ export const EmergencyUnpublishModal: React.FC<EmergencyUnpublishModalProps> = (
             </button>
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-700 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-rose-800"
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-700 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-rose-800 disabled:opacity-50"
             >
               <Unlock className="h-3.5 w-3.5" />
-              Unlock &amp; Revert to Draft
+              {busy ? 'Verifying...' : 'Unlock & Revert to Draft'}
             </button>
           </div>
         </form>

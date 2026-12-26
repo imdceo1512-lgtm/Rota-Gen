@@ -4,6 +4,9 @@ node_modules/
 # Build output
 dist/
 dist-ssr/
+.cloudflare/
+.wrangler/
+.dev.vars*
 
 # Editor / OS / Logs
 .vscode/*
