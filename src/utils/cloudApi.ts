@@ -124,6 +124,11 @@ export async function cloudLogin(
   });
 }
 
+export async function cloudLogout(): Promise<void> {
+  if (!loadSessionToken()) return;
+  await apiRequest('/api/auth/logout', { method: 'POST' });
+}
+
 export async function cloudRequestEditAccess(
   req: Omit<EditAccessRequest, 'id' | 'status' | 'requestedAt'> & { monthKey?: string; teamId?: string }
 ): Promise<{ ok: boolean; id: string }> {
@@ -198,10 +203,13 @@ export async function cloudChangeOwnPassword(
   monthKey: string,
   teamId?: string
 ): Promise<void> {
-  await apiRequest(`/api/access/password${teamQuery(teamId)}`, {
+  const res = await apiRequest<{ ok: boolean; token?: string }>(`/api/access/password${teamQuery(teamId)}`, {
     method: 'POST',
     body: { teamId, currentPin, nextPin, monthKey },
   });
+  if (res.token) {
+    saveSessionToken(res.token);
+  }
 }
 
 export async function cloudSaveRoster(
@@ -219,12 +227,28 @@ export async function cloudSaveMonth(
   monthKey: string,
   record: MonthRecord,
   audit?: CloudAuditInput,
-  teamId?: string
-): Promise<void> {
-  await apiRequest(`/api/months/${encodeURIComponent(monthKey)}${teamQuery(teamId)}`, {
+  teamId?: string,
+  expectedUpdatedAt?: string
+): Promise<{ ok: boolean; updatedAt: string }> {
+  return apiRequest<{ ok: boolean; updatedAt: string }>(`/api/months/${encodeURIComponent(monthKey)}${teamQuery(teamId)}`, {
     method: 'PUT',
-    body: { teamId, record, audit },
+    body: { teamId, record, audit, expectedUpdatedAt },
   });
+}
+
+export async function cloudForceUnpublish(
+  monthKey: string,
+  pin: string,
+  reason: string,
+  teamId?: string
+): Promise<{ ok: boolean; updatedAt: string }> {
+  return apiRequest<{ ok: boolean; updatedAt: string }>(
+    `/api/months/${encodeURIComponent(monthKey)}/unpublish${teamQuery(teamId)}`,
+    {
+      method: 'POST',
+      body: { teamId, pin, reason },
+    }
+  );
 }
 
 export async function cloudDeleteMonth(monthKey: string, teamId?: string): Promise<void> {
@@ -248,7 +272,8 @@ export async function cloudCreateTeam(input: {
   name: string;
   slug?: string;
   locations: string[];
-  defaultMorningHeadcount?: 2 | 3;
+  defaultMorningHeadcount?: number;
+  defaultAfternoonHeadcount?: number;
   defaultWeekendMode?: WeekendMode;
   defaultStandby?: boolean;
   adminName?: string;
@@ -266,7 +291,8 @@ export async function cloudUpdateTeam(
   patch: {
     name?: string;
     locations?: string[];
-    defaultMorningHeadcount?: 2 | 3;
+    defaultMorningHeadcount?: number;
+    defaultAfternoonHeadcount?: number;
     defaultWeekendMode?: WeekendMode;
     defaultStandby?: boolean;
     makeDefault?: boolean;

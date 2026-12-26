@@ -12,6 +12,7 @@ export const DEFAULT_TEAM_CONFIG: TeamConfig = {
   isDefault: true,
   sortOrder: 0,
   defaultMorningHeadcount: 2,
+  defaultAfternoonHeadcount: 4,
   defaultWeekendMode: 'reduced',
   defaultStandby: true,
 };

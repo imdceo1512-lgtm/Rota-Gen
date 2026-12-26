@@ -300,7 +300,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   {/* Sticky Left: Member */}
                   <td
                     className={`sticky left-0 z-20 border-r border-slate-200 px-2.5 sm:px-3 py-1.5 font-semibold text-slate-800 whitespace-nowrap sticky-left-shadow md:shadow-none ${
-                      isLead ? 'bg-purple-50/70' : 'bg-white group-hover:bg-slate-50'
+                      isLead ? 'bg-purple-50' : 'bg-white group-hover:bg-slate-50'
                     }`}
                   >
                     {member.name}
@@ -308,7 +308,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   {/* Sticky Left: Location */}
                   <td
                     className={`md:sticky md:left-[136px] md:z-20 border-r border-slate-200 px-2 py-1.5 whitespace-nowrap ${
-                      isLead ? 'bg-purple-50/70' : 'bg-white group-hover:bg-slate-50'
+                      isLead ? 'bg-purple-50' : 'bg-white group-hover:bg-slate-50'
                     }`}
                   >
                     <span
@@ -320,7 +320,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   {/* Sticky Left: Role */}
                   <td
                     className={`md:sticky md:left-[228px] md:z-20 border-r border-slate-300 px-2 py-1.5 whitespace-nowrap md:sticky-left-shadow ${
-                      isLead ? 'bg-purple-50/70' : 'bg-white group-hover:bg-slate-50'
+                      isLead ? 'bg-purple-50' : 'bg-white group-hover:bg-slate-50'
                     }`}
                   >
                     <span
@@ -475,10 +475,15 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
             {/* IM Coverage */}
             <tr>
               <td
-                colSpan={3}
-                className="sticky left-0 z-20 border-b border-r border-slate-300 bg-sky-50 px-3 py-1.5 font-semibold text-sky-900 sticky-left-shadow"
+                className="sticky left-0 z-20 border-b border-r border-slate-200 bg-sky-50 px-2 sm:px-3 py-1.5 font-semibold text-sky-900 whitespace-nowrap sticky-left-shadow md:shadow-none"
               >
-                IM Count <span className="font-normal text-sky-700">(excl. Lead/NJ)</span>
+                IM Count
+              </td>
+              <td
+                colSpan={2}
+                className="md:sticky md:left-[136px] md:z-20 border-b border-r border-slate-300 bg-sky-50 px-2 py-1.5 font-normal text-sky-700 whitespace-nowrap md:sticky-left-shadow"
+              >
+                (excl. Lead/NJ)
               </td>
               {days.map((d) => {
                 const c = coverageByIso.get(d.iso);
@@ -504,7 +509,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   </td>
                 );
               })}
-              <td colSpan={6} className="sticky right-0 z-20 border-b border-l border-slate-300 bg-slate-100 px-2 py-1 text-center text-[10px] text-slate-500 sticky-right-shadow">
+              <td colSpan={6} className="lg:sticky lg:right-0 lg:z-20 border-b border-l border-slate-300 bg-slate-100 px-2 py-1 text-center text-[10px] text-slate-500 lg:sticky-right-shadow">
                 Daily Coverage Check
               </td>
             </tr>
@@ -512,10 +517,15 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
             {/* IA Coverage */}
             <tr>
               <td
-                colSpan={3}
-                className="sticky left-0 z-20 border-b border-r border-slate-300 bg-slate-100 px-3 py-1.5 font-semibold text-slate-800 sticky-left-shadow"
+                className="sticky left-0 z-20 border-b border-r border-slate-200 bg-slate-100 px-2 sm:px-3 py-1.5 font-semibold text-slate-800 whitespace-nowrap sticky-left-shadow md:shadow-none"
               >
-                IA Count <span className="font-normal text-slate-500">(excl. Lead/NJ)</span>
+                IA Count
+              </td>
+              <td
+                colSpan={2}
+                className="md:sticky md:left-[136px] md:z-20 border-b border-r border-slate-300 bg-slate-100 px-2 py-1.5 font-normal text-slate-500 whitespace-nowrap md:sticky-left-shadow"
+              >
+                (excl. Lead/NJ)
               </td>
               {days.map((d) => {
                 const c = coverageByIso.get(d.iso);
@@ -541,7 +551,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   </td>
                 );
               })}
-              <td colSpan={6} className="sticky right-0 z-20 border-b border-l border-slate-300 bg-slate-100 px-2 py-1 text-center text-[10px] text-slate-500 sticky-right-shadow">
+              <td colSpan={6} className="lg:sticky lg:right-0 lg:z-20 border-b border-l border-slate-300 bg-slate-100 px-2 py-1 text-center text-[10px] text-slate-500 lg:sticky-right-shadow">
                 SME Required / Shift
               </td>
             </tr>
@@ -549,10 +559,15 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
             {/* Gen + Status Row */}
             <tr>
               <td
-                colSpan={3}
-                className="sticky left-0 z-20 border-r border-slate-300 bg-indigo-50/70 px-3 py-1.5 font-semibold text-indigo-900 sticky-left-shadow"
+                className="sticky left-0 z-20 border-r border-slate-200 bg-indigo-50 px-2 sm:px-3 py-1.5 font-semibold text-indigo-900 whitespace-nowrap sticky-left-shadow md:shadow-none"
               >
                 Gen / Status
+              </td>
+              <td
+                colSpan={2}
+                className="md:sticky md:left-[136px] md:z-20 border-r border-slate-300 bg-indigo-50 px-2 py-1.5 text-[10px] text-indigo-700 whitespace-nowrap md:sticky-left-shadow"
+              >
+                Shift Health
               </td>
               {days.map((d) => {
                 const c = coverageByIso.get(d.iso);
@@ -584,7 +599,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   </td>
                 );
               })}
-              <td colSpan={6} className="sticky right-0 z-20 border-l border-slate-300 bg-slate-100 px-2 py-1 text-center text-[10px] font-medium text-slate-600 sticky-right-shadow">
+              <td colSpan={6} className="lg:sticky lg:right-0 lg:z-20 border-l border-slate-300 bg-slate-100 px-2 py-1 text-center text-[10px] font-medium text-slate-600 lg:sticky-right-shadow">
                 {coverage.filter((c) => c.warnings.length > 0).length === 0 ? (
                   <span className="text-emerald-700 font-semibold">All Days OK</span>
                 ) : (

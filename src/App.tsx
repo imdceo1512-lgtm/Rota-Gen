@@ -9,10 +9,12 @@ import {
   Cloud,
   CloudOff,
   Database,
+  Eye,
   History,
   LayoutGrid,
   List,
   Lock,
+  Pencil,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -43,6 +45,7 @@ import { generateRota } from './engine/scheduler';
 import {
   computeDayCoverage,
   computeFairnessAlerts,
+  computeFlagSummary,
   computeMemberStats,
   reconcileWarningsWithGrid,
 } from './engine/stats';
@@ -54,6 +57,7 @@ import {
   AuditEntry,
   EditAccessRequest,
   ExtremeOverrideProposal,
+  FlagCategory,
   LeaveRequest,
   Location,
   MonthRecord,
@@ -70,6 +74,7 @@ import {
   buildWeekendsForMonth,
   formatShortDate,
   getExtendedMonthDays,
+  toIso,
 } from './utils/dateUtils';
 import {
   exportBackupJson,
@@ -85,9 +90,11 @@ import {
   cloudCreateTeam,
   cloudDeleteMonth,
   cloudDeleteTeam,
+  cloudForceUnpublish,
   cloudGrantEditor,
   cloudImportBackup,
   cloudLogin,
+  cloudLogout,
   cloudRejectAccessRequest,
   cloudRequestEditAccess,
   cloudResetEditorPin,
@@ -167,6 +174,7 @@ function createInitialRecord(
   const holidays = createEmptyHolidayMap(teamLocations);
   const leaveRequests: LeaveRequest[] = [];
   const defaultMorning = teamConfig?.defaultMorningHeadcount ?? 2;
+  const defaultAfternoon = teamConfig?.defaultAfternoonHeadcount ?? 4;
   const defaultMode = teamConfig?.defaultWeekendMode ?? 'reduced';
   const defaultStandby = teamConfig?.defaultStandby ?? true;
   let weekends = buildWeekendsForMonth(year, monthIndex).map((wk) => ({
@@ -183,12 +191,14 @@ function createInitialRecord(
       leaveRequests,
       weekends,
       morningHeadcount: defaultMorning,
+      afternoonHeadcount: defaultAfternoon,
     });
     return {
       monthKey: toMonthKey(year, monthIndex),
       year,
       monthIndex,
       morningHeadcount: defaultMorning,
+      afternoonHeadcount: defaultAfternoon,
       rosterSnapshot: roster.map((m) => ({ ...m })),
       holidays,
       leaveRequests,
@@ -251,6 +261,7 @@ function createInitialRecord(
     year,
     monthIndex,
     morningHeadcount: defaultMorning,
+    afternoonHeadcount: defaultAfternoon,
     holidays,
     leaveRequests,
     weekends,
@@ -284,6 +295,7 @@ export function App() {
 
   // Default to Viewer mode
   const [currentAdmin, setCurrentAdmin] = useState<AdminUser | null>(null);
+  const [isViewerPreview, setIsViewerPreview] = useState(false);
   const [isAccessModalOpen, setIsAccessModalOpen] = useState(false);
   const [isTeamModalOpen, setIsTeamModalOpen] = useState(false);
   const [isManageTeamsModalOpen, setIsManageTeamsModalOpen] = useState(false);
@@ -305,6 +317,10 @@ export function App() {
   const inFlightWritesRef = useRef(0);
   const syncSeqRef = useRef(0);
   const isEditModeRef = useRef(false);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const [headerHeight, setHeaderHeight] = useState(64);
+  const serverUpdatedAtRef = useRef<Record<string, string>>({});
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
   const teamMenuRef = useRef<HTMLDivElement | null>(null);
   const activeTeamRef = useRef(activeTeam);
   activeTeamRef.current = activeTeam;
@@ -319,6 +335,8 @@ export function App() {
 
   // Pending extreme no-go Weekend DBA role override proposals awaiting admin approval
   const [pendingOverrides, setPendingOverrides] = useState<ExtremeOverrideProposal[]>([]);
+  const [flagCategoryFilter, setFlagCategoryFilter] = useState<'all' | FlagCategory>('all');
+  const [showAllFlags, setShowAllFlags] = useState(false);
 
   // Explicit Manual Edit mode buffer (works on both Draft and Published rotas)
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
@@ -334,6 +352,24 @@ export function App() {
   useEffect(() => {
     isEditModeRef.current = isEditMode;
   }, [isEditMode]);
+
+  useEffect(() => {
+    document.title = `${activeTeam.name} · Shift Rota Generator`;
+  }, [activeTeam.name]);
+
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const measure = () => setHeaderHeight(Math.round(el.getBoundingClientRect().height));
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
 
   useEffect(() => {
     if (!isTeamMenuOpen) return;
@@ -356,6 +392,7 @@ export function App() {
   const handleAuthRevoked = useCallback(() => {
     saveSessionToken(null);
     setCurrentAdmin(null);
+    setIsViewerPreview(false);
     setActiveTab('grid');
     setIsEditMode(false);
     setDraftGrid(null);
@@ -420,6 +457,11 @@ export function App() {
         setRoster(state.roster);
         setAccessConfig(normalizeAccessConfig(state.accessConfig));
         setAuditLog(state.auditLog);
+        for (const [mKey, mRec] of Object.entries(state.months)) {
+          if (mRec?.updatedAt) {
+            serverUpdatedAtRef.current[`${state.activeTeam.id}|${mKey}`] = mRec.updatedAt;
+          }
+        }
         setAllRecords(state.months);
 
         if (state.sessionUser) {
@@ -471,6 +513,7 @@ export function App() {
     currentAdmin &&
       (isSuperAdmin || !currentAdmin.teamId || currentAdmin.teamId === activeTeam.id)
   );
+  const isInEditView = canEditCurrentTeam && !isViewerPreview;
   const isTeamAdminForCurrent = Boolean(
     currentAdmin &&
       (isSuperAdmin ||
@@ -575,7 +618,7 @@ export function App() {
     );
   }, [allRecords, currentMonthKey, prevMonthKey, year, monthIndex, roster, activeTeam]);
 
-  const persistMonthToCloud = async (
+  const persistMonthToCloud = (
     targetMonthKey: string,
     record: MonthRecord,
     audit?: CloudAuditInput
@@ -584,28 +627,49 @@ export function App() {
     const teamId = activeTeamRef.current.id;
     inFlightWritesRef.current += 1;
     setSyncState('syncing');
-    try {
-      await cloudSaveMonth(targetMonthKey, record, audit, teamId);
-      setSyncState('synced');
-      if (audit) {
-        const refreshed = await fetchCloudState(teamId);
-        if (refreshed.activeTeam.id === activeTeamRef.current.id) {
-          setAuditLog(refreshed.auditLog);
+
+    writeQueueRef.current = writeQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        const key = `${teamId}|${targetMonthKey}`;
+        const expectedUpdatedAt = serverUpdatedAtRef.current[key];
+        try {
+          const res = await cloudSaveMonth(
+            targetMonthKey,
+            record,
+            audit,
+            teamId,
+            expectedUpdatedAt
+          );
+          if (res?.updatedAt) {
+            serverUpdatedAtRef.current[key] = res.updatedAt;
+          }
+          setSyncState('synced');
+          if (audit) {
+            const refreshed = await fetchCloudState(teamId);
+            if (refreshed.activeTeam.id === activeTeamRef.current.id) {
+              setAuditLog(refreshed.auditLog);
+            }
+          }
+        } catch (err) {
+          const status = (err as { status?: number })?.status;
+          if (status === 401) {
+            handleAuthRevoked();
+          } else if (status === 409) {
+            setSyncNotice('Updated on another device — syncing latest version.');
+            inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
+            await syncFromCloud(false, teamId);
+            return;
+          } else {
+            setSyncState('offline');
+            setSyncNotice(
+              `Saved locally; cloud sync error: ${err instanceof Error ? err.message : 'network error'}`
+            );
+          }
+        } finally {
+          inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
         }
-      }
-    } catch (err) {
-      const status = (err as { status?: number })?.status;
-      if (status === 401) {
-        handleAuthRevoked();
-      } else {
-        setSyncState('offline');
-        setSyncNotice(
-          `Saved locally; cloud sync error: ${err instanceof Error ? err.message : 'network error'}`
-        );
-      }
-    } finally {
-      inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
-    }
+      });
   };
 
   const updateActiveRecord = (
@@ -677,6 +741,16 @@ export function App() {
     [roster, year, monthIndex, priorRecordsSignature]
   );
 
+  // Preserve snapshot roster on historical Published months so former members remain visible
+  const displayedRoster = useMemo(() => {
+    if (activeRecord.isPublished && activeRecord.rosterSnapshot?.length) {
+      if (!isEditMode) return activeRecord.rosterSnapshot;
+      const snapIds = new Set(activeRecord.rosterSnapshot.map((m) => m.id));
+      return [...activeRecord.rosterSnapshot, ...roster.filter((m) => !snapIds.has(m.id))];
+    }
+    return roster;
+  }, [activeRecord.isPublished, activeRecord.rosterSnapshot, isEditMode, roster]);
+
   // Displayed grid & metadata (uses draft buffers during Manual Edit mode)
   const displayedGrid = isEditMode && draftGrid ? draftGrid : activeRecord.grid;
   const displayedMetadata = useMemo(() => {
@@ -694,43 +768,53 @@ export function App() {
   const stats = useMemo(
     () =>
       computeMemberStats(
-        roster,
+        displayedRoster,
         days,
         displayedGrid,
         activeRecord.holidays,
         displayedMetadata,
         carryOver
       ),
-    [roster, days, displayedGrid, activeRecord.holidays, displayedMetadata, carryOver]
+    [displayedRoster, days, displayedGrid, activeRecord.holidays, displayedMetadata, carryOver]
   );
+
+  const activeMorningHeadcount =
+    activeRecord.morningHeadcount ?? activeTeam.defaultMorningHeadcount ?? 2;
+  const activeAfternoonHeadcount =
+    activeRecord.afternoonHeadcount ?? activeTeam.defaultAfternoonHeadcount ?? 4;
 
   const coverage = useMemo(
     () =>
       computeDayCoverage(
-        roster,
+        displayedRoster,
         days,
         displayedGrid,
-        activeRecord.morningHeadcount ?? 2
+        activeMorningHeadcount,
+        activeAfternoonHeadcount
       ),
-    [roster, days, displayedGrid, activeRecord.morningHeadcount]
+    [displayedRoster, days, displayedGrid, activeMorningHeadcount, activeAfternoonHeadcount]
   );
 
-  const displayedWarnings = useMemo(
+  const flagSummary = useMemo(
     () =>
-      reconcileWarningsWithGrid(
-        displayedMetadata?.warnings ?? [],
-        roster,
+      computeFlagSummary({
+        roster: displayedRoster,
         days,
-        displayedGrid,
-        activeRecord.morningHeadcount ?? 2,
-        coverage
-      ),
+        grid: displayedGrid,
+        weekends: activeRecord.weekends,
+        morningHeadcount: activeMorningHeadcount,
+        afternoonHeadcount: activeAfternoonHeadcount,
+        generationWarnings: displayedMetadata?.warnings ?? [],
+        coverage,
+      }),
     [
-      displayedMetadata?.warnings,
-      roster,
+      displayedRoster,
       days,
       displayedGrid,
-      activeRecord.morningHeadcount,
+      activeRecord.weekends,
+      activeMorningHeadcount,
+      activeAfternoonHeadcount,
+      displayedMetadata?.warnings,
       coverage,
     ]
   );
@@ -741,11 +825,14 @@ export function App() {
   );
 
   const warningDaysCount = useMemo(
-    () => coverage.filter((c) => c.warnings.length > 0).length,
-    [coverage]
+    () => new Set(flagSummary.map((f) => f.dateIso)).size,
+    [flagSummary]
   );
 
-  const fairnessAlerts = useMemo(() => computeFairnessAlerts(stats), [stats]);
+  const fairnessAlerts = useMemo(
+    () => computeFairnessAlerts(stats, { morningHeadcount: activeMorningHeadcount }),
+    [stats, activeMorningHeadcount]
+  );
   const fairnessWarnCount = useMemo(
     () => fairnessAlerts.filter((a) => a.severity === 'warning').length,
     [fairnessAlerts]
@@ -877,7 +964,8 @@ export function App() {
       leaveRequests: activeRecord.leaveRequests,
       weekends: activeRecord.weekends,
       carryOver,
-      morningHeadcount: activeRecord.morningHeadcount ?? 2,
+      morningHeadcount: activeMorningHeadcount,
+      afternoonHeadcount: activeAfternoonHeadcount,
     });
     updateActiveRecord(
       (rec) => ({
@@ -891,9 +979,7 @@ export function App() {
         hasGenerated: true,
       }),
       {
-        action: `Generated rota for ${MONTH_NAMES[monthIndex]} ${year} (Morning=${
-          activeRecord.morningHeadcount ?? 2
-        })`,
+        action: `Generated rota for ${MONTH_NAMES[monthIndex]} ${year} (Mrng=${activeMorningHeadcount}, Aftn=${activeAfternoonHeadcount})`,
         category: 'generate',
       }
     );
@@ -922,6 +1008,11 @@ export function App() {
         const resolvedKeys = new Set<string>();
         const resolvedSmeSides = new Set<string>();
 
+        const lastMonthDayIso = toIso(
+          year,
+          monthIndex,
+          new Date(year, monthIndex + 1, 0).getDate()
+        );
         for (const p of selected) {
           if (p.kind === 'weekend-shift' || p.kind === 'weekend-standby') {
             const sat = p.satDate ?? p.dateIso;
@@ -933,12 +1024,19 @@ export function App() {
               const monIso = addDaysIso(sat, -5);
               for (let offset = 0; offset < 5; offset++) {
                 const wdIso = addDaysIso(monIso, offset);
-                if (wdIso in row && (row[wdIso] === '' || row[wdIso] === 'H')) {
+                const curC = row[wdIso];
+                if (
+                  wdIso in row &&
+                  (curC === '' || curC === 'H' || curC === 'IM' || curC === 'IA' || curC === 'Gen')
+                ) {
                   row[wdIso] = 'Weekend';
                 }
               }
-              // Grant 2 Pending CO recovery days cleanly without silently forcing weekday offs
-              nextDeferred[p.memberId] = (nextDeferred[p.memberId] ?? 0) + 2;
+              // Grant 2 Pending CO only when recovery falls inside this month (month-end weekends get Week-1 CO via carryOver)
+              const touchesMonthEnd = sat <= lastMonthDayIso && sun >= lastMonthDayIso;
+              if (!touchesMonthEnd) {
+                nextDeferred[p.memberId] = (nextDeferred[p.memberId] ?? 0) + 2;
+              }
             }
             nextGrid[p.memberId] = row;
             resolvedKeys.add(`${sat}|${p.role}`);
@@ -1031,7 +1129,7 @@ export function App() {
           ? `FIRST PUBLISH: Published ${MONTH_NAMES[monthIndex]} ${year} rota (locked)`
           : `RE-PUBLISHED: Published ${MONTH_NAMES[monthIndex]} ${year} rota (first published by ${firstPubBy})`,
         category: 'publish',
-        isPostPublish: true,
+        isPostPublish: !isFirstPublish,
       }
     );
   };
@@ -1047,35 +1145,40 @@ export function App() {
     if (!pin.trim()) {
       return 'Please enter your Password / PIN.';
     }
+    const teamId = activeTeam.id;
+    inFlightWritesRef.current += 1;
+    setSyncState('syncing');
     try {
-      await cloudLogin({ userId: currentAdmin.id }, pin.trim());
-    } catch (err) {
-      return err instanceof Error ? err.message : 'Incorrect password / PIN.';
-    }
-
-    const prevPubNote =
-      activeRecord.publishedBy || activeRecord.publishedAt
-        ? ` [prev publish: ${activeRecord.publishedBy ?? 'Editor'}${
-            activeRecord.publishedAt ? ` @ ${activeRecord.publishedAt}` : ''
-          }]`
-        : '';
-    updateActiveRecord(
-      (rec) => ({
-        ...rec,
-        isPublished: false,
-        publishedAt: undefined,
-        publishedBy: undefined,
-      }),
-      {
-        action: `FORCE UNPUBLISHED (Emergency) ${MONTH_NAMES[monthIndex]} ${year} — Reason: ${cleanReason}${prevPubNote}`,
-        category: 'unpublish',
-        isPostPublish: true,
+      const res = await cloudForceUnpublish(currentMonthKey, pin.trim(), cleanReason, teamId);
+      if (res?.updatedAt) {
+        serverUpdatedAtRef.current[`${teamId}|${currentMonthKey}`] = res.updatedAt;
       }
-    );
+      setAllRecords((prev) => {
+        const cur = prev[currentMonthKey];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [currentMonthKey]: {
+            ...cur,
+            isPublished: false,
+            publishedAt: undefined,
+            publishedBy: undefined,
+            updatedAt: res?.updatedAt ?? new Date().toISOString(),
+          },
+        };
+      });
+      setSyncState('synced');
+    } catch (err) {
+      setSyncState('offline');
+      return err instanceof Error ? err.message : 'Incorrect password / PIN.';
+    } finally {
+      inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
+    }
+    void syncFromCloud(true);
     return null;
   };
 
-  const handleChangeMorningHeadcount = (count: 2 | 3) => {
+  const handleChangeMorningHeadcount = (count: number) => {
     if (activeRecord.isPublished) return;
     updateActiveRecord(
       (rec) => ({
@@ -1083,7 +1186,20 @@ export function App() {
         morningHeadcount: count,
       }),
       {
-        action: `Set morning shift size to ${count} (${count === 2 ? 'SLM+IML' : 'SLM+IML+IM'})`,
+        action: `Set weekday morning size to ${count}`,
+      }
+    );
+  };
+
+  const handleChangeAfternoonHeadcount = (count: number) => {
+    if (activeRecord.isPublished) return;
+    updateActiveRecord(
+      (rec) => ({
+        ...rec,
+        afternoonHeadcount: count,
+      }),
+      {
+        action: `Set weekday afternoon size to ${count}`,
       }
     );
   };
@@ -1109,7 +1225,7 @@ export function App() {
     const clonedGrid: RotaGrid = {};
     const clonedRedeemed: Record<string, Record<string, boolean>> = {};
     const clonedHolRef: Record<string, Record<string, string>> = {};
-    for (const m of roster) {
+    for (const m of displayedRoster) {
       clonedGrid[m.id] = { ...(activeRecord.grid[m.id] ?? {}) };
       clonedRedeemed[m.id] = { ...(activeRecord.metadata?.redeemedCOCells?.[m.id] ?? {}) };
       clonedHolRef[m.id] = { ...(activeRecord.metadata?.holidayRefCells?.[m.id] ?? {}) };
@@ -1124,14 +1240,14 @@ export function App() {
 
   const handleSaveManualEdits = () => {
     if (!canEditCurrentTeam || !draftGrid) return;
-    const memberById = new Map(roster.map((m) => [m.id, m.name]));
+    const memberById = new Map(displayedRoster.map((m) => [m.id, m.name]));
     const origGrid = activeRecord.grid;
     const origRedeemed = activeRecord.metadata?.redeemedCOCells ?? {};
     const origHolRef = activeRecord.metadata?.holidayRefCells ?? {};
 
     const netDetails: string[] = [];
     const seenMemberDate = new Set<string>();
-    for (const m of roster) {
+    for (const m of displayedRoster) {
       for (const d of days) {
         const key = `${m.id}|${d.iso}`;
         if (seenMemberDate.has(key)) continue;
@@ -1180,7 +1296,9 @@ export function App() {
                 roster,
                 days,
                 draftGrid,
-                rec.morningHeadcount ?? 2
+                rec.morningHeadcount ?? activeTeam.defaultMorningHeadcount ?? 2,
+                undefined,
+                rec.afternoonHeadcount ?? activeTeam.defaultAfternoonHeadcount ?? 4
               ),
             }
           : {
@@ -1277,13 +1395,21 @@ export function App() {
     });
     appendAudit(`Deleted saved month ${monthKey}`, monthKey);
     if (loadSessionToken()) {
+      const teamId = activeTeam.id;
       inFlightWritesRef.current += 1;
-      void cloudDeleteMonth(monthKey, activeTeam.id)
-        .then(() => syncFromCloud(true))
-        .catch(() => {})
-        .finally(() => {
+      void (async () => {
+        let deleted = false;
+        try {
+          await cloudDeleteMonth(monthKey, teamId);
+          delete serverUpdatedAtRef.current[`${teamId}|${monthKey}`];
+          deleted = true;
+        } catch {
+          // Keep local state cleanly; background sync will reconcile
+        } finally {
           inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
-        });
+        }
+        if (deleted) void syncFromCloud(true);
+      })();
     }
   };
 
@@ -1293,7 +1419,7 @@ export function App() {
       locations: activeTeam.locations,
       year,
       monthIndex,
-      roster,
+      roster: displayedRoster,
       days,
       grid: activeRecord.grid,
       holidays: activeRecord.holidays,
@@ -1310,7 +1436,7 @@ export function App() {
       locations: activeTeam.locations,
       year,
       monthIndex,
-      roster,
+      roster: displayedRoster,
       days,
       grid: activeRecord.grid,
       holidays: activeRecord.holidays,
@@ -1357,17 +1483,22 @@ export function App() {
         category: 'team',
       });
       if (loadSessionToken()) {
+        const teamId = activeTeam.id;
         inFlightWritesRef.current += 1;
         setSyncState('syncing');
-        void cloudSaveRoster(nextRoster, currentMonthKey, activeTeam.id)
-          .then(() => syncFromCloud(true))
-          .catch((err) => {
+        void (async () => {
+          let ok = false;
+          try {
+            await cloudSaveRoster(nextRoster, currentMonthKey, teamId);
+            ok = true;
+          } catch (err) {
             if ((err as { status?: number })?.status === 401) handleAuthRevoked();
             else setSyncState('offline');
-          })
-          .finally(() => {
+          } finally {
             inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
-          });
+          }
+          if (ok) void syncFromCloud(true);
+        })();
       }
     }
   };
@@ -1386,6 +1517,7 @@ export function App() {
     const targetId = target?.id ?? slugOrId;
 
     setIsTeamMenuOpen(false);
+    setIsViewerPreview(false);
     setIsEditMode(false);
     setDraftGrid(null);
     setBufferedEdits([]);
@@ -1517,7 +1649,8 @@ export function App() {
     name: string;
     slug?: string;
     locations: string[];
-    defaultMorningHeadcount: 2 | 3;
+    defaultMorningHeadcount: number;
+    defaultAfternoonHeadcount: number;
     defaultWeekendMode: WeekendMode;
     defaultStandby: boolean;
     adminName?: string;
@@ -1543,7 +1676,8 @@ export function App() {
     patch: {
       name?: string;
       locations?: string[];
-      defaultMorningHeadcount?: 2 | 3;
+      defaultMorningHeadcount?: number;
+      defaultAfternoonHeadcount?: number;
       defaultWeekendMode?: WeekendMode;
       defaultStandby?: boolean;
       makeDefault?: boolean;
@@ -1561,7 +1695,7 @@ export function App() {
 
   const handleAssignTeamAdmin = async (
     teamId: string,
-    input: { userId?: string; name?: string; pin?: string }
+    input: { userId?: string; name?: string; pin?: string; memberId?: string }
   ): Promise<string | null> => {
     if (!isSuperAdmin) return 'Super Admin access required.';
     try {
@@ -1604,7 +1738,7 @@ export function App() {
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
       {/* Top Navbar */}
-      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
+      <header ref={headerRef} className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:px-6 sm:py-3">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg bg-emerald-800 text-white shadow-xs shrink-0">
@@ -1627,7 +1761,7 @@ export function App() {
               </div>
               <p className="text-[11px] sm:text-xs text-slate-500 truncate">
                 {MONTH_NAMES[monthIndex]} {year} ·{' '}
-                {canEditCurrentTeam && currentAdmin
+                {isInEditView && currentAdmin
                   ? `${
                       isSuperAdmin
                         ? 'Super Admin'
@@ -1635,6 +1769,8 @@ export function App() {
                         ? 'Team Admin'
                         : 'Editor'
                     } (${currentAdmin.name})`
+                  : isViewerPreview && currentAdmin
+                  ? `Viewer Mode (${currentAdmin.name}) · Published rotas only`
                   : 'Team View · Published rotas only'}
               </p>
 
@@ -1680,7 +1816,7 @@ export function App() {
                       );
                     })}
                   </div>
-                  {isSuperAdmin && (
+                  {isSuperAdmin && !isViewerPreview && (
                     <div className="border-t border-slate-200 pt-1.5 mt-1.5">
                       <button
                         type="button"
@@ -1733,7 +1869,7 @@ export function App() {
               </span>
             </button>
 
-            {canEditCurrentTeam && activeRecord.hasGenerated && (
+            {isInEditView && activeRecord.hasGenerated && (
               <div className="hidden sm:flex items-center gap-1.5">
                 <div
                   className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
@@ -1774,7 +1910,36 @@ export function App() {
               </div>
             )}
 
-            {isSuperAdmin && (
+            {canEditCurrentTeam && (
+              <button
+                type="button"
+                onClick={() => setIsViewerPreview((v) => !v)}
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 sm:px-3 py-1.5 text-xs font-semibold shadow-xs transition ${
+                  isViewerPreview
+                    ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+                title={
+                  isViewerPreview
+                    ? 'Return to Edit Mode with scheduling controls and Flag Summary'
+                    : 'Preview read-only Viewer Mode (no audit/flags/controls)'
+                }
+              >
+                {isViewerPreview ? (
+                  <>
+                    <Pencil className="h-3.5 w-3.5 text-amber-700" />
+                    <span>Edit Mode</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3.5 w-3.5 text-slate-600" />
+                    <span>Viewer Mode</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {isSuperAdmin && !isViewerPreview && (
               <button
                 type="button"
                 onClick={() => setIsManageTeamsModalOpen(true)}
@@ -1786,7 +1951,7 @@ export function App() {
               </button>
             )}
 
-            {canEditCurrentTeam && (
+            {isInEditView && (
               <button
                 type="button"
                 onClick={() => setIsTeamModalOpen(true)}
@@ -1867,13 +2032,28 @@ export function App() {
             </button>
           </div>
         )}
-        {!canEditCurrentTeam ? (
+        {isViewerPreview && canEditCurrentTeam && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-950">
+            <span>
+              Viewing <strong>{activeTeam.name}</strong> in <strong>Viewer Mode preview</strong> —
+              edit controls, Flag Summary, and audit tables are hidden.
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsViewerPreview(false)}
+              className="rounded-md bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              Switch to Edit Mode
+            </button>
+          </div>
+        )}
+        {!isInEditView ? (
           <ViewerDashboard
             locations={activeTeam.locations}
             year={year}
             monthIndex={monthIndex}
             onChangeMonthYear={handleChangeMonthYear}
-            roster={roster}
+            roster={displayedRoster}
             days={days}
             grid={activeRecord.grid}
             holidays={activeRecord.holidays}
@@ -1894,8 +2074,16 @@ export function App() {
               monthIndex={monthIndex}
               maxDateIso={maxDateIso}
               onChangeMonthYear={handleChangeMonthYear}
-              morningHeadcount={activeRecord.morningHeadcount ?? 2}
+              morningHeadcount={activeMorningHeadcount}
               onChangeMorningHeadcount={handleChangeMorningHeadcount}
+              afternoonHeadcount={activeAfternoonHeadcount}
+              onChangeAfternoonHeadcount={handleChangeAfternoonHeadcount}
+              teamDefaults={{
+                morning: activeTeam.defaultMorningHeadcount ?? 2,
+                afternoon: activeTeam.defaultAfternoonHeadcount ?? 4,
+                weekendMode: activeTeam.defaultWeekendMode ?? 'reduced',
+                enableStandby: activeTeam.defaultStandby ?? true,
+              }}
               roster={roster}
               stats={stats}
               holidays={activeRecord.holidays}
@@ -1927,42 +2115,6 @@ export function App() {
               onSaveManualEdits={handleSaveManualEdits}
               onCancelManualEdits={handleCancelManualEdits}
             />
-
-            {activeRecord.hasGenerated &&
-              displayedWarnings.length > 0 && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                    <div className="space-y-1">
-                      <p className="font-semibold">
-                        Scheduling Notices ({displayedWarnings.length}):
-                      </p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {displayedWarnings.slice(0, 8).map((w, idx) => (
-                          <span
-                            key={idx}
-                            className={`inline-flex rounded px-2 py-0.5 text-[11px] font-medium ${
-                              w.severity === 'error'
-                                ? 'bg-red-100 text-red-800'
-                                : w.severity === 'info'
-                                ? 'bg-sky-100 text-sky-800'
-                                : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {w.message}
-                          </span>
-                        ))}
-                        {displayedWarnings.length > 8 && (
-                          <span className="self-center text-[11px] text-amber-700">
-                            +{displayedWarnings.length - 8} more (hover red cells in
-                            Coverage Check row)
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-[240px] flex-1">
@@ -2064,7 +2216,10 @@ export function App() {
             {activeTab === 'grid' && (
               <>
                 {isEditMode && (
-                  <div className="sticky top-[62px] z-30 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs shadow-sm">
+                  <div
+                    style={{ top: `${headerHeight + 4}px` }}
+                    className="sticky z-30 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs shadow-sm"
+                  >
                     <span className="font-medium text-amber-950">
                       <strong>Manual Edit Mode Active</strong> ·{' '}
                       {bufferedEdits.length === 0
@@ -2116,7 +2271,7 @@ export function App() {
                 {gridViewMode === 'cards' ? (
                   <DayCardView
                     locations={activeTeam.locations}
-                    roster={roster}
+                    roster={displayedRoster}
                     days={days}
                     grid={displayedGrid}
                     holidays={activeRecord.holidays}
@@ -2132,7 +2287,7 @@ export function App() {
                 ) : (
                   <RotaGridTable
                     locations={activeTeam.locations}
-                    roster={roster}
+                    roster={displayedRoster}
                     days={days}
                     grid={displayedGrid}
                     holidays={activeRecord.holidays}
@@ -2147,10 +2302,131 @@ export function App() {
                     }}
                   />
                 )}
+                {activeRecord.hasGenerated && isInEditView && (() => {
+                  const flagMeta: Array<{ key: FlagCategory; label: string }> = [
+                    { key: 'missing_role', label: 'Missed Roles / SME' },
+                    { key: 'bargained_headcount', label: 'Bargained IA / Low HC' },
+                    { key: 'rare_role', label: 'Mid SLA / SME Alerts' },
+                    { key: 'weekend_weekday_work', label: 'Wknd DBA Weekday Work' },
+                    { key: 'weekend_weekday_off', label: 'Wknd DBA Off' },
+                    { key: 'schedule_exception', label: 'Schedule Exceptions' },
+                  ];
+                  const counts = new Map<FlagCategory, number>();
+                  for (const item of flagSummary) {
+                    counts.set(item.category, (counts.get(item.category) ?? 0) + 1);
+                  }
+                  const activeFilter =
+                    flagCategoryFilter !== 'all' && (counts.get(flagCategoryFilter) ?? 0) > 0
+                      ? flagCategoryFilter
+                      : 'all';
+                  const filteredFlags =
+                    activeFilter === 'all'
+                      ? flagSummary
+                      : flagSummary.filter((f) => f.category === activeFilter);
+                  const visibleFlags = showAllFlags ? filteredFlags : filteredFlags.slice(0, 8);
+
+                  if (flagSummary.length === 0 && fairnessAlerts.length === 0) {
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-2 text-xs text-emerald-900">
+                        <span className="inline-flex items-center gap-1.5 font-semibold">
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                          Flag Summary: 0 flags — SLM/SLA/IML/IAL, bargained IA, Weekend DBA weekdays, and fairness checks OK
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-950 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                          <span className="font-semibold">
+                            Flag Summary ({flagSummary.length} notice
+                            {flagSummary.length === 1 ? '' : 's'}
+                            {fairnessAlerts.length > 0
+                              ? ` · ${fairnessAlerts.length} fairness flag${fairnessAlerts.length === 1 ? '' : 's'}`
+                              : ''}
+                            )
+                          </span>
+                          {flagSummary.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setFlagCategoryFilter('all')}
+                              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold transition ${
+                                activeFilter === 'all'
+                                  ? 'bg-slate-900 text-white'
+                                  : 'border border-amber-300 bg-white text-slate-700 hover:bg-amber-100'
+                              }`}
+                            >
+                              All ({flagSummary.length})
+                            </button>
+                          )}
+                          {flagMeta.map((cat) => {
+                            const cnt = counts.get(cat.key) ?? 0;
+                            if (cnt === 0) return null;
+                            const isSel = activeFilter === cat.key;
+                            return (
+                              <button
+                                key={cat.key}
+                                type="button"
+                                onClick={() => setFlagCategoryFilter(isSel ? 'all' : cat.key)}
+                                className={`rounded-full px-2 py-0.5 text-[11px] font-semibold transition ${
+                                  isSel
+                                    ? 'bg-slate-900 text-white'
+                                    : 'border border-amber-300 bg-white text-amber-900 hover:bg-amber-100'
+                                }`}
+                              >
+                                {cat.label}: {cnt}
+                              </button>
+                            );
+                          })}
+                          {fairnessAlerts.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('fairness')}
+                              className="rounded-full border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
+                            >
+                              Fairness: {fairnessAlerts.length} →
+                            </button>
+                          )}
+                        </div>
+                        {filteredFlags.length > 8 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllFlags((v) => !v)}
+                            className="text-[11px] font-semibold text-amber-900 underline hover:text-slate-900"
+                          >
+                            {showAllFlags ? 'Show fewer' : `Show all ${filteredFlags.length}`}
+                          </button>
+                        )}
+                      </div>
+                      {visibleFlags.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {visibleFlags.map((w) => (
+                            <span
+                              key={w.id}
+                              className={`inline-flex rounded px-2 py-0.5 text-[11px] font-medium ${
+                                w.severity === 'error'
+                                  ? 'bg-red-100 text-red-800 border border-red-200'
+                                  : w.severity === 'info'
+                                  ? 'bg-sky-100 text-sky-900 border border-sky-200'
+                                  : 'bg-amber-100 text-amber-900 border border-amber-300/70'
+                              }`}
+                            >
+                              {w.message}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 <FairnessSummaryTable
                   locations={activeTeam.locations}
                   stats={stats}
                   carryOver={carryOver}
+                  morningHeadcount={activeMorningHeadcount}
                 />
               </>
             )}
@@ -2160,6 +2436,7 @@ export function App() {
                 locations={activeTeam.locations}
                 stats={stats}
                 carryOver={carryOver}
+                morningHeadcount={activeMorningHeadcount}
               />
             )}
 
@@ -2207,8 +2484,10 @@ export function App() {
         currentAdmin={currentAdmin}
         onLoginAttempt={handleLoginAttempt}
         onLogout={() => {
+          void cloudLogout().catch(() => {});
           saveSessionToken(null);
           setCurrentAdmin(null);
+          setIsViewerPreview(false);
           setActiveTab('grid');
           setIsEditMode(false);
           setDraftGrid(null);
@@ -2232,6 +2511,7 @@ export function App() {
         onClose={() => setIsManageTeamsModalOpen(false)}
         teams={teams}
         activeTeamId={activeTeam.id}
+        activeTeamRoster={roster}
         activeTeamUsers={accessConfig.admins}
         onSwitchTeam={handleSwitchTeam}
         onCreateTeam={handleCreateTeam}

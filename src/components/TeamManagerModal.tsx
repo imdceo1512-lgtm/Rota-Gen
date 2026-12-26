@@ -94,16 +94,16 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]">
-      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 p-0 sm:p-4 backdrop-blur-[1px]">
+      <div className="flex max-h-[92vh] sm:max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl sm:rounded-xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 sm:px-5 py-3.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
               <Users className="h-4 w-4" />
             </div>
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-semibold text-slate-900 truncate">
                 Team Manager{teamName ? ` · ${teamName}` : ''}
               </h2>
               <p className="text-xs text-slate-500">
@@ -113,12 +113,12 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {showDefaultSeedButton && (
               <button
                 type="button"
                 onClick={handleResetSeed}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 title="Restore default 12 members"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
@@ -128,7 +128,8 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md p-1.5 text-slate-500 hover:bg-slate-200/60 hover:text-slate-800"
+              aria-label="Close modal"
+              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md p-1.5 text-slate-500 hover:bg-slate-200/60 hover:text-slate-800"
             >
               <X className="h-5 w-5" />
             </button>
@@ -138,9 +139,9 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
         {/* Add Member Form */}
         <form
           onSubmit={handleAdd}
-          className="flex flex-wrap items-end gap-2.5 border-b border-slate-200 bg-white px-5 py-3"
+          className="flex flex-wrap items-end gap-2.5 border-b border-slate-200 bg-white px-4 sm:px-5 py-3"
         >
-          <div className="flex-1 min-w-[160px]">
+          <div className="flex-1 min-w-[140px]">
             <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
               Name
             </label>
@@ -152,7 +153,7 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
               className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600"
             />
           </div>
-          <div className="w-36">
+          <div className="w-full sm:w-36">
             <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
               Location
             </label>
@@ -168,7 +169,7 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
               ))}
             </select>
           </div>
-          <div className="w-36">
+          <div className="w-full sm:w-36">
             <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
               Role
             </label>
@@ -186,7 +187,7 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
           </div>
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3.5 py-1.5 text-sm font-medium text-white shadow-xs hover:bg-emerald-800"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-emerald-700 px-3.5 py-1.5 text-sm font-medium text-white shadow-xs hover:bg-emerald-800"
           >
             <Plus className="h-4 w-4" />
             Add Member
@@ -194,8 +195,8 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
         </form>
 
         {/* Roster List */}
-        <div className="overflow-y-auto px-5 py-3">
-          <table className="w-full text-left text-sm">
+        <div className="flex-1 overflow-y-auto overflow-x-auto px-3 sm:px-5 py-3">
+          <table className="w-full min-w-[460px] text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 text-xs font-semibold uppercase tracking-wide text-slate-500">
                 <th className="py-2 pr-3">#</th>

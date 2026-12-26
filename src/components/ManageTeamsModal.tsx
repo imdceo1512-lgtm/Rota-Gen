@@ -11,20 +11,22 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { AdminUser, TeamConfig, WeekendMode } from '../types';
+import { AdminUser, TeamConfig, TeamMember, WeekendMode } from '../types';
 
 interface ManageTeamsModalProps {
   isOpen: boolean;
   onClose: () => void;
   teams: TeamConfig[];
   activeTeamId: string;
+  activeTeamRoster: TeamMember[];
   activeTeamUsers: AdminUser[];
   onSwitchTeam: (slugOrId: string) => void;
   onCreateTeam: (input: {
     name: string;
     slug?: string;
     locations: string[];
-    defaultMorningHeadcount: 2 | 3;
+    defaultMorningHeadcount: number;
+    defaultAfternoonHeadcount: number;
     defaultWeekendMode: WeekendMode;
     defaultStandby: boolean;
     adminName?: string;
@@ -36,7 +38,8 @@ interface ManageTeamsModalProps {
     patch: {
       name?: string;
       locations?: string[];
-      defaultMorningHeadcount?: 2 | 3;
+      defaultMorningHeadcount?: number;
+      defaultAfternoonHeadcount?: number;
       defaultWeekendMode?: WeekendMode;
       defaultStandby?: boolean;
       makeDefault?: boolean;
@@ -44,7 +47,7 @@ interface ManageTeamsModalProps {
   ) => Promise<string | null>;
   onAssignTeamAdmin: (
     teamId: string,
-    input: { userId?: string; name?: string; pin?: string }
+    input: { userId?: string; name?: string; pin?: string; memberId?: string }
   ) => Promise<string | null>;
   onDeleteTeam: (teamId: string) => Promise<string | null>;
 }
@@ -65,6 +68,7 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
   onClose,
   teams,
   activeTeamId,
+  activeTeamRoster,
   activeTeamUsers,
   onSwitchTeam,
   onCreateTeam,
@@ -75,7 +79,8 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [citiesRaw, setCitiesRaw] = useState('Chennai, Bangalore, Pune');
-  const [morningDefault, setMorningDefault] = useState<2 | 3>(2);
+  const [morningDefault, setMorningDefault] = useState<number>(2);
+  const [afternoonDefault, setAfternoonDefault] = useState<number>(4);
   const [weekendDefault, setWeekendDefault] = useState<WeekendMode>('reduced');
   const [standbyDefault, setStandbyDefault] = useState(true);
   const [adminName, setAdminName] = useState('');
@@ -85,12 +90,13 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
   const [editingTeamId, setEditingTeamId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editCitiesRaw, setEditCitiesRaw] = useState('');
-  const [editMorning, setEditMorning] = useState<2 | 3>(2);
+  const [editMorning, setEditMorning] = useState<number>(2);
+  const [editAfternoon, setEditAfternoon] = useState<number>(4);
   const [editWeekend, setEditWeekend] = useState<WeekendMode>('reduced');
   const [editStandby, setEditStandby] = useState(true);
 
   const [assignTeamId, setAssignTeamId] = useState<string | null>(null);
-  const [assignUserId, setAssignUserId] = useState('');
+  const [assignSelection, setAssignSelection] = useState('');
   const [assignNewName, setAssignNewName] = useState('');
   const [assignNewPin, setAssignNewPin] = useState('');
 
@@ -138,6 +144,7 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
         slug: slug.trim() || undefined,
         locations,
         defaultMorningHeadcount: morningDefault,
+        defaultAfternoonHeadcount: afternoonDefault,
         defaultWeekendMode: weekendDefault,
         defaultStandby: standbyDefault,
         adminName: adminName.trim() || undefined,
@@ -163,7 +170,8 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
     setEditingTeamId(team.id);
     setEditName(team.name);
     setEditCitiesRaw(team.locations.join(', '));
-    setEditMorning(team.defaultMorningHeadcount);
+    setEditMorning(team.defaultMorningHeadcount ?? 2);
+    setEditAfternoon(team.defaultAfternoonHeadcount ?? 4);
     setEditWeekend(team.defaultWeekendMode);
     setEditStandby(team.defaultStandby);
     setError('');
@@ -183,6 +191,7 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
         name: editName.trim(),
         locations,
         defaultMorningHeadcount: editMorning,
+        defaultAfternoonHeadcount: editAfternoon,
         defaultWeekendMode: editWeekend,
         defaultStandby: editStandby,
       });
@@ -197,23 +206,88 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
     }
   };
 
+  const teamEditorsForAssign =
+    assignTeamId === activeTeamId
+      ? activeTeamUsers.filter((u) => u.role !== 'super_admin' && u.teamId === assignTeamId)
+      : [];
+
+  const existingUserNamesLower = new Set(
+    activeTeamUsers.map((u) => u.name.trim().toLowerCase())
+  );
+  const rosterCandidatesForAssign =
+    assignTeamId === activeTeamId
+      ? activeTeamRoster.filter((m) => !existingUserNamesLower.has(m.name.trim().toLowerCase()))
+      : [];
+
+  const defaultAssignOption =
+    teamEditorsForAssign[0]
+      ? `user:${teamEditorsForAssign[0].id}`
+      : rosterCandidatesForAssign[0]
+      ? `member:${rosterCandidatesForAssign[0].id}`
+      : '__manual__';
+
+  const resolvedAssignOption = (() => {
+    if (!assignSelection) return defaultAssignOption;
+    if (assignSelection === '__manual__') return '__manual__';
+    if (
+      assignSelection.startsWith('user:') &&
+      teamEditorsForAssign.some((u) => `user:${u.id}` === assignSelection)
+    ) {
+      return assignSelection;
+    }
+    if (
+      assignSelection.startsWith('member:') &&
+      rosterCandidatesForAssign.some((m) => `member:${m.id}` === assignSelection)
+    ) {
+      return assignSelection;
+    }
+    return defaultAssignOption;
+  })();
+
   const handleAssignSubmit = async (teamId: string) => {
     if (busy) return;
+    let payload: { userId?: string; name?: string; pin?: string; memberId?: string };
+    if (resolvedAssignOption.startsWith('user:')) {
+      payload = { userId: resolvedAssignOption.slice(5) };
+    } else if (resolvedAssignOption.startsWith('member:')) {
+      const mId = resolvedAssignOption.slice(7);
+      const picked = rosterCandidatesForAssign.find((m) => m.id === mId);
+      if (!picked || assignNewPin.trim().length < 4) {
+        setError('Enter a Password / PIN (min 4 chars) for this Team Admin account.');
+        return;
+      }
+      payload = {
+        name: picked.name.trim(),
+        pin: assignNewPin.trim(),
+        memberId: picked.id,
+      };
+    } else {
+      if (assignNewName.trim().length < 2 || assignNewPin.trim().length < 4) {
+        setError('Enter Team Admin name and Password / PIN (min 4 chars).');
+        return;
+      }
+      const matchedRoster =
+        activeTeamId === teamId
+          ? activeTeamRoster.find(
+              (m) => m.name.trim().toLowerCase() === assignNewName.trim().toLowerCase()
+            )
+          : undefined;
+      payload = {
+        name: assignNewName.trim(),
+        pin: assignNewPin.trim(),
+        memberId: matchedRoster?.id,
+      };
+    }
     setBusy(true);
     setError('');
     try {
-      const err = await onAssignTeamAdmin(
-        teamId,
-        assignUserId
-          ? { userId: assignUserId }
-          : { name: assignNewName.trim(), pin: assignNewPin.trim() }
-      );
+      const err = await onAssignTeamAdmin(teamId, payload);
       if (err) {
         setError(err);
         return;
       }
       setAssignTeamId(null);
-      setAssignUserId('');
+      setAssignSelection('');
       setAssignNewName('');
       setAssignNewPin('');
       flashNotice('Team Admin assigned.');
@@ -221,10 +295,6 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
       setBusy(false);
     }
   };
-
-  const teamEditorsForAssign = activeTeamUsers.filter(
-    (u) => u.role !== 'super_admin' && u.teamId === assignTeamId
-  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 p-0 sm:p-4 backdrop-blur-xs">
@@ -247,6 +317,7 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close modal"
             className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-200/70 hover:text-slate-800"
           >
             <X className="h-4 w-4" />
@@ -313,9 +384,14 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                             </span>
                             <span>·</span>
                             <span>
-                              Defaults: Morning <strong>{t.defaultMorningHeadcount}</strong> · Weekend{' '}
+                              Defaults: Mrng <strong>{t.defaultMorningHeadcount ?? 2}</strong> · Aftn{' '}
+                              <strong>{t.defaultAfternoonHeadcount ?? 4}</strong> · Weekend{' '}
                               <strong>
-                                {t.defaultWeekendMode === 'normal' ? '4' : '3'}
+                                {t.defaultWeekendMode === 'minimal'
+                                  ? '2 (IM/IA)'
+                                  : t.defaultWeekendMode === 'normal'
+                                  ? '4'
+                                  : '3'}
                                 {t.defaultStandby ? ' + STANDBY' : ''}
                               </strong>
                             </span>
@@ -353,9 +429,10 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                             onClick={() => {
                               if (!isActive) onSwitchTeam(t.slug);
                               setAssignTeamId(isAssigning ? null : t.id);
-                              setAssignUserId('');
+                              setAssignSelection('');
                               setAssignNewName('');
                               setAssignNewPin('');
+                              setError('');
                             }}
                             className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100"
                           >
@@ -432,14 +509,35 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                         </div>
                         <div className="flex flex-wrap items-center gap-3">
                           <label className="flex items-center gap-1.5">
-                            <span className="text-slate-600">Default Morning:</span>
+                            <span className="text-slate-600">Default Mrng:</span>
                             <select
                               value={editMorning}
-                              onChange={(e) => setEditMorning(Number(e.target.value) as 2 | 3)}
+                              onChange={(e) => setEditMorning(Number(e.target.value))}
                               className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                             >
-                              <option value={2}>2 (SLM+IML)</option>
-                              <option value={3}>3 (+IM)</option>
+                              <option value={1}>1 (SLM only)</option>
+                              <option value={2}>2 (SLM+IML · Default)</option>
+                              <option value={3}>3 (+1 IM)</option>
+                              <option value={4}>4 (+2 IM)</option>
+                              <option value={5}>5 (+3 IM)</option>
+                              <option value={6}>6 (+4 IM)</option>
+                            </select>
+                          </label>
+                          <label className="flex items-center gap-1.5">
+                            <span className="text-slate-600">Default Aftn:</span>
+                            <select
+                              value={editAfternoon}
+                              onChange={(e) => setEditAfternoon(Number(e.target.value))}
+                              className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                            >
+                              <option value={1}>1 (SLA only)</option>
+                              <option value={2}>2 (SLA+IAL)</option>
+                              <option value={3}>3 (+1 IA)</option>
+                              <option value={4}>4 (SLA+IAL+2 IA · Default)</option>
+                              <option value={5}>5 (+3 IA)</option>
+                              <option value={6}>6 (+4 IA)</option>
+                              <option value={7}>7 (+5 IA)</option>
+                              <option value={8}>8 (+6 IA)</option>
                             </select>
                           </label>
                           <label className="flex items-center gap-1.5">
@@ -449,7 +547,8 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                               onChange={(e) => setEditWeekend(e.target.value as WeekendMode)}
                               className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                             >
-                              <option value="reduced">3 (IM/IA/Gen)</option>
+                              <option value="minimal">2 (IM/IA)</option>
+                              <option value="reduced">3 (IM/IA/Gen · Default)</option>
                               <option value="normal">4 (IM/IML/IA/IAL)</option>
                             </select>
                           </label>
@@ -485,50 +584,79 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
 
                     {isAssigning && (
                       <div className="rounded-lg border border-indigo-200 bg-white p-3 space-y-2">
-                        <div className="font-semibold text-indigo-950">
-                          Assign Team Admin for {t.name}
-                        </div>
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                          {teamEditorsForAssign.length > 0 && (
-                            <select
-                              value={assignUserId}
-                              onChange={(e) => setAssignUserId(e.target.value)}
-                              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs sm:col-span-3"
-                            >
-                              <option value="">Create new Team Admin account below...</option>
-                              {teamEditorsForAssign.map((u) => (
-                                <option key={u.id} value={u.id}>
-                                  Promote {u.name} ({u.role === 'admin' ? 'Current Team Admin' : 'Editor'})
-                                </option>
-                              ))}
-                            </select>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-indigo-950">
+                            Assign Team Admin for {t.name}
+                          </span>
+                          {t.id !== activeTeamId && (
+                            <span className="text-[11px] text-slate-500">Loading team roster...</span>
                           )}
-                          {!assignUserId && (
-                            <>
+                        </div>
+                        <div className="space-y-2">
+                          <select
+                            aria-label={`Select Team Admin for ${t.name}`}
+                            value={resolvedAssignOption}
+                            onChange={(e) => {
+                              setAssignSelection(e.target.value);
+                              setError('');
+                            }}
+                            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                          >
+                            {teamEditorsForAssign.length > 0 && (
+                              <optgroup label="Existing Team Users (Promote — no password needed)">
+                                {teamEditorsForAssign.map((u) => (
+                                  <option key={u.id} value={`user:${u.id}`}>
+                                    {u.name} (
+                                    {u.role === 'admin' ? 'Current Team Admin' : 'Approved Editor'})
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {rosterCandidatesForAssign.length > 0 && (
+                              <optgroup label="Team Roster Members (Create Team Admin account)">
+                                {rosterCandidatesForAssign.map((m) => (
+                                  <option key={m.id} value={`member:${m.id}`}>
+                                    {m.name} ({m.location} · {m.role})
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            <option value="__manual__">Manual entry / Outside member...</option>
+                          </select>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {resolvedAssignOption === '__manual__' && (
                               <input
                                 type="text"
                                 value={assignNewName}
-                                onChange={(e) => setAssignNewName(e.target.value)}
-                                placeholder="Team Admin Name"
-                                className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+                                onChange={(e) => {
+                                  setAssignNewName(e.target.value);
+                                  setError('');
+                                }}
+                                placeholder="Outside / manual Team Admin name"
+                                className="flex-1 min-w-[160px] rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
                               />
+                            )}
+                            {!resolvedAssignOption.startsWith('user:') && (
                               <input
                                 type="password"
                                 value={assignNewPin}
-                                onChange={(e) => setAssignNewPin(e.target.value)}
+                                onChange={(e) => {
+                                  setAssignNewPin(e.target.value);
+                                  setError('');
+                                }}
                                 placeholder="Password / PIN (min 4 chars)"
-                                className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+                                className="flex-1 min-w-[160px] rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-mono"
                               />
-                            </>
-                          )}
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleAssignSubmit(t.id)}
-                            className="inline-flex items-center justify-center gap-1 rounded-md bg-indigo-700 px-3 py-1.5 font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
-                          >
-                            <ShieldCheck className="h-3.5 w-3.5" /> Assign Team Admin
-                          </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleAssignSubmit(t.id)}
+                              className="inline-flex items-center justify-center gap-1 rounded-md bg-indigo-700 px-3 py-1.5 font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
+                            >
+                              <ShieldCheck className="h-3.5 w-3.5" /> Assign Team Admin
+                            </button>
+                          </div>
                         </div>
                       </div>
                     )}
@@ -584,7 +712,7 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                 />
               </div>
             </div>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-5">
               <div>
                 <label className="mb-1 block text-[11px] font-semibold text-slate-600">
                   Initial Team Admin Name
@@ -611,15 +739,38 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
               </div>
               <div>
                 <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                  Default Morning
+                  Default Weekday Mrng
                 </label>
                 <select
                   value={morningDefault}
-                  onChange={(e) => setMorningDefault(Number(e.target.value) as 2 | 3)}
+                  onChange={(e) => setMorningDefault(Number(e.target.value))}
                   className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 >
-                  <option value={2}>2 (SLM + IML)</option>
-                  <option value={3}>3 (SLM + IML + IM)</option>
+                  <option value={1}>1 (SLM only)</option>
+                  <option value={2}>2 (SLM + IML · Default)</option>
+                  <option value={3}>3 (SLM + IML + 1 IM)</option>
+                  <option value={4}>4 (SLM + IML + 2 IM)</option>
+                  <option value={5}>5 (SLM + IML + 3 IM)</option>
+                  <option value={6}>6 (SLM + IML + 4 IM)</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  Default Weekday Aftn
+                </label>
+                <select
+                  value={afternoonDefault}
+                  onChange={(e) => setAfternoonDefault(Number(e.target.value))}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value={1}>1 (SLA only)</option>
+                  <option value={2}>2 (SLA + IAL)</option>
+                  <option value={3}>3 (SLA + IAL + 1 IA)</option>
+                  <option value={4}>4 (SLA + IAL + 2 IA · Default)</option>
+                  <option value={5}>5 (SLA + IAL + 3 IA)</option>
+                  <option value={6}>6 (SLA + IAL + 4 IA)</option>
+                  <option value={7}>7 (SLA + IAL + 5 IA)</option>
+                  <option value={8}>8 (SLA + IAL + 6 IA)</option>
                 </select>
               </div>
               <div>
@@ -631,7 +782,8 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                   onChange={(e) => setWeekendDefault(e.target.value as WeekendMode)}
                   className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 >
-                  <option value="reduced">3 (IM / IA / Gen)</option>
+                  <option value="minimal">2 (IM / IA)</option>
+                  <option value="reduced">3 (IM / IA / Gen · Default)</option>
                   <option value="normal">4 (IM / IML / IA / IAL)</option>
                 </select>
               </div>

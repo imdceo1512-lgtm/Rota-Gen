@@ -47,7 +47,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const postPublishCountByMonth = useMemo(() => {
     const map: Record<string, number> = {};
     for (const e of auditLog) {
-      if (e.isPostPublish) {
+      if (e.isPostPublish && !e.action.startsWith('FIRST PUBLISH')) {
         map[e.monthKey] = (map[e.monthKey] ?? 0) + 1;
       }
     }

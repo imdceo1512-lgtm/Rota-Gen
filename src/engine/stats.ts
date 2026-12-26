@@ -3,6 +3,7 @@ import {
   DayCoverage,
   DayInfo,
   FairnessAlert,
+  FlagSummaryItem,
   GenerationWarning,
   HolidayMap,
   MemberStats,
@@ -10,7 +11,9 @@ import {
   RotaMetadata,
   ShiftCode,
   TeamMember,
+  WeekendConfig,
 } from '../types';
+import { addDaysIso } from '../utils/dateUtils';
 
 export function isMorningShift(code: ShiftCode): boolean {
   return code === 'IM' || code === 'SLM' || code === 'IML';
@@ -145,7 +148,8 @@ export function computeDayCoverage(
   roster: TeamMember[],
   days: DayInfo[],
   grid: RotaGrid,
-  morningHeadcount: 2 | 3 = 2
+  morningHeadcount: number = 2,
+  afternoonHeadcount: number = 4
 ): DayCoverage[] {
   // Build active Weekend DBA set per week (Mon-Sun) to flag weekday offs/leaves/holidays for Weekend DBAs
   const weekendWorkersByWeek = new Map<string, TeamMember[]>();
@@ -172,9 +176,13 @@ export function computeDayCoverage(
     let hasSLA = false;
     let hasIML = false;
     let hasIAL = false;
+    let hasAnyEntry = false;
+    const midSlaNames: string[] = [];
+    const smeAlertDetails: string[] = [];
 
     for (const member of roster) {
       const code = grid[member.id]?.[day.iso] ?? '';
+      if (code) hasAnyEntry = true;
       if (code === 'STANDBY') {
         standbyCount++;
         continue;
@@ -186,20 +194,48 @@ export function computeDayCoverage(
         imCount++;
         if (member.role === 'SME') imHasSME = true;
         if (code === 'SLM') hasSLM = true;
-        if (code === 'IML') hasIML = true;
+        if (code === 'IML') {
+          hasIML = true;
+          if (member.role === 'SME') smeAlertDetails.push(`IML:${member.name}`);
+        }
       } else if (isAfternoonShift(code)) {
         iaCount++;
         if (member.role === 'SME') iaHasSME = true;
-        if (code === 'SLA') hasSLA = true;
-        if (code === 'IAL') hasIAL = true;
+        if (code === 'SLA') {
+          hasSLA = true;
+          if (member.role === 'Mid') midSlaNames.push(member.name);
+        }
+        if (code === 'IAL') {
+          hasIAL = true;
+          if (member.role === 'SME') smeAlertDetails.push(`IAL:${member.name}`);
+        }
       } else if (code === 'Gen') {
         genCount++;
       }
     }
 
+    if (day.isOverflow && !hasAnyEntry) {
+      return {
+        iso: day.iso,
+        imCount,
+        iaCount,
+        genCount,
+        standbyCount,
+        imHasSME,
+        iaHasSME,
+        hasSLM,
+        hasSLA,
+        hasIML,
+        hasIAL,
+        warnings: [],
+        isCritical: false,
+      };
+    }
+
     const warnings: string[] = [];
     const minIM = day.isWeekend ? 1 : morningHeadcount;
-    const minIA = day.isWeekend ? 1 : 4;
+    const minIA = day.isWeekend ? 1 : afternoonHeadcount;
+    const critIA = day.isWeekend ? 1 : Math.min(2, minIA);
 
     if (imCount === 0) {
       warnings.push('No IM coverage');
@@ -216,21 +252,27 @@ export function computeDayCoverage(
     }
     if (!day.isWeekend) {
       if (!hasSLM) warnings.push('IM missing SLM');
-      if (!hasIML) warnings.push('IM missing IML');
+      if (morningHeadcount >= 2 && !hasIML) warnings.push('IM missing IML');
     } else if (imCount >= 2 && !hasIML) {
       warnings.push('IM missing IML');
     }
     if (!day.isWeekend) {
       if (!hasSLA) warnings.push('IA missing SLA');
-      if (!hasIAL) warnings.push('IA missing IAL');
-      if (iaCount > 0 && iaCount < 2) {
-        warnings.push(`IA critical (${iaCount}/4 — need SLA + IAL + 2 IA)`);
-      } else if (iaCount >= 2 && iaCount < minIA) {
+      if (afternoonHeadcount >= 2 && !hasIAL) warnings.push('IA missing IAL');
+      if (iaCount > 0 && iaCount < critIA) {
+        warnings.push(`IA critical (${iaCount}/${minIA})`);
+      } else if (iaCount >= critIA && iaCount < minIA) {
         warnings.push(
-          `IA exception (${iaCount}/4 — ${minIA - iaCount} IA bargained; target SLA+IAL+2 IA)`
+          `IA exception (${iaCount}/${minIA} — ${minIA - iaCount} IA bargained)`
         );
       }
-      // Flag any Weekend DBA who has an off, leave, holiday, or blank on a weekday instead of Weekend
+      if (midSlaNames.length > 0) {
+        warnings.push(`SLA assigned to Mid (${midSlaNames.join(', ')})`);
+      }
+      if (smeAlertDetails.length > 0) {
+        warnings.push(`Alerts assigned to SME (${smeAlertDetails.join(', ')})`);
+      }
+      // Flag any Weekend DBA who has an off/leave/holiday OR normal weekday working shift instead of Weekend
       const wkWorkers = weekendWorkersByWeek.get(day.weekMonIso) ?? [];
       for (const wkMember of wkWorkers) {
         const wCode = grid[wkMember.id]?.[day.iso] ?? '';
@@ -245,6 +287,10 @@ export function computeDayCoverage(
           warnings.push(
             `Weekend DBA ${wkMember.name} on ${wCode || 'Blank'} (missing Weekend)`
           );
+        } else if (isActiveWorkingShift(wCode)) {
+          warnings.push(
+            `Weekend DBA ${wkMember.name} working weekday ${wCode}`
+          );
         }
       }
     } else {
@@ -254,6 +300,9 @@ export function computeDayCoverage(
       if (iaCount >= 2 && !hasIAL) {
         warnings.push('IA missing IAL');
       }
+      if (smeAlertDetails.length > 0) {
+        warnings.push(`Weekend Alerts assigned to SME (${smeAlertDetails.join(', ')})`);
+      }
     }
 
     const isCritical =
@@ -261,7 +310,7 @@ export function computeDayCoverage(
       iaCount === 0 ||
       !imHasSME ||
       !iaHasSME ||
-      (!day.isWeekend && iaCount < 2);
+      (!day.isWeekend && iaCount < Math.min(2, afternoonHeadcount));
 
     return {
       iso: day.iso,
@@ -285,11 +334,15 @@ export function computeDayCoverage(
  * Flags peer fairness imbalances across Total Shifts, Weekends, SLM/SLA,
  * IML/IAL, Morning (IM) vs Afternoon (IA) distribution, Standby, and Holidays.
  */
-export function computeFairnessAlerts(stats: MemberStats[]): FairnessAlert[] {
+export function computeFairnessAlerts(
+  stats: MemberStats[],
+  opts?: { morningHeadcount?: number }
+): FairnessAlert[] {
   const workable = stats.filter((s) => s.role !== 'Lead' && s.role !== 'New Joinee');
   if (workable.length < 2 || workable.every((s) => s.totalShifts === 0)) {
     return [];
   }
+  const morningHeadcount = opts?.morningHeadcount ?? 2;
 
   const alerts: FairnessAlert[] = [];
   const weekendEligible = workable.filter((s) => s.role !== 'Sub Junior');
@@ -378,21 +431,27 @@ export function computeFairnessAlerts(stats: MemberStats[]): FairnessAlert[] {
     }
   }
 
-  // 5. Morning (IM) shift balance across active workable DBAs
+  // 5. Morning (IM) & Afternoon (IA) shift balance across active workable DBAs
+  // Note: If Morning=1, weekday Morning is strictly SLM (SME only), so check SMEs only unless others worked weekend IM.
   const activeWorkable = workable.filter((s) => s.totalShifts >= 8);
-  const totalIMAll = activeWorkable.reduce((acc, s) => acc + s.imCount, 0);
-  if (activeWorkable.length >= 2 && totalIMAll > 0) {
-    const zeroIM = activeWorkable.filter((s) => s.imCount === 0);
+  const imEligiblePool =
+    morningHeadcount >= 2 ? activeWorkable : activeWorkable.filter((s) => s.role === 'SME');
+  const totalIMAll = imEligiblePool.reduce((acc, s) => acc + s.imCount, 0);
+  if (imEligiblePool.length >= 2 && totalIMAll > 0) {
+    const zeroIM = imEligiblePool.filter((s) => s.imCount === 0);
     if (zeroIM.length > 0) {
+      const formattedNames = zeroIM
+        .map((z) => `${z.name} (${z.role === 'SME' ? 'IM/SLM/IML' : 'IM/IML'})`)
+        .join(', ');
       alerts.push({
         id: 'fair-zero-im',
         category: 'IM Balance',
-        message: `${zeroIM.map((z) => z.name).join(', ')} had 0 Morning (IM/SLM/IML) shifts.`,
+        message: `0 Morning shifts for: ${formattedNames}.`,
         severity: 'warning',
       });
     } else {
-      const minIM = [...activeWorkable].sort((a, b) => a.imCount - b.imCount)[0];
-      const maxIM = [...activeWorkable].sort((a, b) => b.imCount - a.imCount)[0];
+      const minIM = [...imEligiblePool].sort((a, b) => a.imCount - b.imCount)[0];
+      const maxIM = [...imEligiblePool].sort((a, b) => b.imCount - a.imCount)[0];
       if (maxIM.imCount - minIM.imCount > 7) {
         alerts.push({
           id: 'fair-im-spread',
@@ -401,6 +460,20 @@ export function computeFairnessAlerts(stats: MemberStats[]): FairnessAlert[] {
           severity: 'info',
         });
       }
+    }
+  }
+
+  const totalIAAll = activeWorkable.reduce((acc, s) => acc + s.iaCount, 0);
+  if (activeWorkable.length >= 2 && totalIAAll > 0) {
+    const minIA = [...activeWorkable].sort((a, b) => a.iaCount - b.iaCount)[0];
+    const maxIA = [...activeWorkable].sort((a, b) => b.iaCount - a.iaCount)[0];
+    if (maxIA.iaCount - minIA.iaCount > 8) {
+      alerts.push({
+        id: 'fair-ia-spread',
+        category: 'IA Balance',
+        message: `Afternoon (IA) shift spread is ${minIA.iaCount}–${maxIA.iaCount} (${minIA.name}: ${minIA.iaCount}, ${maxIA.name}: ${maxIA.iaCount}).`,
+        severity: 'info',
+      });
     }
   }
 
@@ -445,13 +518,15 @@ export function reconcileWarningsWithGrid(
   roster: TeamMember[],
   days: DayInfo[],
   grid: RotaGrid,
-  morningHeadcount: 2 | 3 = 2,
-  precomputedCoverage?: DayCoverage[]
+  morningHeadcount: number = 2,
+  precomputedCoverage?: DayCoverage[],
+  afternoonHeadcount: number = 4
 ): GenerationWarning[] {
   if (warnings.length === 0) return warnings;
 
   const coverage =
-    precomputedCoverage ?? computeDayCoverage(roster, days, grid, morningHeadcount);
+    precomputedCoverage ??
+    computeDayCoverage(roster, days, grid, morningHeadcount, afternoonHeadcount);
   const covByIso = new Map(coverage.map((c) => [c.iso, c]));
   const dayByIso = new Map(days.map((d) => [d.iso, d]));
 
@@ -530,15 +605,16 @@ export function reconcileWarningsWithGrid(
     if (msg.includes(': Gen left unfilled (exception cancelled)') && cov.genCount > 0) continue;
 
     if (msg.includes('Afternoon IA critically low') || msg.includes('Afternoon IA at ')) {
-      if (cov.iaCount >= 4) continue;
-      const gap = 4 - cov.iaCount;
+      if (cov.iaCount >= afternoonHeadcount) continue;
+      const gap = afternoonHeadcount - cov.iaCount;
+      const critIA = Math.min(2, afternoonHeadcount);
       next.push({
         ...w,
         message:
-          cov.iaCount < 2
-            ? `${day.shortLabel}: Afternoon IA critically low (${cov.iaCount}/4 — need SLA + IAL + 2 IA).`
-            : `${day.shortLabel}: Afternoon IA at ${cov.iaCount}/4 (exception — ${gap} IA bargained due to staff availability/leaves).`,
-        severity: cov.iaCount < 2 ? 'error' : 'info',
+          cov.iaCount < critIA
+            ? `${day.shortLabel}: Afternoon IA critically low (${cov.iaCount}/${afternoonHeadcount}).`
+            : `${day.shortLabel}: Afternoon IA at ${cov.iaCount}/${afternoonHeadcount} (exception — ${gap} IA bargained due to staff availability/leaves).`,
+        severity: cov.iaCount < critIA ? 'error' : 'info',
       });
       continue;
     }
@@ -561,4 +637,362 @@ export function reconcileWarningsWithGrid(
   }
 
   return next;
+}
+
+/**
+ * Computes a complete live Flag Summary from the active grid, coverage, weekend configs,
+ * and reconciled generation notices (covering missed SLM/SLA/IML/IAL, bargained IA,
+ * Mid assigned SLA, SME assigned Alerts, Weekend DBAs on weekday shifts or off, and standby).
+ */
+export function computeFlagSummary(input: {
+  roster: TeamMember[];
+  days: DayInfo[];
+  grid: RotaGrid;
+  weekends: WeekendConfig[];
+  morningHeadcount?: number;
+  afternoonHeadcount?: number;
+  generationWarnings?: GenerationWarning[];
+  coverage?: DayCoverage[];
+}): FlagSummaryItem[] {
+  const {
+    roster,
+    days,
+    grid,
+    weekends,
+    morningHeadcount = 2,
+    afternoonHeadcount = 4,
+    generationWarnings = [],
+  } = input;
+  const coverage =
+    input.coverage ??
+    computeDayCoverage(roster, days, grid, morningHeadcount, afternoonHeadcount);
+  const covByIso = new Map(coverage.map((c) => [c.iso, c]));
+  const weekendBySat = new Map(weekends.map((w) => [w.satDate, w]));
+
+  const weekendWorkersByWeek = new Map<string, TeamMember[]>();
+  for (const day of days) {
+    if (!day.isWeekend) continue;
+    const list = weekendWorkersByWeek.get(day.weekMonIso) ?? [];
+    for (const member of roster) {
+      const code = grid[member.id]?.[day.iso] ?? '';
+      if (isActiveWorkingShift(code) && !list.some((x) => x.id === member.id)) {
+        list.push(member);
+      }
+    }
+    weekendWorkersByWeek.set(day.weekMonIso, list);
+  }
+
+  const items: FlagSummaryItem[] = [];
+  const seenKeys = new Set<string>();
+  const pushFlag = (item: FlagSummaryItem) => {
+    const key = `${item.category}|${item.dateIso}|${item.message}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    items.push(item);
+  };
+
+  for (const day of days) {
+    const c = covByIso.get(day.iso);
+    if (!c) continue;
+    const hasAnyEntry = roster.some((m) => Boolean(grid[m.id]?.[day.iso]));
+    if (day.isOverflow && !hasAnyEntry) continue;
+
+    if (!day.isWeekend) {
+      // 1. Missing mandatory roles & SME on weekdays
+      if (c.imCount === 0) {
+        pushFlag({
+          id: `flag-no-im-${day.iso}`,
+          category: 'missing_role',
+          dateIso: day.iso,
+          dateLabel: day.shortLabel,
+          message: `${day.shortLabel}: Morning IM has no coverage`,
+          severity: 'error',
+        });
+      } else {
+        if (!c.imHasSME) {
+          pushFlag({
+            id: `flag-im-sme-${day.iso}`,
+            category: 'missing_role',
+            dateIso: day.iso,
+            dateLabel: day.shortLabel,
+            message: `${day.shortLabel}: Morning IM missing SME`,
+            severity: 'error',
+          });
+        }
+        if (!c.hasSLM) {
+          pushFlag({
+            id: `flag-slm-${day.iso}`,
+            category: 'missing_role',
+            dateIso: day.iso,
+            dateLabel: day.shortLabel,
+            message: `${day.shortLabel}: Missed SLM`,
+            severity: 'warning',
+          });
+        }
+        if (morningHeadcount >= 2 && !c.hasIML) {
+          pushFlag({
+            id: `flag-iml-${day.iso}`,
+            category: 'missing_role',
+            dateIso: day.iso,
+            dateLabel: day.shortLabel,
+            message: `${day.shortLabel}: Missed IML`,
+            severity: 'warning',
+          });
+        }
+      }
+
+      if (c.iaCount === 0) {
+        pushFlag({
+          id: `flag-no-ia-${day.iso}`,
+          category: 'missing_role',
+          dateIso: day.iso,
+          dateLabel: day.shortLabel,
+          message: `${day.shortLabel}: Afternoon IA has no coverage`,
+          severity: 'error',
+        });
+      } else {
+        if (!c.iaHasSME) {
+          pushFlag({
+            id: `flag-ia-sme-${day.iso}`,
+            category: 'missing_role',
+            dateIso: day.iso,
+            dateLabel: day.shortLabel,
+            message: `${day.shortLabel}: Afternoon IA missing SME`,
+            severity: 'error',
+          });
+        }
+        if (!c.hasSLA) {
+          pushFlag({
+            id: `flag-sla-${day.iso}`,
+            category: 'missing_role',
+            dateIso: day.iso,
+            dateLabel: day.shortLabel,
+            message: `${day.shortLabel}: Missed SLA`,
+            severity: 'warning',
+          });
+        }
+        if (afternoonHeadcount >= 2 && !c.hasIAL) {
+          pushFlag({
+            id: `flag-ial-${day.iso}`,
+            category: 'missing_role',
+            dateIso: day.iso,
+            dateLabel: day.shortLabel,
+            message: `${day.shortLabel}: Missed IAL`,
+            severity: 'warning',
+          });
+        }
+      }
+
+      // 2. Low IM / Bargained IA headcount
+      if (c.imCount > 0 && c.imCount < morningHeadcount) {
+        pushFlag({
+          id: `flag-im-low-${day.iso}`,
+          category: 'bargained_headcount',
+          dateIso: day.iso,
+          dateLabel: day.shortLabel,
+          message: `${day.shortLabel}: Morning IM low (${c.imCount}/${morningHeadcount})`,
+          severity: 'warning',
+        });
+      }
+      const critIA = Math.min(2, afternoonHeadcount);
+      if (c.iaCount > 0 && c.iaCount < critIA) {
+        pushFlag({
+          id: `flag-ia-crit-${day.iso}`,
+          category: 'bargained_headcount',
+          dateIso: day.iso,
+          dateLabel: day.shortLabel,
+          message: `${day.shortLabel}: Afternoon IA critical (${c.iaCount}/${afternoonHeadcount})`,
+          severity: 'error',
+        });
+      } else if (c.iaCount >= critIA && c.iaCount < afternoonHeadcount) {
+        const gap = afternoonHeadcount - c.iaCount;
+        pushFlag({
+          id: `flag-ia-bargain-${day.iso}`,
+          category: 'bargained_headcount',
+          dateIso: day.iso,
+          dateLabel: day.shortLabel,
+          message: `${day.shortLabel}: Bargained IA (${c.iaCount}/${afternoonHeadcount} — ${gap} IA short)`,
+          severity: 'info',
+        });
+      }
+
+      // 3. Rare role assignments (Mid on SLA, SME on IML/IAL)
+      for (const m of roster) {
+        const code = grid[m.id]?.[day.iso] ?? '';
+        if (m.role === 'Mid' && code === 'SLA') {
+          pushFlag({
+            id: `flag-mid-sla-${day.iso}-${m.id}`,
+            category: 'rare_role',
+            dateIso: day.iso,
+            dateLabel: day.shortLabel,
+            message: `${day.shortLabel}: SLA assigned to Mid (${m.name})`,
+            severity: 'info',
+          });
+        }
+        if (m.role === 'SME' && (code === 'IML' || code === 'IAL')) {
+          pushFlag({
+            id: `flag-sme-alert-${day.iso}-${m.id}`,
+            category: 'rare_role',
+            dateIso: day.iso,
+            dateLabel: day.shortLabel,
+            message: `${day.shortLabel}: ${code} assigned to SME fallback (${m.name})`,
+            severity: 'info',
+          });
+        }
+      }
+
+      // 4 & 5. Weekend DBA working weekday normal shift OR having weekday off/blank
+      const wkWorkers = weekendWorkersByWeek.get(day.weekMonIso) ?? [];
+      for (const wkMember of wkWorkers) {
+        const wCode = grid[wkMember.id]?.[day.iso] ?? '';
+        if (
+          wCode === '' ||
+          wCode === 'CO' ||
+          wCode === 'CL' ||
+          wCode === 'FL' ||
+          wCode === 'SL' ||
+          wCode === 'H'
+        ) {
+          pushFlag({
+            id: `flag-wknd-off-${day.iso}-${wkMember.id}`,
+            category: 'weekend_weekday_off',
+            dateIso: day.iso,
+            dateLabel: day.shortLabel,
+            message: `${day.shortLabel}: Weekend DBA ${wkMember.name} off (${wCode || 'Blank'})`,
+            severity: 'warning',
+          });
+        } else if (isActiveWorkingShift(wCode)) {
+          pushFlag({
+            id: `flag-wknd-work-${day.iso}-${wkMember.id}`,
+            category: 'weekend_weekday_work',
+            dateIso: day.iso,
+            dateLabel: day.shortLabel,
+            message: `${day.shortLabel}: Weekend DBA ${wkMember.name} on weekday ${wCode}`,
+            severity: 'warning',
+          });
+        }
+      }
+    } else {
+      // Weekend checks (Sat/Sun)
+      const satIso = day.isSaturday ? day.iso : addDaysIso(day.iso, -1);
+      const wkCfg = weekendBySat.get(satIso);
+      const wkLabel = wkCfg?.label ?? day.shortLabel;
+
+      if (c.imCount === 0 || !c.imHasSME) {
+        pushFlag({
+          id: `flag-wk-im-${day.iso}`,
+          category: 'missing_role',
+          dateIso: day.iso,
+          dateLabel: day.shortLabel,
+          message: `${day.shortLabel}: Weekend IM ${c.imCount === 0 ? 'unfilled' : 'missing SME'}`,
+          severity: 'error',
+        });
+      }
+      if (c.iaCount === 0 || !c.iaHasSME) {
+        pushFlag({
+          id: `flag-wk-ia-${day.iso}`,
+          category: 'missing_role',
+          dateIso: day.iso,
+          dateLabel: day.shortLabel,
+          message: `${day.shortLabel}: Weekend IA ${c.iaCount === 0 ? 'unfilled' : 'missing SME'}`,
+          severity: 'error',
+        });
+      }
+      if (wkCfg?.mode === 'normal') {
+        if (!c.hasIML) {
+          pushFlag({
+            id: `flag-wk-iml-${day.iso}`,
+            category: 'missing_role',
+            dateIso: day.iso,
+            dateLabel: day.shortLabel,
+            message: `${day.shortLabel}: Weekend missed IML (4-person mode)`,
+            severity: 'warning',
+          });
+        }
+        if (!c.hasIAL) {
+          pushFlag({
+            id: `flag-wk-ial-${day.iso}`,
+            category: 'missing_role',
+            dateIso: day.iso,
+            dateLabel: day.shortLabel,
+            message: `${day.shortLabel}: Weekend missed IAL (4-person mode)`,
+            severity: 'warning',
+          });
+        }
+      } else if (wkCfg?.mode === 'reduced' && c.genCount === 0) {
+        pushFlag({
+          id: `flag-wk-gen-${day.iso}`,
+          category: 'missing_role',
+          dateIso: day.iso,
+          dateLabel: day.shortLabel,
+          message: `${day.shortLabel}: Weekend missing Gen (3-person mode)`,
+          severity: 'warning',
+        });
+      }
+      if (wkCfg?.enableStandby && c.standbyCount === 0) {
+        pushFlag({
+          id: `flag-wk-std-${day.iso}`,
+          category: 'missing_role',
+          dateIso: day.iso,
+          dateLabel: day.shortLabel,
+          message: `${wkLabel}: Weekend missing STANDBY`,
+          severity: 'warning',
+        });
+      }
+
+      for (const m of roster) {
+        const code = grid[m.id]?.[day.iso] ?? '';
+        if (m.role === 'SME' && (code === 'IML' || code === 'IAL')) {
+          pushFlag({
+            id: `flag-wk-sme-alert-${day.iso}-${m.id}`,
+            category: 'rare_role',
+            dateIso: day.iso,
+            dateLabel: day.shortLabel,
+            message: `${day.shortLabel}: Weekend ${code} assigned to SME fallback (${m.name})`,
+            severity: 'info',
+          });
+        }
+      }
+    }
+  }
+
+  // 6. Merge remaining reconciled generation-time notices that aren't duplicates of live day flags
+  const reconciled = reconcileWarningsWithGrid(
+    generationWarnings,
+    roster,
+    days,
+    grid,
+    morningHeadcount,
+    coverage,
+    afternoonHeadcount
+  );
+  for (let i = 0; i < reconciled.length; i++) {
+    const w = reconciled[i];
+    const msg = w.message;
+    // Skip generation warnings already represented cleanly by live grid flags above
+    if (
+      msg.includes('SLM unfilled') ||
+      msg.includes('IML unfilled') ||
+      msg.includes('SLA unfilled') ||
+      msg.includes('IAL unfilled') ||
+      msg.includes('Afternoon IA critically low') ||
+      msg.includes('Afternoon IA at ') ||
+      msg.includes('missing Weekend availability') ||
+      msg.includes('free for STANDBY') ||
+      msg.includes('weekend IM is missing an SME') ||
+      msg.includes('weekend IA is missing an SME')
+    ) {
+      continue;
+    }
+    pushFlag({
+      id: `flag-gen-${w.dateIso}-${i}`,
+      category: 'schedule_exception',
+      dateIso: w.dateIso,
+      dateLabel: w.dateIso,
+      message: msg,
+      severity: w.severity,
+    });
+  }
+
+  return items.sort((a, b) => a.dateIso.localeCompare(b.dateIso));
 }

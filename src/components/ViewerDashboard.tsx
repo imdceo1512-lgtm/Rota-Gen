@@ -141,7 +141,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
             </button>
           </div>
           <span
-            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
               isPublished
                 ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                 : hasGenerated
@@ -171,7 +171,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
                 onClick={() => setViewMode('grid')}
                 className={`inline-flex min-h-[36px] items-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition ${
                   viewMode === 'grid'
-                    ? 'bg-slate-900 text-white'
+                    ? 'bg-emerald-700 text-white'
                     : 'text-slate-600 hover:bg-white'
                 }`}
               >
@@ -183,7 +183,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
                 onClick={() => setViewMode('cards')}
                 className={`inline-flex min-h-[36px] items-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition ${
                   viewMode === 'cards'
-                    ? 'bg-slate-900 text-white'
+                    ? 'bg-emerald-700 text-white'
                     : 'text-slate-600 hover:bg-white'
                 }`}
               >

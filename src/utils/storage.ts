@@ -26,7 +26,7 @@ export const DEFAULT_ACCESS_CONFIG: AccessConfig = {
     {
       id: 'admin-sandeep',
       name: 'Sandeep',
-      pin: '2026',
+      pin: '',
       role: 'super_admin',
       memberId: 'm-3',
     },
@@ -58,7 +58,19 @@ function teamStorageKey(base: string, teamId: string): string {
 
 export function loadTeamsConfig(): TeamConfig[] {
   const saved = safeRead<TeamConfig[] | null>(KEYS.teams, null);
-  if (Array.isArray(saved) && saved.length > 0) return saved;
+  if (Array.isArray(saved) && saved.length > 0) {
+    return saved.map((t) => ({
+      ...t,
+      defaultMorningHeadcount:
+        typeof t.defaultMorningHeadcount === 'number' && t.defaultMorningHeadcount >= 1
+          ? t.defaultMorningHeadcount
+          : 2,
+      defaultAfternoonHeadcount:
+        typeof t.defaultAfternoonHeadcount === 'number' && t.defaultAfternoonHeadcount >= 1
+          ? t.defaultAfternoonHeadcount
+          : 4,
+    }));
+  }
   return [{ ...DEFAULT_TEAM_CONFIG }];
 }
 

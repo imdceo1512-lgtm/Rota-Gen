@@ -13,13 +13,20 @@ export function emptyCarryOver(): MemberCarryOver {
   return {
     pendingCO: 0,
     weekendBlocks: 0,
+    weekendShifts: 0,
     holidayShifts: 0,
     slmSla: 0,
     imlIal: 0,
     standbyDays: 0,
     imShifts: 0,
     iaShifts: 0,
+    genShifts: 0,
     totalShifts: 0,
+    coTaken: 0,
+    clTaken: 0,
+    flTaken: 0,
+    slTaken: 0,
+    holidaysMarked: 0,
     workedFinalWeekendOfPrevMonth: false,
     workedPrevOverflowWeekdays: false,
     lastWeekendSatIso: null,
@@ -79,13 +86,20 @@ export function computeCarryOver(
       const acc = result[s.memberId] ?? emptyCarryOver();
       acc.pendingCO = Math.max(0, acc.pendingCO + s.monthNetPendingCO);
       acc.weekendBlocks += Math.ceil(s.weekendShifts / 2);
+      acc.weekendShifts = (acc.weekendShifts ?? 0) + s.weekendShifts;
       acc.holidayShifts += s.holidayShifts;
       acc.slmSla += s.slmSlaCount;
       acc.imlIal += s.imlIalCount;
       acc.standbyDays += s.standbyCount;
       acc.imShifts += s.imCount;
       acc.iaShifts += s.iaCount;
+      acc.genShifts = (acc.genShifts ?? 0) + s.genCount;
       acc.totalShifts += s.totalShifts;
+      acc.coTaken = (acc.coTaken ?? 0) + s.coTaken;
+      acc.clTaken = (acc.clTaken ?? 0) + s.clTaken;
+      acc.flTaken = (acc.flTaken ?? 0) + s.flTaken;
+      acc.slTaken = (acc.slTaken ?? 0) + s.slTaken;
+      acc.holidaysMarked = (acc.holidaysMarked ?? 0) + s.holidaysMarked;
 
       // Track latest weekend work & standby Saturday ISO chronologically across all prior months
       for (const d of strictDays) {

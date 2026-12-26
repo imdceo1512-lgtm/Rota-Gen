@@ -5,15 +5,19 @@ type AdminRole = "super_admin" | "admin" | "editor";
 const DEFAULT_TEAM_ID = "db2-oracle";
 const DEFAULT_TEAM_NAME = "DB2 / Oracle DBA";
 const DEFAULT_LOCATIONS = ["Chennai", "Pune", "Bangalore"];
-const DEFAULT_SETTINGS = {
+const DEFAULT_SETTINGS: TeamSettings = {
 	defaultMorningHeadcount: 2,
+	defaultAfternoonHeadcount: 4,
 	defaultWeekendMode: "reduced",
 	defaultStandby: true,
 };
 
+type WeekendMode = "minimal" | "reduced" | "normal";
+
 interface TeamSettings {
-	defaultMorningHeadcount: 2 | 3;
-	defaultWeekendMode: "reduced" | "normal";
+	defaultMorningHeadcount: number;
+	defaultAfternoonHeadcount: number;
+	defaultWeekendMode: WeekendMode;
 	defaultStandby: boolean;
 }
 
@@ -39,6 +43,7 @@ interface StoredUserRow {
 	approved_by: string | null;
 	approved_at: string | null;
 	created_at: string;
+	token_version?: number;
 }
 
 interface StoredRequestRow {
@@ -95,6 +100,7 @@ interface SessionPayload {
 	name: string;
 	exp: number;
 	jti: string;
+	ver?: number;
 }
 
 interface AuditInput {
@@ -126,11 +132,43 @@ interface RosterMemberPayload {
 }
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const ALLOWED_ROSTER_ROLES = new Set(["Lead", "SME", "Mid", "Junior", "Sub Junior", "New Joinee"]);
+const initializedDbs = new WeakSet<object>();
+const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkRateLimit(bucketKey: string, maxCount: number, windowMs: number): boolean {
+	const now = Date.now();
+	const entry = rateLimitBuckets.get(bucketKey);
+	if (!entry || now > entry.resetAt) {
+		rateLimitBuckets.set(bucketKey, { count: 1, resetAt: now + windowMs });
+		if (rateLimitBuckets.size > 500) {
+			for (const [k, v] of rateLimitBuckets.entries()) {
+				if (now > v.resetAt) rateLimitBuckets.delete(k);
+			}
+		}
+		return true;
+	}
+	if (entry.count >= maxCount) return false;
+	entry.count += 1;
+	return true;
+}
+
+function getClientIp(request: Request): string {
+	return (
+		request.headers.get("CF-Connecting-IP") ||
+		request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ||
+		"unknown"
+	);
+}
+
+function currentMonthIso(): string {
+	return new Date().toISOString().slice(0, 7);
+}
 
 function isAllowedOrigin(origin: string | null, configuredAllowed: string): boolean {
 	if (!origin) return false;
 	if (origin === configuredAllowed) return true;
-	if (origin.startsWith("https://imdceo1512-lgtm.github.io")) return true;
+	if (origin === "https://imdceo1512-lgtm.github.io") return true;
 	if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return true;
 	return false;
 }
@@ -315,23 +353,45 @@ function parseTeamLocations(raw: string): string[] {
 	}
 }
 
+function clampHeadcount(raw: unknown, min: number, max: number, fallback: number): number {
+	const num = Number(raw);
+	if (!Number.isFinite(num)) return fallback;
+	const rounded = Math.round(num);
+	return Math.max(min, Math.min(max, rounded));
+}
+
+function normalizeWeekendMode(raw: unknown, fallback: WeekendMode = "reduced"): WeekendMode {
+	if (raw === "minimal" || raw === "reduced" || raw === "normal") return raw;
+	return fallback;
+}
+
 function parseTeamSettings(raw: string): TeamSettings {
 	try {
 		const parsed = JSON.parse(raw) as Partial<TeamSettings>;
 		return {
-			defaultMorningHeadcount: parsed.defaultMorningHeadcount === 3 ? 3 : 2,
-			defaultWeekendMode: parsed.defaultWeekendMode === "normal" ? "normal" : "reduced",
+			defaultMorningHeadcount: clampHeadcount(
+				parsed.defaultMorningHeadcount,
+				1,
+				6,
+				DEFAULT_SETTINGS.defaultMorningHeadcount
+			),
+			defaultAfternoonHeadcount: clampHeadcount(
+				parsed.defaultAfternoonHeadcount,
+				1,
+				8,
+				DEFAULT_SETTINGS.defaultAfternoonHeadcount
+			),
+			defaultWeekendMode: normalizeWeekendMode(
+				parsed.defaultWeekendMode,
+				DEFAULT_SETTINGS.defaultWeekendMode
+			),
 			defaultStandby:
 				typeof parsed.defaultStandby === "boolean"
 					? parsed.defaultStandby
 					: DEFAULT_SETTINGS.defaultStandby,
 		};
 	} catch {
-		return {
-			defaultMorningHeadcount: 2,
-			defaultWeekendMode: "reduced",
-			defaultStandby: true,
-		};
+		return { ...DEFAULT_SETTINGS };
 	}
 }
 
@@ -348,6 +408,7 @@ function serializeTeamRow(
 		isDefault: row.is_default === 1,
 		sortOrder: row.sort_order,
 		defaultMorningHeadcount: settings.defaultMorningHeadcount,
+		defaultAfternoonHeadcount: settings.defaultAfternoonHeadcount,
 		defaultWeekendMode: settings.defaultWeekendMode,
 		defaultStandby: settings.defaultStandby,
 		memberCount: meta?.memberCount ?? 0,
@@ -359,6 +420,7 @@ function serializeTeamRow(
 }
 
 async function ensureSchemaAndAdmin(db: D1Database, secret: string): Promise<void> {
+	if (initializedDbs.has(db)) return;
 	const nowIso = new Date().toISOString();
 	await db.batch([
 		db.prepare(
@@ -382,7 +444,7 @@ async function ensureSchemaAndAdmin(db: D1Database, secret: string): Promise<voi
 				"CREATE TABLE IF NOT EXISTS rota_months (team_id TEXT NOT NULL, month_key TEXT NOT NULL, year INTEGER NOT NULL, month_index INTEGER NOT NULL, is_published INTEGER NOT NULL DEFAULT 0, first_published_at TEXT, first_published_by TEXT, published_at TEXT, published_by TEXT, updated_at TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (team_id, month_key))"
 			),
 			db.prepare(
-				"CREATE TABLE IF NOT EXISTS rota_users (id TEXT PRIMARY KEY, team_id TEXT, name TEXT NOT NULL COLLATE NOCASE, pin_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('super_admin', 'admin', 'editor')), member_id TEXT, approved_by TEXT, approved_at TEXT, created_at TEXT NOT NULL, UNIQUE (team_id, name))"
+				"CREATE TABLE IF NOT EXISTS rota_users (id TEXT PRIMARY KEY, team_id TEXT, name TEXT NOT NULL COLLATE NOCASE, pin_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('super_admin', 'admin', 'editor')), member_id TEXT, approved_by TEXT, approved_at TEXT, created_at TEXT NOT NULL, token_version INTEGER NOT NULL DEFAULT 1, UNIQUE (team_id, name))"
 			),
 			db.prepare(
 				"CREATE TABLE IF NOT EXISTS rota_access_requests (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, member_id TEXT, name TEXT NOT NULL, desired_pin_hash TEXT NOT NULL, reason TEXT, status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')), requested_at TEXT NOT NULL, reviewed_by TEXT, reviewed_at TEXT)"
@@ -444,7 +506,7 @@ async function ensureSchemaAndAdmin(db: D1Database, secret: string): Promise<voi
 
 				db.prepare("ALTER TABLE rota_users RENAME TO rota_users_v1_legacy"),
 				db.prepare(
-					"CREATE TABLE rota_users (id TEXT PRIMARY KEY, team_id TEXT, name TEXT NOT NULL COLLATE NOCASE, pin_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('super_admin', 'admin', 'editor')), member_id TEXT, approved_by TEXT, approved_at TEXT, created_at TEXT NOT NULL, UNIQUE (team_id, name))"
+					"CREATE TABLE rota_users (id TEXT PRIMARY KEY, team_id TEXT, name TEXT NOT NULL COLLATE NOCASE, pin_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('super_admin', 'admin', 'editor')), member_id TEXT, approved_by TEXT, approved_at TEXT, created_at TEXT NOT NULL, token_version INTEGER NOT NULL DEFAULT 1, UNIQUE (team_id, name))"
 				),
 				db
 					.prepare(
@@ -494,6 +556,13 @@ async function ensureSchemaAndAdmin(db: D1Database, secret: string): Promise<voi
 		}
 	}
 
+	const userCols = await db.prepare("PRAGMA table_info(rota_users)").all<{ name: string }>();
+	if (!(userCols.results ?? []).some((c) => c.name === "token_version")) {
+		await db
+			.prepare("ALTER TABLE rota_users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
+			.run();
+	}
+
 	const teamsCount = await db
 		.prepare("SELECT COUNT(*) as cnt FROM rota_teams")
 		.first<{ cnt: number }>();
@@ -537,6 +606,7 @@ async function ensureSchemaAndAdmin(db: D1Database, secret: string): Promise<voi
 				.run();
 		}
 	}
+	initializedDbs.add(db);
 }
 
 async function resolveTeam(db: D1Database, requestedSlugOrId: string | null | undefined): Promise<StoredTeamRow> {
@@ -592,11 +662,15 @@ async function getAuthenticatedUser(
 	if (!payload) return null;
 	const row = await db
 		.prepare(
-			"SELECT id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at FROM rota_users WHERE id = ? LIMIT 1"
+			"SELECT id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at, token_version FROM rota_users WHERE id = ? LIMIT 1"
 		)
 		.bind(payload.sub)
 		.first<StoredUserRow>();
-	return row ?? null;
+	if (!row) return null;
+	const tokenVer = payload.ver ?? 1;
+	const currentVer = row.token_version ?? 1;
+	if (tokenVer !== currentVer) return null;
+	return row;
 }
 
 function buildAuditInsert(
@@ -845,7 +919,7 @@ export default {
 				return jsonResponse(request, allowedOrigin, payload);
 			}
 
-			// POST /api/bootstrap — seeds initial team roster + months ONLY when team has zero months & zero roster
+			// POST /api/bootstrap — seeds initial default team ONLY when BOTH roster and months are completely empty
 			if (path === "/api/bootstrap" && request.method === "POST") {
 				const body = (await request.json()) as {
 					teamId?: string;
@@ -855,6 +929,10 @@ export default {
 				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team") ?? body.teamId);
 				const teamId = targetTeam.id;
 
+				if (teamId !== DEFAULT_TEAM_ID) {
+					return errorResponse(request, allowedOrigin, "Bootstrap is disabled for custom teams.", 403);
+				}
+
 				const existingCountRow = await env.DB
 					.prepare("SELECT COUNT(*) as cnt FROM rota_months WHERE team_id = ?")
 					.bind(teamId)
@@ -863,7 +941,7 @@ export default {
 					.prepare("SELECT COUNT(*) as cnt FROM rota_roster WHERE team_id = ?")
 					.bind(teamId)
 					.first<{ cnt: number }>();
-				if ((existingCountRow?.cnt ?? 0) > 0 && (existingRosterRow?.cnt ?? 0) > 0) {
+				if ((existingCountRow?.cnt ?? 0) > 0 || (existingRosterRow?.cnt ?? 0) > 0) {
 					return jsonResponse(request, allowedOrigin, { ok: true, alreadyBootstrapped: true });
 				}
 
@@ -920,6 +998,10 @@ export default {
 
 			// POST /api/auth/login
 			if (path === "/api/auth/login" && request.method === "POST") {
+				const clientIp = getClientIp(request);
+				if (!checkRateLimit(`login:${clientIp}`, 25, 5 * 60 * 1000)) {
+					return errorResponse(request, allowedOrigin, "Too many login attempts. Try again shortly.", 429);
+				}
 				const body = (await request.json()) as {
 					userId?: string;
 					name?: string;
@@ -933,7 +1015,7 @@ export default {
 				if (body.userId) {
 					user = await env.DB
 						.prepare(
-							"SELECT id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at FROM rota_users WHERE id = ? LIMIT 1"
+							"SELECT id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at, token_version FROM rota_users WHERE id = ? LIMIT 1"
 						)
 						.bind(body.userId)
 						.first<StoredUserRow>();
@@ -941,7 +1023,7 @@ export default {
 					const targetTeam = await resolveTeam(env.DB, body.teamId);
 					user = await env.DB
 						.prepare(
-							"SELECT id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at FROM rota_users WHERE lower(name) = lower(?) AND (team_id = ? OR role = 'super_admin') ORDER BY CASE WHEN role = 'super_admin' THEN 0 ELSE 1 END LIMIT 1"
+							"SELECT id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at, token_version FROM rota_users WHERE lower(name) = lower(?) AND (team_id = ? OR role = 'super_admin') ORDER BY CASE WHEN role = 'super_admin' THEN 0 ELSE 1 END LIMIT 1"
 						)
 						.bind(body.name.trim(), targetTeam.id)
 						.first<StoredUserRow>();
@@ -961,6 +1043,7 @@ export default {
 						name: user.name,
 						exp: Date.now() + SESSION_TTL_MS,
 						jti: crypto.randomUUID(),
+						ver: user.token_version ?? 1,
 					},
 					secret
 				);
@@ -973,6 +1056,10 @@ export default {
 
 			// POST /api/access/request (open for non-admin team members scoped to a team)
 			if (path === "/api/access/request" && request.method === "POST") {
+				const clientIp = getClientIp(request);
+				if (!checkRateLimit(`req:${clientIp}`, 10, 10 * 60 * 1000)) {
+					return errorResponse(request, allowedOrigin, "Too many access requests. Please wait before trying again.", 429);
+				}
 				const body = (await request.json()) as {
 					teamId?: string;
 					memberId?: string;
@@ -983,10 +1070,10 @@ export default {
 				};
 				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team") ?? body.teamId);
 				const teamId = targetTeam.id;
-				const name = (body.name ?? "").trim();
+				const name = (body.name ?? "").trim().slice(0, 60);
 				const desiredPin = (body.desiredPin ?? "").trim();
-				const reason = (body.reason ?? "").trim() || null;
-				const monthKey = (body.monthKey ?? "2026-12").trim();
+				const reason = (body.reason ?? "").trim().slice(0, 300) || null;
+				const monthKey = (body.monthKey ?? currentMonthIso()).trim();
 
 				if (!name || name.length < 2) {
 					return errorResponse(request, allowedOrigin, "Please enter a valid name.", 400);
@@ -1061,7 +1148,16 @@ export default {
 				return errorResponse(request, allowedOrigin, "Authentication required.", 401);
 			}
 
-			// POST /api/access/password — current user updates ONLY their own password
+			// POST /api/auth/logout — invalidates active tokens for this user across devices/sessions
+			if (path === "/api/auth/logout" && request.method === "POST") {
+				await env.DB
+					.prepare("UPDATE rota_users SET token_version = COALESCE(token_version, 1) + 1 WHERE id = ?")
+					.bind(sessionUser.id)
+					.run();
+				return jsonResponse(request, allowedOrigin, { ok: true });
+			}
+
+			// POST /api/access/password — current user updates ONLY their own password (revokes prior tokens)
 			if (path === "/api/access/password" && request.method === "POST") {
 				const body = (await request.json()) as {
 					teamId?: string;
@@ -1090,19 +1186,31 @@ export default {
 				const newHash = await hashPin(nextPin, secret);
 				await env.DB.batch([
 					env.DB
-						.prepare("UPDATE rota_users SET pin_hash = ? WHERE id = ?")
+						.prepare(
+							"UPDATE rota_users SET pin_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?"
+						)
 						.bind(newHash, sessionUser.id),
 					buildAuditInsert(env.DB, {
 						teamId: auditTeam.id,
 						actor: sessionUser.name,
 						actorRole: sessionUser.role,
-						monthKey: body.monthKey ?? "2026-12",
+						monthKey: body.monthKey ?? currentMonthIso(),
 						action: "Updated own password",
 						category: "access",
 						isPostPublish: false,
 					}),
 				]);
-				return jsonResponse(request, allowedOrigin, { ok: true });
+				const freshToken = await signSessionToken(
+					{
+						sub: sessionUser.id,
+						name: sessionUser.name,
+						exp: Date.now() + SESSION_TTL_MS,
+						jti: crypto.randomUUID(),
+						ver: (sessionUser.token_version ?? 1) + 1,
+					},
+					secret
+				);
+				return jsonResponse(request, allowedOrigin, { ok: true, token: freshToken });
 			}
 
 			// -------------------------------------------------------
@@ -1121,8 +1229,9 @@ export default {
 					name?: string;
 					slug?: string;
 					locations?: string[];
-					defaultMorningHeadcount?: 2 | 3;
-					defaultWeekendMode?: "reduced" | "normal";
+					defaultMorningHeadcount?: number;
+					defaultAfternoonHeadcount?: number;
+					defaultWeekendMode?: WeekendMode;
 					defaultStandby?: boolean;
 					adminName?: string;
 					adminPin?: string;
@@ -1157,8 +1266,22 @@ export default {
 
 				const locations = sanitizeLocations(body.locations);
 				const settings: TeamSettings = {
-					defaultMorningHeadcount: body.defaultMorningHeadcount === 3 ? 3 : 2,
-					defaultWeekendMode: body.defaultWeekendMode === "normal" ? "normal" : "reduced",
+					defaultMorningHeadcount: clampHeadcount(
+						body.defaultMorningHeadcount,
+						1,
+						6,
+						DEFAULT_SETTINGS.defaultMorningHeadcount
+					),
+					defaultAfternoonHeadcount: clampHeadcount(
+						body.defaultAfternoonHeadcount,
+						1,
+						8,
+						DEFAULT_SETTINGS.defaultAfternoonHeadcount
+					),
+					defaultWeekendMode: normalizeWeekendMode(
+						body.defaultWeekendMode,
+						DEFAULT_SETTINGS.defaultWeekendMode
+					),
 					defaultStandby:
 						typeof body.defaultStandby === "boolean" ? body.defaultStandby : true,
 				};
@@ -1355,8 +1478,9 @@ export default {
 				const body = (await request.json()) as {
 					name?: string;
 					locations?: string[];
-					defaultMorningHeadcount?: 2 | 3;
-					defaultWeekendMode?: "reduced" | "normal";
+					defaultMorningHeadcount?: number;
+					defaultAfternoonHeadcount?: number;
+					defaultWeekendMode?: WeekendMode;
 					defaultStandby?: boolean;
 					makeDefault?: boolean;
 				};
@@ -1367,9 +1491,22 @@ export default {
 				const locations = body.locations ? sanitizeLocations(body.locations) : parseTeamLocations(targetTeam.locations);
 				const prevSettings = parseTeamSettings(targetTeam.settings);
 				const nextSettings: TeamSettings = {
-					defaultMorningHeadcount:
-						body.defaultMorningHeadcount ?? prevSettings.defaultMorningHeadcount,
-					defaultWeekendMode: body.defaultWeekendMode ?? prevSettings.defaultWeekendMode,
+					defaultMorningHeadcount: clampHeadcount(
+						body.defaultMorningHeadcount,
+						1,
+						6,
+						prevSettings.defaultMorningHeadcount
+					),
+					defaultAfternoonHeadcount: clampHeadcount(
+						body.defaultAfternoonHeadcount,
+						1,
+						8,
+						prevSettings.defaultAfternoonHeadcount
+					),
+					defaultWeekendMode: normalizeWeekendMode(
+						body.defaultWeekendMode,
+						prevSettings.defaultWeekendMode
+					),
 					defaultStandby:
 						typeof body.defaultStandby === "boolean"
 							? body.defaultStandby
@@ -1460,7 +1597,7 @@ export default {
 
 				if (path === "/api/access/approve" && request.method === "POST") {
 					const requestId = String(body.requestId ?? "");
-					const monthKey = String(body.monthKey ?? "2026-12");
+					const monthKey = String(body.monthKey ?? currentMonthIso());
 					if (!requestId) return errorResponse(request, allowedOrigin, "requestId required.", 400);
 					const req = await env.DB
 						.prepare("SELECT * FROM rota_access_requests WHERE id = ? AND team_id = ? LIMIT 1")
@@ -1517,7 +1654,7 @@ export default {
 
 				if (path === "/api/access/reject" && request.method === "POST") {
 					const requestId = String(body.requestId ?? "");
-					const monthKey = String(body.monthKey ?? "2026-12");
+					const monthKey = String(body.monthKey ?? currentMonthIso());
 					if (!requestId) return errorResponse(request, allowedOrigin, "requestId required.", 400);
 					const req = await env.DB
 						.prepare("SELECT * FROM rota_access_requests WHERE id = ? AND team_id = ? LIMIT 1")
@@ -1548,7 +1685,7 @@ export default {
 					const name = String(body.name ?? "").trim();
 					const pin = String(body.pin ?? "").trim();
 					const memberId = typeof body.memberId === "string" ? body.memberId : undefined;
-					const monthKey = String(body.monthKey ?? "2026-12");
+					const monthKey = String(body.monthKey ?? currentMonthIso());
 					if (!name || pin.length < 4) {
 						return errorResponse(
 							request,
@@ -1604,7 +1741,7 @@ export default {
 				if (path === "/api/access/reset-pin" && request.method === "POST") {
 					const userId = String(body.userId ?? "");
 					const newPin = String(body.newPin ?? "").trim();
-					const monthKey = String(body.monthKey ?? "2026-12");
+					const monthKey = String(body.monthKey ?? currentMonthIso());
 					if (!userId || newPin.length < 4) {
 						return errorResponse(
 							request,
@@ -1626,7 +1763,11 @@ export default {
 					}
 					const hash = await hashPin(newPin, secret);
 					await env.DB.batch([
-						env.DB.prepare("UPDATE rota_users SET pin_hash = ? WHERE id = ?").bind(hash, target.id),
+						env.DB
+							.prepare(
+								"UPDATE rota_users SET pin_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?"
+							)
+							.bind(hash, target.id),
 						buildAuditInsert(env.DB, {
 							teamId,
 							actor: sessionUser.name,
@@ -1642,7 +1783,7 @@ export default {
 
 				if (path === "/api/access/revoke" && request.method === "POST") {
 					const userId = String(body.userId ?? "");
-					const monthKey = String(body.monthKey ?? "2026-12");
+					const monthKey = String(body.monthKey ?? currentMonthIso());
 					if (!userId) return errorResponse(request, allowedOrigin, "userId required.", 400);
 					const target = await env.DB
 						.prepare("SELECT id, team_id, name, role FROM rota_users WHERE id = ? AND team_id = ? LIMIT 1")
@@ -1698,10 +1839,26 @@ export default {
 				if (!Array.isArray(body.roster) || body.roster.length === 0) {
 					return errorResponse(request, allowedOrigin, "Non-empty roster array required.", 400);
 				}
+				const cleanRoster: RosterMemberPayload[] = [];
+				for (const m of body.roster) {
+					const id = typeof m?.id === "string" ? m.id.trim() : "";
+					const mName = typeof m?.name === "string" ? m.name.trim().slice(0, 60) : "";
+					const loc = typeof m?.location === "string" ? m.location.trim().slice(0, 40) : "";
+					const role = typeof m?.role === "string" ? m.role.trim() : "";
+					if (!id || !mName || !loc || !ALLOWED_ROSTER_ROLES.has(role)) {
+						return errorResponse(
+							request,
+							allowedOrigin,
+							"Invalid roster member entry (id, name, location, and valid role are required).",
+							400
+						);
+					}
+					cleanRoster.push({ id, name: mName, location: loc, role });
+				}
 				const stmts: D1PreparedStatement[] = [
 					env.DB.prepare("DELETE FROM rota_roster WHERE team_id = ?").bind(teamId),
 				];
-				body.roster.forEach((m, idx) => {
+				cleanRoster.forEach((m, idx) => {
 					stmts.push(
 						env.DB
 							.prepare(
@@ -1715,14 +1872,86 @@ export default {
 						teamId,
 						actor: sessionUser.name,
 						actorRole: sessionUser.role,
-						monthKey: body.monthKey ?? "2026-12",
-						action: `Updated team roster (${body.roster.length} members)`,
+						monthKey: body.monthKey ?? currentMonthIso(),
+						action: `Updated team roster (${cleanRoster.length} members)`,
 						category: "team",
 						isPostPublish: false,
 					})
 				);
 				await env.DB.batch(stmts);
 				return jsonResponse(request, allowedOrigin, { ok: true });
+			}
+
+			const unpublishMatch = /^\/api\/months\/(\d{4}-\d{2})\/unpublish$/.exec(path);
+			if (unpublishMatch && request.method === "POST") {
+				const monthKey = unpublishMatch[1];
+				const body = (await request.json()) as {
+					teamId?: string;
+					pin?: string;
+					reason?: string;
+				};
+				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team") ?? body.teamId);
+				const teamId = targetTeam.id;
+				if (!canWriteTeam(sessionUser, teamId)) {
+					return errorResponse(
+						request,
+						allowedOrigin,
+						`You do not have edit permission for team "${targetTeam.name}".`,
+						403
+					);
+				}
+				const reason = (body.reason ?? "").trim().slice(0, 300);
+				const pin = (body.pin ?? "").trim();
+				if (reason.length < 3) {
+					return errorResponse(request, allowedOrigin, "Please enter an emergency reason (at least 3 characters).", 400);
+				}
+				if (!pin) {
+					return errorResponse(request, allowedOrigin, "Password / PIN is required.", 400);
+				}
+				const validPin = await verifyPin(pin, sessionUser.pin_hash, secret);
+				if (!validPin) {
+					return errorResponse(request, allowedOrigin, "Incorrect password / PIN.", 401);
+				}
+				const existing = await env.DB
+					.prepare(
+						"SELECT is_published, published_at, published_by, payload FROM rota_months WHERE team_id = ? AND month_key = ? LIMIT 1"
+					)
+					.bind(teamId, monthKey)
+					.first<{ is_published: number; published_at: string | null; published_by: string | null; payload: string }>();
+				if (!existing || existing.is_published !== 1) {
+					return errorResponse(request, allowedOrigin, "Month is not currently published.", 400);
+				}
+				const parsedPayload = JSON.parse(existing.payload) as MonthPayload;
+				const nowIso = new Date().toISOString();
+				const nextPayload: MonthPayload = {
+					...parsedPayload,
+					monthKey,
+					isPublished: false,
+					publishedAt: undefined,
+					publishedBy: undefined,
+					updatedAt: nowIso,
+				};
+				const prevPubNote =
+					existing.published_by || existing.published_at
+						? ` [prev publish: ${existing.published_by ?? "Editor"}${existing.published_at ? ` @ ${existing.published_at}` : ""}]`
+						: "";
+				await env.DB.batch([
+					env.DB
+						.prepare(
+							"UPDATE rota_months SET is_published = 0, published_at = NULL, published_by = NULL, updated_at = ?, payload = ? WHERE team_id = ? AND month_key = ?"
+						)
+						.bind(nowIso, JSON.stringify(nextPayload), teamId, monthKey),
+					buildAuditInsert(env.DB, {
+						teamId,
+						actor: sessionUser.name,
+						actorRole: sessionUser.role,
+						monthKey,
+						action: `FORCE UNPUBLISHED (Emergency) ${monthKey} — Reason: ${reason}${prevPubNote}`,
+						category: "unpublish",
+						isPostPublish: true,
+					}),
+				]);
+				return jsonResponse(request, allowedOrigin, { ok: true, updatedAt: nowIso });
 			}
 
 			const monthMatch = /^\/api\/months\/(\d{4}-\d{2})$/.exec(path);
@@ -1732,6 +1961,7 @@ export default {
 					teamId?: string;
 					record?: MonthPayload;
 					audit?: AuditInput;
+					expectedUpdatedAt?: string;
 				};
 				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team") ?? body.teamId);
 				const teamId = targetTeam.id;
@@ -1748,12 +1978,38 @@ export default {
 				}
 				const existing = await env.DB
 					.prepare(
-						"SELECT first_published_at, first_published_by FROM rota_months WHERE team_id = ? AND month_key = ? LIMIT 1"
+						"SELECT is_published, first_published_at, first_published_by, updated_at FROM rota_months WHERE team_id = ? AND month_key = ? LIMIT 1"
 					)
 					.bind(teamId, monthKey)
-					.first<{ first_published_at: string | null; first_published_by: string | null }>();
+					.first<{
+						is_published: number;
+						first_published_at: string | null;
+						first_published_by: string | null;
+						updated_at: string | null;
+					}>();
 
 				const rec = body.record;
+				if (existing?.is_published === 1 && !rec.isPublished) {
+					return errorResponse(
+						request,
+						allowedOrigin,
+						"Published rota cannot be unpublished directly. Use Emergency Force Unpublish with your Password / PIN.",
+						403
+					);
+				}
+				if (
+					body.expectedUpdatedAt &&
+					existing?.updated_at &&
+					existing.updated_at !== body.expectedUpdatedAt
+				) {
+					return errorResponse(
+						request,
+						allowedOrigin,
+						"This month was updated on another session. Syncing latest version...",
+						409
+					);
+				}
+
 				const nowIso = new Date().toISOString();
 				const firstPubAt =
 					existing?.first_published_at ??
@@ -1793,6 +2049,7 @@ export default {
 				];
 
 				if (body.audit?.action) {
+					const isInitialPub = body.audit.category === "publish" && !existing?.first_published_at;
 					stmts.push(
 						buildAuditInsert(env.DB, {
 							teamId,
@@ -1801,7 +2058,9 @@ export default {
 							monthKey: body.audit.monthKey || monthKey,
 							action: body.audit.action,
 							category: body.audit.category ?? "other",
-							isPostPublish: body.audit.isPostPublish ?? Boolean(firstPubAt || rec.isPublished),
+							isPostPublish:
+								body.audit.isPostPublish ??
+								(!isInitialPub && Boolean(firstPubAt || rec.isPublished)),
 							details: body.audit.details,
 						})
 					);
@@ -1900,7 +2159,7 @@ export default {
 						teamId,
 						actor: sessionUser.name,
 						actorRole: sessionUser.role,
-						monthKey: "2026-12",
+						monthKey: currentMonthIso(),
 						action: `Imported JSON backup (${Object.keys(body.months).length} month(s))`,
 						category: "other",
 						isPostPublish: false,

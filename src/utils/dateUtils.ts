@@ -93,27 +93,33 @@ export function buildWeekendsForMonth(year: number, monthIndex: number): Weekend
   const weekends: WeekendConfig[] = [];
   const seen = new Set<string>();
 
+  const pushWeekend = (satIso: string, sunIso: string) => {
+    if (seen.has(satIso)) return;
+    seen.add(satIso);
+    const satDt = parseIso(satIso);
+    const sunDt = parseIso(sunIso);
+    const label =
+      satDt.getMonth() === sunDt.getMonth()
+        ? `${MONTH_SHORT[satDt.getMonth()]} ${satDt.getDate()}–${sunDt.getDate()}`
+        : `${MONTH_SHORT[satDt.getMonth()]} ${satDt.getDate()}–${MONTH_SHORT[sunDt.getMonth()]} ${sunDt.getDate()}`;
+    weekends.push({
+      id: satIso,
+      label,
+      satDate: satIso,
+      sunDate: sunIso,
+      weekMonDate: getWeekMondayIso(satIso),
+      mode: 'reduced', // Default: 3 people (IM, IA, Gen)
+      enableStandby: true, // Default standby ON for 3-person weekend
+    });
+  };
+
+  if (days[0]?.isSunday) {
+    pushWeekend(addDaysIso(days[0].iso, -1), days[0].iso);
+  }
+
   for (const day of days) {
     if (day.isSaturday) {
-      const satIso = day.iso;
-      if (seen.has(satIso)) continue;
-      seen.add(satIso);
-      const sunIso = addDaysIso(satIso, 1);
-      const satDt = parseIso(satIso);
-      const sunDt = parseIso(sunIso);
-      const label =
-        satDt.getMonth() === sunDt.getMonth()
-          ? `${MONTH_SHORT[satDt.getMonth()]} ${satDt.getDate()}–${sunDt.getDate()}`
-          : `${MONTH_SHORT[satDt.getMonth()]} ${satDt.getDate()}–${MONTH_SHORT[sunDt.getMonth()]} ${sunDt.getDate()}`;
-      weekends.push({
-        id: satIso,
-        label,
-        satDate: satIso,
-        sunDate: sunIso,
-        weekMonDate: getWeekMondayIso(satIso),
-        mode: 'reduced', // Default: 3 people (IM, IA, Gen)
-        enableStandby: true, // Default standby ON for 3-person weekend
-      });
+      pushWeekend(day.iso, addDaysIso(day.iso, 1));
     }
   }
   return weekends;

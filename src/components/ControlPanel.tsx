@@ -31,6 +31,7 @@ import {
   RotaGrid,
   TeamMember,
   WeekendConfig,
+  WeekendMode,
 } from '../types';
 import { addDaysIso, expandDateRange, formatShortDate, pad2 } from '../utils/dateUtils';
 
@@ -63,8 +64,16 @@ interface ControlPanelProps {
   monthIndex: number;
   maxDateIso: string;
   onChangeMonthYear: (year: number, monthIndex: number) => void;
-  morningHeadcount: 2 | 3;
-  onChangeMorningHeadcount: (count: 2 | 3) => void;
+  morningHeadcount: number;
+  onChangeMorningHeadcount: (count: number) => void;
+  afternoonHeadcount: number;
+  onChangeAfternoonHeadcount: (count: number) => void;
+  teamDefaults?: {
+    morning: number;
+    afternoon: number;
+    weekendMode: WeekendMode;
+    enableStandby: boolean;
+  };
   roster: TeamMember[];
   stats: MemberStats[];
   holidays: HolidayMap;
@@ -107,6 +116,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onChangeMonthYear,
   morningHeadcount,
   onChangeMorningHeadcount,
+  afternoonHeadcount,
+  onChangeAfternoonHeadcount,
+  teamDefaults,
   roster,
   stats,
   holidays,
@@ -397,34 +409,42 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs shadow-xs">
-            <span className="font-medium text-slate-600">Morning:</span>
-            <button
-              type="button"
-              disabled={inputsLocked}
-              onClick={() => onChangeMorningHeadcount(2)}
-              className={`rounded px-2 py-0.5 font-semibold transition disabled:opacity-50 ${
-                morningHeadcount === 2
-                  ? 'bg-sky-700 text-white'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-              title="Default: 2 per morning (SLM + IML)"
-            >
-              2 (SLM+IML)
-            </button>
-            <button
-              type="button"
-              disabled={inputsLocked}
-              onClick={() => onChangeMorningHeadcount(3)}
-              className={`rounded px-2 py-0.5 font-semibold transition disabled:opacity-50 ${
-                morningHeadcount === 3
-                  ? 'bg-sky-700 text-white'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-              title="3 per morning (SLM + IML + IM)"
-            >
-              3 (+IM)
-            </button>
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs shadow-xs">
+            <label className="inline-flex items-center gap-1">
+              <span className="font-medium text-slate-600">Mrng:</span>
+              <select
+                aria-label="Weekday Morning Headcount"
+                disabled={inputsLocked}
+                value={morningHeadcount}
+                onChange={(e) => onChangeMorningHeadcount(Number(e.target.value))}
+                className="rounded border border-slate-200 bg-sky-50 px-1.5 py-0.5 font-semibold text-sky-900 focus:outline-none disabled:opacity-50"
+              >
+                {[1, 2, 3, 4, 5, 6].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                    {n === (teamDefaults?.morning ?? 2) ? ' (Default)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="text-slate-300">|</span>
+            <label className="inline-flex items-center gap-1">
+              <span className="font-medium text-slate-600">Aftn:</span>
+              <select
+                aria-label="Weekday Afternoon Headcount"
+                disabled={inputsLocked}
+                value={afternoonHeadcount}
+                onChange={(e) => onChangeAfternoonHeadcount(Number(e.target.value))}
+                className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-900 focus:outline-none disabled:opacity-50"
+              >
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                    {n === (teamDefaults?.afternoon ?? 4) ? ' (Default)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
 
           <button
@@ -446,7 +466,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           {hasGenerated && (
             <div className="flex flex-wrap items-center gap-1.5">
               <span
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide ${
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide ${
                   isPublished
                     ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                     : 'border-amber-300 bg-amber-50 text-amber-800'
@@ -667,14 +687,14 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                         type="button"
                         onClick={() => handleAddHolidayClick(loc)}
                         disabled={!holInput[loc]}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                        className="inline-flex min-h-[34px] min-w-[34px] sm:min-h-0 sm:h-7 sm:w-7 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40"
                         title={`Add ${loc} holiday`}
                       >
                         <Plus className="h-3.5 w-3.5" />
                       </button>
                     </div>
                     {dates.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pl-[88px]">
+                      <div className="flex flex-wrap gap-1.5 pl-1 sm:pl-[88px]">
                         {dates.map((iso) => (
                           <span
                             key={iso}
@@ -978,7 +998,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                         type="button"
                         disabled={inputsLocked}
                         onClick={() => startEditingLeave(req)}
-                        className="text-slate-400 hover:text-indigo-700 disabled:opacity-30"
+                        className="min-h-[32px] min-w-[32px] sm:min-h-0 sm:min-w-0 flex items-center justify-center rounded text-slate-400 hover:text-indigo-700 disabled:opacity-30"
                         title="Edit request"
                       >
                         <Pencil className="h-3.5 w-3.5" />
@@ -990,7 +1010,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                           if (editingLeaveId === req.id) cancelEditingLeave();
                           onRemoveLeaveRequest(req.id);
                         }}
-                        className="text-slate-400 hover:text-red-600 disabled:opacity-30"
+                        className="min-h-[32px] min-w-[32px] sm:min-h-0 sm:min-w-0 flex items-center justify-center rounded text-slate-400 hover:text-red-600 disabled:opacity-30"
                         title="Remove request"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -1002,92 +1022,177 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             </div>
           </div>
 
-          {/* 3. Per-Week Weekend Configuration */}
-          <div className="p-4">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Shield className="h-4 w-4 text-indigo-600" />
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
-                  Per-Week Weekend Configuration
-                </h3>
-              </div>
-              {weekends.some((w) => w.mode !== 'reduced' || !w.enableStandby) && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    weekends.forEach((w) =>
-                      onUpdateWeekend(w.id, { mode: 'reduced', enableStandby: true })
-                    )
-                  }
-                  className="text-[10px] font-semibold text-indigo-700 hover:underline"
-                  title="Reset all weekends to default 3 (IM/IA/Gen) + STANDBY ON"
-                >
-                  Reset All to 3
-                </button>
-              )}
-            </div>
-            <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
-              {weekends.map((wk, wkIdx) => (
-                <div
-                  key={wk.id || wk.satDate || `wk-${wkIdx}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
-                >
-                  <span className="text-xs font-semibold text-slate-800 min-w-[74px]">
-                    {wk.label}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <div className="inline-flex overflow-hidden rounded-md border border-slate-300 bg-white text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateWeekend(wk.id, { mode: 'reduced', enableStandby: true })
-                        }
-                        className={`px-2 py-0.5 font-medium transition ${
-                          wk.mode === 'reduced'
-                            ? 'bg-indigo-700 text-white'
-                            : 'text-slate-600 hover:bg-slate-100'
-                        }`}
-                        title="Default 3 people: IM, IA, Gen (Standby ON by default)"
-                      >
-                        3 (IM/IA/Gen)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateWeekend(wk.id, { mode: 'normal', enableStandby: false })
-                        }
-                        className={`border-l border-slate-300 px-2 py-0.5 font-medium transition ${
-                          wk.mode === 'normal'
-                            ? 'bg-slate-800 text-white'
-                            : 'text-slate-600 hover:bg-slate-100'
-                        }`}
-                        title="4 people: IM, IML, IA, IAL (No Standby by default)"
-                      >
-                        4 (IM/IML/IA/IAL)
-                      </button>
-                    </div>
-                    <label
-                      className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-slate-700"
-                      title="Auto-assign an eligible STANDBY backup on Sat/Sun"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={wk.enableStandby}
-                        onChange={(e) =>
-                          onUpdateWeekend(wk.id, { enableStandby: e.target.checked })
-                        }
-                        className="h-3.5 w-3.5 rounded border-slate-300 accent-red-600"
-                      />
-                      <span className={wk.enableStandby ? 'text-red-600 font-semibold' : 'text-slate-500'}>
-                        STANDBY
-                      </span>
-                    </label>
-                  </div>
+          {/* 3. Per-Weekday & Per-Weekend Configurations (Separate Sections) */}
+          <div className="p-4 space-y-4">
+            {/* 3A. Per-Weekday Shift Configuration */}
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/80 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Calendar className="h-3.5 w-3.5 text-sky-700" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                    Per-Weekday Shift Configuration
+                  </h3>
                 </div>
-              ))}
-              {weekends.length === 0 && (
-                <p className="text-xs text-slate-400">No weekends found in this month.</p>
-              )}
+                {(morningHeadcount !== (teamDefaults?.morning ?? 2) ||
+                  afternoonHeadcount !== (teamDefaults?.afternoon ?? 4)) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeMorningHeadcount(teamDefaults?.morning ?? 2);
+                      onChangeAfternoonHeadcount(teamDefaults?.afternoon ?? 4);
+                    }}
+                    className="text-[10px] font-semibold text-sky-700 hover:underline"
+                  >
+                    Reset to Team Defaults ({teamDefaults?.morning ?? 2}/{teamDefaults?.afternoon ?? 4})
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1 text-xs">
+                  <span className="block text-[11px] font-medium text-slate-600">
+                    Mrng (IM) · Default {teamDefaults?.morning ?? 2}
+                  </span>
+                  <select
+                    value={morningHeadcount}
+                    onChange={(e) => onChangeMorningHeadcount(Number(e.target.value))}
+                    className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
+                  >
+                    <option value={1}>1 (SLM only)</option>
+                    <option value={2}>2 (SLM + IML)</option>
+                    <option value={3}>3 (SLM + IML + 1 IM)</option>
+                    <option value={4}>4 (SLM + IML + 2 IM)</option>
+                    <option value={5}>5 (SLM + IML + 3 IM)</option>
+                    <option value={6}>6 (SLM + IML + 4 IM)</option>
+                  </select>
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="block text-[11px] font-medium text-slate-600">
+                    Aftn (IA) · Default {teamDefaults?.afternoon ?? 4}
+                  </span>
+                  <select
+                    value={afternoonHeadcount}
+                    onChange={(e) => onChangeAfternoonHeadcount(Number(e.target.value))}
+                    className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
+                  >
+                    <option value={1}>1 (SLA only)</option>
+                    <option value={2}>2 (SLA + IAL)</option>
+                    <option value={3}>3 (SLA + IAL + 1 IA)</option>
+                    <option value={4}>4 (SLA + IAL + 2 IA)</option>
+                    <option value={5}>5 (SLA + IAL + 3 IA)</option>
+                    <option value={6}>6 (SLA + IAL + 4 IA)</option>
+                    <option value={7}>7 (SLA + IAL + 5 IA)</option>
+                    <option value={8}>8 (SLA + IAL + 6 IA)</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            {/* 3B. Per-Week Weekend Configuration */}
+            <div>
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Shield className="h-4 w-4 text-indigo-600" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                    Per-Weekend Configuration
+                  </h3>
+                </div>
+                {weekends.some(
+                  (w) =>
+                    w.mode !== (teamDefaults?.weekendMode ?? 'reduced') ||
+                    w.enableStandby !== (teamDefaults?.enableStandby ?? true)
+                ) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      weekends.forEach((w) =>
+                        onUpdateWeekend(w.id, {
+                          mode: teamDefaults?.weekendMode ?? 'reduced',
+                          enableStandby: teamDefaults?.enableStandby ?? true,
+                        })
+                      )
+                    }
+                    className="text-[10px] font-semibold text-indigo-700 hover:underline"
+                    title="Reset all weekends to this team's default mode and STANDBY setting"
+                  >
+                    Reset to Team Default
+                  </button>
+                )}
+              </div>
+              <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+                {weekends.map((wk, wkIdx) => (
+                  <div
+                    key={wk.id || wk.satDate || `wk-${wkIdx}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+                  >
+                    <span className="text-xs font-semibold text-slate-800 min-w-[74px]">
+                      {wk.label}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="inline-flex overflow-hidden rounded-md border border-slate-300 bg-white text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateWeekend(wk.id, { mode: 'minimal' })}
+                          className={`px-2 py-0.5 font-medium transition ${
+                            wk.mode === 'minimal'
+                              ? 'bg-sky-700 text-white'
+                              : 'text-slate-600 hover:bg-slate-100'
+                          }`}
+                          title="Small-team 2 people: IM, IA"
+                        >
+                          2 (IM/IA)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateWeekend(wk.id, { mode: 'reduced', enableStandby: true })
+                          }
+                          className={`border-l border-slate-300 px-2 py-0.5 font-medium transition ${
+                            wk.mode === 'reduced'
+                              ? 'bg-indigo-700 text-white'
+                              : 'text-slate-600 hover:bg-slate-100'
+                          }`}
+                          title="Default 3 people: IM, IA, Gen (Standby ON by default)"
+                        >
+                          3 (IM/IA/Gen)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateWeekend(wk.id, { mode: 'normal', enableStandby: false })
+                          }
+                          className={`border-l border-slate-300 px-2 py-0.5 font-medium transition ${
+                            wk.mode === 'normal'
+                              ? 'bg-slate-800 text-white'
+                              : 'text-slate-600 hover:bg-slate-100'
+                          }`}
+                          title="4 people: IM, IML, IA, IAL (No Standby by default)"
+                        >
+                          4 (IM/IML/IA/IAL)
+                        </button>
+                      </div>
+                      <label
+                        className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-slate-700"
+                        title="Auto-assign an eligible STANDBY backup on Sat/Sun"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={wk.enableStandby}
+                          onChange={(e) =>
+                            onUpdateWeekend(wk.id, { enableStandby: e.target.checked })
+                          }
+                          className="h-3.5 w-3.5 rounded border-slate-300 accent-red-600"
+                        />
+                        <span className={wk.enableStandby ? 'text-red-600 font-semibold' : 'text-slate-500'}>
+                          STANDBY
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                ))}
+                {weekends.length === 0 && (
+                  <p className="text-xs text-slate-400">No weekends found in this month.</p>
+                )}
+              </div>
             </div>
           </div>
         </fieldset>

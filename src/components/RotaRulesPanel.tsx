@@ -74,20 +74,22 @@ export const RotaRulesPanel: React.FC = () => {
           <ul className="list-disc pl-4 space-y-1.5 leading-relaxed">
             <li>
               <strong>Morning (<code>IM</code>):</strong> Mandatory <code>SLM</code> (SME only) +{' '}
-              <code>IML</code> (Mid / Junior / Sub Junior; rare SME fallback). Default headcount is{' '}
-              <strong>2</strong>; admins can toggle to <strong>3 (+IM)</strong>.
+              <code>IML</code> (Mid / Junior / Sub Junior; rare SME fallback when size ≥ 2).
+              Default headcount is <strong>2</strong>; teams &amp; months can configure{' '}
+              <code>1–6</code> as needed.
             </li>
             <li>
               <strong>Afternoon (<code>IA</code>):</strong> Mandatory <code>SLA</code> (SME, or
-              conditional Mid) + <code>IAL</code> (Mid / Junior / Sub Junior; rare SME fallback) +{' '}
-              <strong>at least 2 plain <code>IA</code></strong> (target <strong>4 workable DBAs</strong>{' '}
-              excluding Lead &amp; New Joinee).
+              conditional Mid) + <code>IAL</code> (Mid / Junior / Sub Junior; rare SME fallback when
+              size ≥ 2) + remaining plain <code>IA</code>. Default target is <strong>4</strong>{' '}
+              workable DBAs (excluding Lead &amp; New Joinee), configurable <code>1–8</code> per
+              team or month.
             </li>
             <li>
               <strong>Exception Bargaining:</strong> Under heavy leaves/holidays where fewer than 4
               workable DBAs remain for Afternoon, <code>IA</code> headcount may drop to 3 (1{' '}
               <code>IA</code>) or 2 (<code>SLA + IAL</code>) and is explicitly flagged in Coverage
-              Check and Scheduling Notices.
+              Check and <strong>Flag Summary</strong>.
             </li>
             <li>
               <strong>Weekly Continuity &amp; Shift Totals:</strong> <code>SLM</code>,{' '}
@@ -108,9 +110,10 @@ export const RotaRulesPanel: React.FC = () => {
           <ul className="list-disc pl-4 space-y-1.5 leading-relaxed">
             <li>
               <strong>Weekend Modes &amp; Colors:</strong> Default <strong>3 people</strong> (
-              <code>IM</code>, <code>IA</code>, <code>Gen</code> + <code>STANDBY</code> ON), or{' '}
-              <strong>4 people</strong> (<code>IM</code>, <code>IML</code>, <code>IA</code>,{' '}
-              <code>IAL</code> + <code>STANDBY</code> OFF). Weekend <code>IM</code>,{' '}
+              <code>IM</code>, <code>IA</code>, <code>Gen</code> + <code>STANDBY</code> ON), or
+              configurable per team/weekend to <strong>2 people</strong> (<code>IM</code>,{' '}
+              <code>IA</code> for small teams) or <strong>4 people</strong> (<code>IM</code>,{' '}
+              <code>IML</code>, <code>IA</code>, <code>IAL</code>). Weekend <code>IM</code>,{' '}
               <code>IA</code>, and <code>Gen</code> use distinct weekend colors; non-weekend
               workers (and anyone requesting leave on Sat/Sun) stay blank on Sat/Sun.
             </li>
@@ -132,7 +135,7 @@ export const RotaRulesPanel: React.FC = () => {
             </li>
             <li>
               <strong>Month-End Spillover &amp; Boundary Continuity:</strong> Months ending
-              mid-week extend through Sunday (`Mon–Sun` boundary week). Assigned shifts and
+              mid-week extend through Sunday (<code>Mon–Sun</code> boundary week). Assigned shifts and
               recovery <code>CO</code> from a straddling boundary week (e.g., <code>Dec 28 – Jan 3</code>)
               carry seamlessly into the next month without breaking the week mid-way or double-counting totals.
             </li>

@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS rota_users (
   approved_by TEXT,
   approved_at TEXT,
   created_at TEXT NOT NULL,
+  token_version INTEGER NOT NULL DEFAULT 1,
   UNIQUE (team_id, name)
 );
 

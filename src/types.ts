@@ -9,7 +9,8 @@ export interface TeamConfig {
   locations: string[];
   isDefault: boolean;
   sortOrder?: number;
-  defaultMorningHeadcount: 2 | 3;
+  defaultMorningHeadcount: number;
+  defaultAfternoonHeadcount?: number;
   defaultWeekendMode: WeekendMode;
   defaultStandby: boolean;
   memberCount?: number;
@@ -62,7 +63,7 @@ export interface LeaveRequest {
   note?: string;
 }
 
-export type WeekendMode = 'normal' | 'reduced';
+export type WeekendMode = 'minimal' | 'normal' | 'reduced';
 
 export interface WeekendConfig {
   id: string; // e.g. sat ISO date YYYY-MM-DD
@@ -145,6 +146,23 @@ export interface GenerationWarning {
   severity: 'warning' | 'error' | 'info';
 }
 
+export type FlagCategory =
+  | 'missing_role'
+  | 'bargained_headcount'
+  | 'rare_role'
+  | 'weekend_weekday_work'
+  | 'weekend_weekday_off'
+  | 'schedule_exception';
+
+export interface FlagSummaryItem {
+  id: string;
+  category: FlagCategory;
+  dateIso: string;
+  dateLabel: string;
+  message: string;
+  severity: 'error' | 'warning' | 'info';
+}
+
 export interface ExtremeOverrideProposal {
   id: string;
   kind?: 'weekday-role' | 'weekend-shift' | 'weekend-standby';
@@ -180,7 +198,8 @@ export interface MonthRecord {
   monthKey: string;
   year: number;
   monthIndex: number;
-  morningHeadcount?: 2 | 3;
+  morningHeadcount?: number;
+  afternoonHeadcount?: number;
   isPublished?: boolean;
   firstPublishedAt?: string;
   firstPublishedBy?: string;
@@ -202,13 +221,20 @@ export interface MonthRecord {
 export interface MemberCarryOver {
   pendingCO: number;
   weekendBlocks: number;
+  weekendShifts?: number;
   holidayShifts: number;
   slmSla: number;
   imlIal: number;
   standbyDays: number;
   imShifts: number;
   iaShifts: number;
+  genShifts?: number;
   totalShifts: number;
+  coTaken?: number;
+  clTaken?: number;
+  flTaken?: number;
+  slTaken?: number;
+  holidaysMarked?: number;
   workedFinalWeekendOfPrevMonth: boolean;
   /** Member was marked 'Weekend' during prev month's final Mon–Thu before an overflow Sat/Sun */
   workedPrevOverflowWeekdays?: boolean;

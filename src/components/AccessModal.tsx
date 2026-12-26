@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -94,6 +94,21 @@ export const AccessModal: React.FC<AccessModalProps> = ({
   const [resetTargetId, setResetTargetId] = useState<string | null>(null);
   const [resetPinValue, setResetPinValue] = useState('');
 
+  const validSelectedAdminId = accessConfig.admins.some((a) => a.id === selectedAdminId)
+    ? selectedAdminId
+    : accessConfig.admins[0]?.id ?? '';
+
+  useEffect(() => {
+    setError('');
+    setAdminError('');
+    setReqFeedback(null);
+    setPwdFeedback(null);
+    setSavedNotice('');
+    setResetTargetId(null);
+    setPinInput('');
+    setSelectedAdminId(accessConfig.admins[0]?.id ?? '');
+  }, [isOpen, teamId]);
+
   if (!isOpen) return null;
 
   const approverLabel = teamAdminName || 'Team Admin';
@@ -116,7 +131,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
-    const targetId = selectedAdminId || accessConfig.admins[0]?.id;
+    const targetId = validSelectedAdminId;
     if (!targetId) {
       setError('No authorized editor configured.');
       return;
@@ -390,7 +405,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                       Select User
                     </label>
                     <select
-                      value={selectedAdminId || accessConfig.admins[0]?.id || ''}
+                      value={validSelectedAdminId}
                       onChange={(e) => {
                         setSelectedAdminId(e.target.value);
                         setError('');

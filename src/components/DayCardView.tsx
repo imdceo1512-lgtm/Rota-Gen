@@ -88,10 +88,20 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
   const activeDay = days[selectedIdx];
   const hasTodayInMonth = days.some((d) => d.iso === todayIso);
 
+  const didMountScrollRef = useRef(false);
   useEffect(() => {
     if (!activeDay) return;
     const btn = pillRefs.current[activeDay.iso];
-    btn?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+    if (!btn) return;
+    const raf = window.requestAnimationFrame(() => {
+      btn.scrollIntoView({
+        inline: 'center',
+        block: 'nearest',
+        behavior: didMountScrollRef.current ? 'smooth' : 'auto',
+      });
+      didMountScrollRef.current = true;
+    });
+    return () => window.cancelAnimationFrame(raf);
   }, [activeDay?.iso]);
 
   if (!activeDay) return null;
@@ -208,10 +218,10 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
             type="button"
             disabled={selectedIdx <= 0}
             onClick={() => days[selectedIdx - 1] && setSelectedIso(days[selectedIdx - 1].iso)}
-            className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
           >
             <ChevronLeft className="h-4 w-4" />
-            Prev Day
+            Prev
           </button>
 
           <div className="text-center">
@@ -251,7 +261,7 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
             type="button"
             disabled={selectedIdx >= days.length - 1}
             onClick={() => days[selectedIdx + 1] && setSelectedIso(days[selectedIdx + 1].iso)}
-            className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
           >
             Next
             <ChevronRight className="h-4 w-4" />

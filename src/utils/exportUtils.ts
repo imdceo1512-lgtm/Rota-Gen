@@ -319,13 +319,16 @@ export function exportToExcel(args: ExportArgs): void {
   ];
   XLSX.utils.book_append_sheet(wb, wsRota, `${monthName.slice(0, 3)} ${year} Rota`);
 
-  // Sheet 2: Fairness Summary (incl. FL, SL, H counts)
+  // Sheet 2: Fairness Summary (incl. Mrng/Aftn/Gen/FL/SL/H counts)
   const summaryRows: (string | number)[][] = [
     [
       'Member',
       'Location',
       'Role',
       'Total Shifts',
+      'Mrng (IM)',
+      'Aftn (IA)',
+      'Gen',
       'Weekday Shifts',
       'Weekend Shifts',
       'Holiday Shifts Worked',
@@ -345,6 +348,9 @@ export function exportToExcel(args: ExportArgs): void {
       s.location,
       s.role,
       s.totalShifts,
+      s.imCount,
+      s.iaCount,
+      s.genCount,
       s.weekdayShifts,
       s.weekendShifts,
       s.holidayShifts,

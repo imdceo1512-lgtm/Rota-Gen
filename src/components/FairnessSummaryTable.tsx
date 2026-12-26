@@ -9,6 +9,9 @@ type SortKey =
   | 'location'
   | 'role'
   | 'totalShifts'
+  | 'imCount'
+  | 'iaCount'
+  | 'genCount'
   | 'weekendShifts'
   | 'holidayShifts'
   | 'pendingCO'
@@ -25,12 +28,14 @@ interface FairnessSummaryTableProps {
   stats: MemberStats[];
   carryOver?: CarryOverMap;
   locations?: string[];
+  morningHeadcount?: number;
 }
 
 export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
   stats,
   carryOver,
   locations,
+  morningHeadcount = 2,
 }) => {
   const [sortKey, setSortKey] = useState<SortKey>('totalShifts');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -44,13 +49,19 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
       return {
         ...s,
         totalShifts: s.totalShifts + c.totalShifts,
-        weekendShifts: s.weekendShifts + c.weekendBlocks * 2,
+        weekendShifts: s.weekendShifts + (c.weekendShifts ?? c.weekendBlocks * 2),
         holidayShifts: s.holidayShifts + c.holidayShifts,
         slmSlaCount: s.slmSlaCount + c.slmSla,
         imlIalCount: s.imlIalCount + c.imlIal,
         standbyCount: s.standbyCount + c.standbyDays,
         imCount: s.imCount + c.imShifts,
         iaCount: s.iaCount + c.iaShifts,
+        genCount: s.genCount + (c.genShifts ?? 0),
+        coTaken: s.coTaken + (c.coTaken ?? 0),
+        clTaken: s.clTaken + (c.clTaken ?? 0),
+        flTaken: s.flTaken + (c.flTaken ?? 0),
+        slTaken: s.slTaken + (c.slTaken ?? 0),
+        holidaysMarked: s.holidaysMarked + (c.holidaysMarked ?? 0),
       };
     });
   }, [stats, carryOver, scope]);
@@ -109,13 +120,21 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
   // Quick fairness spread metrics for workable DBAs (excluding Lead / New Joinee; Weekends also excludes Sub Junior)
   const workable = displayStats.filter((s) => s.role !== 'Lead' && s.role !== 'New Joinee');
   const weekendEligible = workable.filter((s) => s.role !== 'Sub Junior');
-  const spread = (key: 'totalShifts' | 'weekendShifts' | 'slmSlaCount' | 'imlIalCount') => {
-    const pool = key === 'weekendShifts' ? weekendEligible : workable;
+  const spread = (
+    key: 'totalShifts' | 'imCount' | 'iaCount' | 'weekendShifts' | 'slmSlaCount' | 'imlIalCount' | 'standbyCount'
+  ) => {
+    const pool =
+      key === 'weekendShifts' || key === 'standbyCount'
+        ? weekendEligible
+        : workable;
     if (pool.length === 0) return '—';
     const vals = pool.map((s) => s[key]);
     return `${Math.min(...vals)}–${Math.max(...vals)}`;
   };
-  const fairnessAlerts = useMemo(() => computeFairnessAlerts(stats), [stats]);
+  const fairnessAlerts = useMemo(
+    () => computeFairnessAlerts(displayStats, { morningHeadcount }),
+    [displayStats, morningHeadcount]
+  );
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
@@ -158,14 +177,20 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                <AlertTriangle className="h-3 w-3" /> {fairnessAlerts.length} fairness miss
-                {fairnessAlerts.length === 1 ? '' : 'es'}
+                <AlertTriangle className="h-3 w-3" /> {fairnessAlerts.length} fairness flag
+                {fairnessAlerts.length === 1 ? '' : 's'}
               </span>
             ))}
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-slate-600">
-            Total range: <strong className="text-slate-900">{spread('totalShifts')}</strong>
+            Total: <strong className="text-slate-900">{spread('totalShifts')}</strong>
+          </span>
+          <span className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-slate-600">
+            Mrng (IM): <strong className="text-slate-900">{spread('imCount')}</strong>
+          </span>
+          <span className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-slate-600">
+            Aftn (IA): <strong className="text-slate-900">{spread('iaCount')}</strong>
           </span>
           <span className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-slate-600">
             Weekends: <strong className="text-slate-900">{spread('weekendShifts')}</strong>
@@ -175,6 +200,9 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
           </span>
           <span className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-slate-600">
             IML/IAL: <strong className="text-slate-900">{spread('imlIalCount')}</strong>
+          </span>
+          <span className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-slate-600">
+            Standby: <strong className="text-slate-900">{spread('standbyCount')}</strong>
           </span>
         </div>
       </div>
@@ -210,6 +238,9 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
               {thBtn('Location', 'location', 'left')}
               {thBtn('Role', 'role', 'left')}
               {thBtn('Total Shifts', 'totalShifts')}
+              {thBtn('Mrng (IM)', 'imCount')}
+              {thBtn('Aftn (IA)', 'iaCount')}
+              {thBtn('Gen', 'genCount')}
               {thBtn('Weekends', 'weekendShifts')}
               {thBtn('Holidays', 'holidayShifts')}
               {thBtn('Pending CO', 'pendingCO')}
@@ -246,6 +277,9 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
                 <td className="px-3 py-2 text-center font-semibold text-slate-900">
                   {s.totalShifts}
                 </td>
+                <td className="px-3 py-2 text-center font-medium text-sky-800">{s.imCount}</td>
+                <td className="px-3 py-2 text-center font-medium text-slate-700">{s.iaCount}</td>
+                <td className="px-3 py-2 text-center text-indigo-700">{s.genCount}</td>
                 <td className="px-3 py-2 text-center text-slate-700">{s.weekendShifts}</td>
                 <td className="px-3 py-2 text-center text-slate-700">{s.holidayShifts}</td>
                 <td className="px-3 py-2 text-center">

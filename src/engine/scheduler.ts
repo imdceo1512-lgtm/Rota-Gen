@@ -22,8 +22,10 @@ export interface GenerateRotaInput {
   leaveRequests: LeaveRequest[];
   weekends: WeekendConfig[];
   carryOver?: CarryOverMap | null;
-  /** Default 2 (SLM + IML). Admin can change to 3 (SLM + IML + IM). */
-  morningHeadcount?: 2 | 3;
+  /** Default 2 (SLM + IML). Configurable per team / month. */
+  morningHeadcount?: number;
+  /** Default 4 (SLA + IAL + 2 IA). Configurable per team / month. */
+  afternoonHeadcount?: number;
 }
 
 export interface GenerateRotaOutput {
@@ -63,6 +65,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     weekends,
     carryOver,
     morningHeadcount = 2,
+    afternoonHeadcount = 4,
   } = input;
 
   const dayByIso = new Map<string, DayInfo>();
@@ -215,6 +218,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
   const nonLeadRoster = roster.filter(
     (m) => m.role !== 'Lead' && m.role !== 'New Joinee'
   );
+  const teamTotalSmes = nonLeadRoster.filter((m) => m.role === 'SME').length;
   // Weekend-eligible DBAs (excludes Lead, New Joinee, and Sub Junior)
   const weekendRoster = roster.filter((m) => isWeekendEligibleRole(m.role));
   // Fixed IA-only non-workable roles (Lead & New Joinee)
@@ -480,8 +484,25 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       Boolean(wkInWeek) &&
       !alreadyPickedWknd &&
       (dayIsoSet.has(wkInWeek!.satDate) || dayIsoSet.has(wkInWeek!.sunDate));
-    const resSme = needsReserve ? 2 : 0;
-    const resMidJr = needsReserve ? (wkInWeek!.mode === 'reduced' ? 1 : 2) : 0;
+    const minWeekdaySmes = teamTotalSmes >= 4 ? 2 : Math.min(1, teamTotalSmes);
+    const resSme = !needsReserve
+      ? 0
+      : teamTotalSmes >= 4
+      ? 2
+      : Math.max(
+          0,
+          Math.min(
+            2,
+            (member.role === 'SME' ? teamTotalSmes - 1 : teamTotalSmes) - minWeekdaySmes
+          )
+        );
+    const resMidJr = needsReserve
+      ? wkInWeek!.mode === 'minimal'
+        ? 0
+        : wkInWeek!.mode === 'reduced'
+        ? 1
+        : 2
+      : 0;
 
     const freeOthers = nonLeadRoster.filter(
       (o) =>
@@ -494,10 +515,19 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       freeOthers.filter((o) => isAlertEligibleRole(o.role)).length - resMidJr;
     const freeTotal = freeOthers.length - resSme - resMidJr;
 
-    return freeSmes >= 2 && freeAlerts >= 2 && freeTotal >= morningHeadcount + 3;
+    const needAlerts = (morningHeadcount >= 2 ? 1 : 0) + (afternoonHeadcount >= 2 ? 1 : 0);
+    const minTotalTarget = Math.min(
+      morningHeadcount + Math.max(1, afternoonHeadcount - 1),
+      Math.max(2, nonLeadRoster.length - resSme - resMidJr - 1)
+    );
+    return (
+      freeSmes >= minWeekdaySmes &&
+      freeAlerts >= needAlerts &&
+      freeTotal >= minTotalTarget
+    );
   };
 
-  // Helper to check if placing CO on `iso` still preserves full 2-IA target (morningHeadcount + 4 total)
+  // Helper to check if placing CO on `iso` still preserves full configured IA target (morningHeadcount + afternoonHeadcount)
   const preservesFullAfternoonIAOn = (member: TeamMember, iso: string): boolean => {
     if (mixedAutoWeekdays.has(leaveKey(member.id, iso))) return true;
     const weekMon = getWeekMondayIso(iso);
@@ -507,14 +537,16 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       Boolean(wkInWeek) &&
       !alreadyPickedWknd &&
       (dayIsoSet.has(wkInWeek!.satDate) || dayIsoSet.has(wkInWeek!.sunDate));
-    const resTotal = needsReserve ? 2 + (wkInWeek!.mode === 'reduced' ? 1 : 2) : 0;
+    const resTotal = needsReserve
+      ? 2 + (wkInWeek!.mode === 'minimal' ? 0 : wkInWeek!.mode === 'reduced' ? 1 : 2)
+      : 0;
     const freeOthers = nonLeadRoster.filter(
       (o) =>
         o.id !== member.id &&
         grid[o.id][iso] === '' &&
         !isHolidayForMember(iso, o, holidays)
     );
-    return freeOthers.length - resTotal >= morningHeadcount + 4;
+    return freeOthers.length - resTotal >= morningHeadcount + afternoonHeadcount;
   };
 
   // Helper to place 2 consecutive CO days in a target Mon-Fri week, staggered across Mon-Tue / Tue-Wed / Wed-Thu / Thu-Fri.
@@ -550,9 +582,17 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       if (count <= 0) return;
       deferredWeekendPendingCO[m.id] = (deferredWeekendPendingCO[m.id] ?? 0) + count;
       const monLabel = dayByIso.get(inGridWeekdays[0])?.shortLabel ?? weekMonIso;
+      const hasWeekLeaves = inGridWeekdays.some((d) =>
+        nonLeadRoster.some((o) => {
+          const c = grid[o.id]?.[d] ?? '';
+          return c === 'CL' || c === 'FL' || c === 'SL' || c === 'H' || isOnRequestedLeave(o.id, d);
+        })
+      );
       warnings.push({
         dateIso: inGridWeekdays[0],
-        message: `Week of ${monLabel}: Heavy leaves — deferred ${m.name}'s ${count} recovery CO day(s) to Pending CO to preserve shift coverage.`,
+        message: `Week of ${monLabel}: ${
+          hasWeekLeaves ? 'Heavy leaves' : 'Tight team capacity'
+        } — deferred ${m.name}'s ${count} recovery CO day(s) to Pending CO to preserve shift coverage.`,
         severity: 'info',
       });
     };
@@ -894,7 +934,17 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       if (iaSme) chosenIA.push(iaSme);
     }
 
-    if (wk.mode === 'reduced') {
+    if (wk.mode === 'minimal') {
+      // Minimal 2 people (small teams): IM, IA
+      if (chosenIM.length === 0) {
+        const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME);
+        if (fb) chosenIM.push(fb);
+      }
+      if (chosenIA.length === 0) {
+        const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME);
+        if (fb) chosenIA.push(fb);
+      }
+    } else if (wk.mode === 'reduced') {
       // Default 3 people: IM, IA, Gen
       if (chosenIM.length === 0) {
         const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME);
@@ -1002,7 +1052,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       if (members.length === 0) return;
 
       const alertCandidate =
-        side === 'Gen' || wk.mode === 'reduced' || members.length < 2
+        side === 'Gen' || wk.mode !== 'normal' || members.length < 2
           ? null
           : [...members]
               .filter(
@@ -1482,6 +1532,14 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       const cb = counters[b.id];
       const aEffAl = a.role === 'SME' ? ca.imlIal + 8 : ca.imlIal;
       const bEffAl = b.role === 'SME' ? cb.imlIal + 8 : cb.imlIal;
+      // Ensure nobody eligible ends the month with 0 Morning shifts while peers already hold Morning shifts
+      if (targetSide === 'IM') {
+        const aNeedIm = ca.imShifts === 0 && ca.iaShifts >= 4 ? 1 : 0;
+        const bNeedIm = cb.imShifts === 0 && cb.iaShifts >= 4 ? 1 : 0;
+        if (aNeedIm !== bNeedIm && Math.abs(aEffAl - bEffAl) <= 5) {
+          return bNeedIm - aNeedIm;
+        }
+      }
       if (aEffAl !== bEffAl) return aEffAl - bEffAl;
       const aSideBias = targetSide === 'IM' ? ca.imShifts - ca.iaShifts : ca.iaShifts - ca.imShifts;
       const bSideBias = targetSide === 'IM' ? cb.imShifts - cb.iaShifts : cb.iaShifts - cb.imShifts;
@@ -1643,7 +1701,9 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     }
 
     // 3c. Fill missing IML / IAL holders (Primary: Mid, Junior, Sub Junior; Rare fallback: SME when none free)
-    if (!imlCandidate) {
+    if (morningHeadcount < 2) {
+      imlCandidate = undefined;
+    } else if (!imlCandidate) {
       const existing = [...imAssigned]
         .filter(
           (m) =>
@@ -1670,7 +1730,9 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       if (imlCandidate) holders.IML = imlCandidate.id;
     }
 
-    if (!ialCandidate) {
+    if (afternoonHeadcount < 2) {
+      ialCandidate = undefined;
+    } else if (!ialCandidate) {
       const existing = [...iaAssigned]
         .filter(
           (m) =>
@@ -1799,9 +1861,9 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       iaAssigned.push(picked);
     }
 
-    // 3f. Pull from holiday-city staff only if IM < morningHeadcount or IA < 4 (SLA + IAL + at least 2 IA)
+    // 3f. Pull from holiday-city staff only if IM < morningHeadcount or IA < afternoonHeadcount
     // Excess holiday-city staff receive 'H' ONLY after all mandatory shift roles & headcount are filled.
-    const minAfternoonHeadcount = 4;
+    const minAfternoonHeadcount = afternoonHeadcount;
     while (imAssigned.length < morningHeadcount) {
       const picked = pickWithHolidayPriority(() => true, 'IM');
       if (!picked) break;
@@ -1879,7 +1941,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         severity: 'error',
       });
     }
-    if (!imlCandidate) {
+    if (morningHeadcount >= 2 && !imlCandidate) {
       warnings.push({
         dateIso: day.iso,
         message: `${day.shortLabel}: IML unfilled — Weekend DBAs cannot be assigned Morning roles.`,
@@ -1890,9 +1952,10 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     const slaProposed = !slaCandidate
       ? proposeWeekendOverride('SLA', iaHasSMEOnShift ? ['SME', 'Mid'] : ['SME'])
       : null;
-    const ialProposed = !ialCandidate
-      ? proposeWeekendOverride('IAL', ['Mid', 'Junior', 'SME'])
-      : null;
+    const ialProposed =
+      afternoonHeadcount >= 2 && !ialCandidate
+        ? proposeWeekendOverride('IAL', ['Mid', 'Junior', 'SME'])
+        : null;
 
     // Also propose Weekend DBA for Afternoon (IA) SME or minimum headcount gap when >1 person is on weekday offs
     const weekdayOffCount = nonLeadRoster.filter((m) => {
@@ -1911,7 +1974,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
           ['SME'],
           `>1 DBA on weekday off (${weekdayOffCount}) — Weekend SME proposed for IA SME coverage.`
         );
-      } else if (iaProjectedCount < 2) {
+      } else if (iaProjectedCount < Math.min(2, afternoonHeadcount)) {
         proposeWeekendOverride(
           'IA',
           ['SME', 'Mid', 'Junior'],
@@ -1954,13 +2017,14 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
 
     if (iaAssigned.length < minAfternoonHeadcount) {
       const gap = minAfternoonHeadcount - iaAssigned.length;
+      const minCrit = Math.min(2, minAfternoonHeadcount);
       warnings.push({
         dateIso: day.iso,
         message:
-          iaAssigned.length < 2
-            ? `${day.shortLabel}: Afternoon IA critically low (${iaAssigned.length}/4 — need SLA + IAL + 2 IA).`
-            : `${day.shortLabel}: Afternoon IA at ${iaAssigned.length}/4 (exception — ${gap} IA bargained due to staff availability/leaves).`,
-        severity: iaAssigned.length < 2 ? 'error' : 'info',
+          iaAssigned.length < minCrit
+            ? `${day.shortLabel}: Afternoon IA critically low (${iaAssigned.length}/${minAfternoonHeadcount} — need SLA + IAL).`
+            : `${day.shortLabel}: Afternoon IA at ${iaAssigned.length}/${minAfternoonHeadcount} (exception — ${gap} IA bargained due to staff availability/leaves).`,
+        severity: iaAssigned.length < minCrit ? 'error' : 'info',
       });
     }
   }
@@ -2045,7 +2109,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         if (cur === 'IM' || cur === 'IA') {
           const isIM = cur === 'IM';
           const sideCodes: ShiftCode[] = isIM ? ['IM', 'SLM', 'IML'] : ['IA', 'SLA', 'IAL'];
-          const minNeeded = isIM ? morningHeadcount : 4;
+          const minNeeded = isIM ? morningHeadcount : afternoonHeadcount;
           const remainingOnSide = nonLeadRoster.filter(
             (other) => other.id !== m.id && sideCodes.includes(grid[other.id][d.iso])
           );
