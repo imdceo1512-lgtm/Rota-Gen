@@ -108,6 +108,11 @@ interface ControlPanelProps {
 }
 
 const YEAR_OPTIONS = [2025, 2026, 2027, 2028, 2029];
+const WEEKEND_STAFFING: Record<WeekendMode, string> = {
+  minimal: '2 (IM, IA)',
+  reduced: '3 (IM, IA, Gen)',
+  normal: '4 (IM, IML, IA, IAL)',
+};
 
 export const ControlPanel: React.FC<ControlPanelProps> = ({
   locations,
@@ -154,6 +159,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const [expanded, setExpanded] = useState<boolean>(() =>
     !isPublished && (typeof window !== 'undefined' ? window.innerWidth >= 768 : true)
   );
+  const [editingInputs, setEditingInputs] = useState(false);
+  const previouslyPublished = useRef(isPublished);
+  // Manual shift edits use their own save/cancel buffer. Input changes apply to drafts only.
+  const inputsLocked = isPublished || isEditMode || !editingInputs;
   const pendingGenSnapshotRef = useRef<string | null>(null);
   const [genFeedback, setGenFeedback] = useState<{ text: string; changed: boolean } | null>(null);
 
@@ -174,27 +183,27 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const [editingLeaveId, setEditingLeaveId] = useState<string | null>(null);
   const [editingCustomDates, setEditingCustomDates] = useState<string[] | null>(null);
 
-  // Collapse inputs by default on Published months (unless Force Unpublished or opened manually);
-  // reset pickers whenever Month/Year changes so no stale dates carry across months.
+  // The panel remounts for each team and month. Only reopen after the draft is confirmed.
   useEffect(() => {
-    if (isPublished) {
-      setExpanded(false);
-    } else {
-      setExpanded(typeof window !== 'undefined' ? window.innerWidth >= 768 : true);
+    if (previouslyPublished.current !== isPublished) {
+      setExpanded(!isPublished);
+      setEditingInputs(!isPublished);
+      previouslyPublished.current = isPublished;
     }
-  }, [monthMin, isPublished]);
+    if (isEditMode) setEditingInputs(false);
+  }, [isPublished, isEditMode]);
 
   useEffect(() => {
+    if (!inputsLocked) return;
     setLeaveStart(monthMin);
     setLeaveEnd('');
+    setLeaveType('CL');
     setHolidayRefDate('');
     setEditingLeaveId(null);
     setEditingCustomDates(null);
     setAllHolDate('');
     setHolInput({});
-    setGenFeedback(null);
-    pendingGenSnapshotRef.current = null;
-  }, [monthMin]);
+  }, [monthMin, inputsLocked]);
 
   useEffect(() => {
     if (!generatedAt || pendingGenSnapshotRef.current === null) return;
@@ -235,8 +244,6 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const otherRequests = leaveRequests.filter(r => r.id !== editingLeaveId);
   const queuedRedeemCount = memberObj ? requestedCredits(otherRequests, memberObj, holidays).length : 0;
   const selectedPendingCO = Math.max(0, rawPendingCO - queuedRedeemCount);
-
-  const inputsLocked = isPublished || isEditMode;
 
   const handleAddHolidayClick = (loc: Location) => {
     if (inputsLocked) return;
@@ -346,7 +353,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
   const memberNameById = new Map(roster.map((m) => [m.id, m.name]));
 
-  const totalHolidays = activeLocations.reduce(
+  const listedLocations = Array.from(new Set([
+    ...activeLocations,
+    ...Object.keys(holidays).filter(loc => holidays[loc]?.length),
+  ]));
+  const totalHolidays = listedLocations.reduce(
     (sum, loc) => sum + (holidays[loc]?.length ?? 0),
     0
   );
@@ -355,7 +366,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     <section className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
       {/* Top Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
           {/* Month / Year selector with Previous / Next buttons */}
           <div className="flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-1.5 py-1 shadow-xs">
             <button
@@ -403,48 +414,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs shadow-xs">
-            <label className="inline-flex items-center gap-1">
-              <span className="font-medium text-slate-600">Mrng:</span>
-              <select
-                aria-label="Weekday Morning Headcount"
-                disabled={inputsLocked}
-                value={morningHeadcount}
-                onChange={(e) => onChangeMorningHeadcount(Number(e.target.value))}
-                className="rounded border border-slate-200 bg-sky-50 px-1.5 py-0.5 font-semibold text-sky-900 focus:outline-none disabled:opacity-50"
-              >
-                {[1, 2, 3, 4, 5, 6].map((n) => (
-                  <option key={n} value={n}>
-                    {n}
-                    {n === (teamDefaults?.morning ?? 2) ? ' (Default)' : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <span className="text-slate-300">|</span>
-            <label className="inline-flex items-center gap-1">
-              <span className="font-medium text-slate-600">Aftn:</span>
-              <select
-                aria-label="Weekday Afternoon Headcount"
-                disabled={inputsLocked}
-                value={afternoonHeadcount}
-                onChange={(e) => onChangeAfternoonHeadcount(Number(e.target.value))}
-                className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-900 focus:outline-none disabled:opacity-50"
-              >
-                {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
-                  <option key={n} value={n}>
-                    {n}
-                    {n === (teamDefaults?.afternoon ?? 4) ? ' (Default)' : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
           <button
             type="button"
+            aria-expanded={expanded}
+            aria-controls={expanded ? 'rota-inputs' : undefined}
             onClick={() => setExpanded((e) => !e)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+            className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
           >
             {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
             <span>{expanded ? 'Hide Inputs' : 'Show Inputs'}</span>
@@ -452,6 +427,19 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               {totalHolidays} hol · {leaveRequests.length} leave · {weekends.length} wknd
             </span>
           </button>
+          {!isPublished && !isEditMode && (
+            <button
+              type="button"
+              onClick={() => {
+                setExpanded(true);
+                setEditingInputs(!editingInputs);
+              }}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+            >
+              {editingInputs ? <Check className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
+              {editingInputs ? 'Done editing inputs' : 'Edit Inputs'}
+            </button>
+          )}
         </div>
 
         {/* Action Buttons */}
@@ -508,12 +496,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           )}
 
           {/* Step 1: Generate (Draft) vs Step 2: Final Publish */}
-          {!isPublished && (
+          {!isPublished && !isEditMode && (
             <>
               <button
                 type="button"
                 onClick={handleGenerateClick}
-                disabled={isEditMode}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-800 disabled:opacity-45"
                 title="Generate or regenerate draft rota"
               >
@@ -525,7 +512,6 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 <button
                   type="button"
                   onClick={onPublish}
-                  disabled={isEditMode}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-700 px-3.5 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-800 disabled:opacity-45"
                   title="Publish final rota and lock regeneration. Manual edits will still be available via Edit Mode."
                 >
@@ -537,7 +523,6 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               <button
                 type="button"
                 onClick={onReset}
-                disabled={isEditMode}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-45"
                 title="Clear current draft grid and reset requests"
               >
@@ -617,13 +602,63 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         </div>
       </div>
 
-      {/* Expandable Pre-Generation Inputs */}
-      {expanded && (
+      {expanded && inputsLocked && (
+        <section
+          id="rota-inputs"
+          aria-label="Schedule inputs"
+          className="grid grid-cols-1 divide-y divide-slate-200 text-xs text-slate-700 [overflow-wrap:anywhere] lg:grid-cols-3 lg:divide-x lg:divide-y-0"
+        >
+          <div className="min-w-0 p-4">
+            <h3 className="mb-3 flex items-center gap-2 font-semibold text-slate-900">
+              <MapPin aria-hidden="true" className="h-4 w-4 text-orange-700" /> Holidays by location
+            </h3>
+            <dl className="space-y-2">
+              {listedLocations.map(loc => (
+                <div key={loc} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                  <dt className="font-semibold">{loc}</dt>
+                  <dd>{formatDateRangesSummary(holidays[loc] ?? []) || 'No holidays'}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+          <div className="min-w-0 p-4">
+            <h3 className="mb-3 flex items-center gap-2 font-semibold text-slate-900">
+              <CalendarOff aria-hidden="true" className="h-4 w-4 text-rose-700" /> Leave and comp-off requests
+            </h3>
+            {leaveRequests.length === 0 ? <p>No requests this month.</p> : (
+              <ul className="space-y-2">
+                {leaveRequests.map(req => (
+                  <li key={req.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                    <span className="font-semibold">{memberNameById.get(req.memberId) ?? 'Former member'}</span>
+                    <span>{req.type}{req.holidayRefDate && ` for ${formatShortDate(req.holidayRefDate)}`}</span>
+                    <span>{formatDateRangesSummary(req.dates)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div className="min-w-0 p-4">
+            <h3 className="mb-3 flex items-center gap-2 font-semibold text-slate-900">
+              <Calendar aria-hidden="true" className="h-4 w-4 text-sky-700" /> Shift coverage
+            </h3>
+            <p className="mb-2">Weekdays · Morning {morningHeadcount} · Afternoon {afternoonHeadcount}</p>
+            <ul className="space-y-2">
+              {weekends.map(wk => (
+                <li key={wk.id || wk.satDate} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                  <span className="font-semibold">{wk.label}</span>
+                  <span>{WEEKEND_STAFFING[wk.mode]}</span>
+                  <span>Standby {wk.enableStandby ? 'on' : 'off'}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      )}
+      {expanded && !inputsLocked && (
         <fieldset
-          disabled={inputsLocked}
-          className={`grid grid-cols-1 divide-y divide-slate-200 lg:grid-cols-3 lg:divide-x lg:divide-y-0 ${
-            isPublished ? 'opacity-65' : ''
-          }`}
+          id="rota-inputs"
+          aria-label="Edit schedule inputs"
+          className="grid min-w-0 grid-cols-1 divide-y divide-slate-200 lg:grid-cols-3 lg:divide-x lg:divide-y-0"
         >
           {/* 1. Location-Wise Holidays */}
           <div className="p-4">
@@ -642,9 +677,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 type="date"
                 min={monthMin}
                 max={monthMax}
+                aria-label="Holiday for all locations"
                 value={allHolDate}
                 onChange={(e) => setAllHolDate(e.target.value)}
-                className="flex-1 rounded-md border border-orange-200 bg-white px-2 py-1 text-xs focus:border-orange-500 focus:outline-none"
+                className="min-w-0 flex-1 rounded-md border border-orange-200 bg-white px-2 py-1 text-xs focus:border-orange-500 focus:outline-none"
               />
               <button
                 type="button"
@@ -672,11 +708,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                         type="date"
                         min={monthMin}
                         max={monthMax}
+                        aria-label={`Holiday for ${loc}`}
                         value={holInput[loc] ?? ''}
                         onChange={(e) =>
                           setHolInput((prev) => ({ ...prev, [loc]: e.target.value }))
                         }
-                        className="flex-1 rounded-md border border-slate-300 px-2 py-1 text-xs focus:border-emerald-600 focus:outline-none"
+                        className="min-w-0 flex-1 rounded-md border border-slate-300 px-2 py-1 text-xs focus:border-emerald-600 focus:outline-none"
                       />
                       <button
                         type="button"
@@ -698,9 +735,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                             {formatShortDate(iso)}
                             <button
                               type="button"
-                              disabled={inputsLocked}
                               onClick={() => onRemoveHoliday(loc, iso)}
-                              className="text-slate-400 hover:text-red-600 disabled:opacity-30"
+                              className="text-slate-600 hover:text-red-700"
                               title="Remove holiday"
                             >
                               <X className="h-3 w-3" />
@@ -745,8 +781,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               )}
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="mb-0.5 block text-[11px] text-slate-500">Member</label>
+                  <label htmlFor="leave-member" className="mb-0.5 block text-[11px] text-slate-600">Member</label>
                   <select
+                    id="leave-member"
                     value={validLeaveMemberId}
                     onChange={(e) => setLeaveMemberId(e.target.value)}
                     className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs focus:border-emerald-600 focus:outline-none"
@@ -759,8 +796,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-0.5 block text-[11px] text-slate-500">Type</label>
+                  <label htmlFor="leave-type" className="mb-0.5 block text-[11px] text-slate-600">Type</label>
                   <select
+                    id="leave-type"
                     value={leaveType}
                     onChange={(e) => setLeaveType(e.target.value as LeaveRequestType)}
                     className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs focus:border-emerald-600 focus:outline-none"
@@ -807,11 +845,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               )}
               <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] items-end gap-2">
                 <div>
-                  <label className="mb-0.5 block text-[11px] text-slate-500">From</label>
+                  <label htmlFor="leave-start" className="mb-0.5 block text-[11px] text-slate-600">From</label>
                   <input
                     type="date"
                     min={monthMin}
                     max={monthMax}
+                    id="leave-start"
                     value={leaveStart}
                     onChange={(e) => {
                       const nextStart = e.target.value;
@@ -824,11 +863,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="mb-0.5 block text-[11px] text-slate-500">To (optional)</label>
+                  <label htmlFor="leave-end" className="mb-0.5 block text-[11px] text-slate-600">To (optional)</label>
                   <input
                     type="date"
                     min={leaveStart || monthMin}
                     max={monthMax}
+                    id="leave-end"
                     value={leaveEnd}
                     onChange={(e) => setLeaveEnd(e.target.value)}
                     className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs focus:border-emerald-600 focus:outline-none"
@@ -948,7 +988,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             {/* Existing Requests */}
             <div className="mt-3 max-h-36 space-y-1.5 overflow-y-auto pr-1">
               {leaveRequests.length === 0 ? (
-                <p className="text-[11px] text-slate-400 italic">No leave requests added yet.</p>
+                <p className="text-xs text-slate-600">No leave requests added yet.</p>
               ) : (
                 leaveRequests.map((req) => (
                   <div
@@ -991,21 +1031,19 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
-                        disabled={inputsLocked}
                         onClick={() => startEditingLeave(req)}
-                        className="min-h-[32px] min-w-[32px] sm:min-h-0 sm:min-w-0 flex items-center justify-center rounded text-slate-400 hover:text-indigo-700 disabled:opacity-30"
+                        className="min-h-[32px] min-w-[32px] sm:min-h-0 sm:min-w-0 flex items-center justify-center rounded text-slate-600 hover:text-indigo-700"
                         title="Edit request"
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
-                        disabled={inputsLocked}
                         onClick={() => {
                           if (editingLeaveId === req.id) cancelEditingLeave();
                           onRemoveLeaveRequest(req.id);
                         }}
-                        className="min-h-[32px] min-w-[32px] sm:min-h-0 sm:min-w-0 flex items-center justify-center rounded text-slate-400 hover:text-red-600 disabled:opacity-30"
+                        className="min-h-[32px] min-w-[32px] sm:min-h-0 sm:min-w-0 flex items-center justify-center rounded text-slate-600 hover:text-red-700"
                         title="Remove request"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -1048,6 +1086,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     Mrng (IM) · Default {teamDefaults?.morning ?? 2}
                   </span>
                   <select
+                    aria-label="Weekday Morning Headcount"
                     value={morningHeadcount}
                     onChange={(e) => onChangeMorningHeadcount(Number(e.target.value))}
                     className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
@@ -1065,6 +1104,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     Aftn (IA) · Default {teamDefaults?.afternoon ?? 4}
                   </span>
                   <select
+                    aria-label="Weekday Afternoon Headcount"
                     value={afternoonHeadcount}
                     onChange={(e) => onChangeAfternoonHeadcount(Number(e.target.value))}
                     className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
@@ -1185,7 +1225,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   </div>
                 ))}
                 {weekends.length === 0 && (
-                  <p className="text-xs text-slate-400">No weekends found in this month.</p>
+                  <p className="text-xs text-slate-600">No weekends found in this month.</p>
                 )}
               </div>
             </div>

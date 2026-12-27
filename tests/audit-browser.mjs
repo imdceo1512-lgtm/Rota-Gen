@@ -15,6 +15,7 @@ const days = api.getExtendedMonthDays(year, monthIndex);
 const weekends = api.buildWeekendsForMonth(year, monthIndex);
 const holidays = api.createEmptyHolidayMap();
 const generated = api.generateRota({ roster, days, weekends, holidays, leaveRequests: [] });
+for (const day of days) generated.grid[roster[0].id][day.iso] = '';
 const record = { monthKey, year, monthIndex, holidays, weekends, leaveRequests: [], grid: generated.grid,
   metadata: generated.metadata, hasGenerated: true, isPublished: true, rosterSnapshot: roster,
   updatedAt: now.toISOString(), publishedAt: now.toISOString(), publishedBy: 'Test Admin with a very long publisher name for mobile layout' };
@@ -34,7 +35,11 @@ async function startFixture(label) {
     bindings:{ INITIAL_ADMIN_PASSWORD:fixturePassword, SESSION_SECRET:crypto.randomUUID(), ALLOWED_ORIGIN:'http://127.0.0.1' } });
   const login = await mf.dispatchFetch('http://localhost/api/auth/login', {method:'POST',
     headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:'Sandeep',pin:fixturePassword})});
-  const {token} = await login.json();
+  const loginText = await login.text();
+  let loginBody;
+  try { loginBody = JSON.parse(loginText); }
+  catch { throw Error('Local login fixture returned ' + login.status + ': ' + loginText.slice(0, 160)); }
+  const {token} = loginBody;
   const seed = await mf.dispatchFetch('http://localhost/api/bootstrap', { method:'POST',
     headers:{'Content-Type':'application/json', Authorization:'Bearer '+token}, body:JSON.stringify({roster,months:{[monthKey]:record}}) });
   if (!seed.ok) throw Error('Local fixture setup failed');
@@ -110,7 +115,7 @@ async function check(name, fn) {
 }
 async function browserRun(label, exe) {
   const profile = await mkdtemp(resolve(tmpdir(), 'rota-audit-browser-'));
-  const child = spawn(exe, ['--headless=new', '--disable-gpu', '--disable-background-networking',
+  const child = spawn(exe, ['--headless=new', '--disable-gpu', '--disable-crash-reporter', '--disable-breakpad', '--disable-background-networking',
     '--disable-extensions', '--disable-sync', '--no-first-run', '--no-default-browser-check',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
   let page;
@@ -123,7 +128,11 @@ async function browserRun(label, exe) {
       await sleep(250);
     }
     if (!port) throw Error('Browser startup timeout: ' + stderr);
-    const tab = await (await fetch('http://127.0.0.1:' + port + '/json/new?about:blank', { method: 'PUT' })).json();
+    const tabResponse = await fetch('http://127.0.0.1:' + port + '/json/new?about:blank', { method: 'PUT' });
+    const tabText = await tabResponse.text();
+    let tab;
+    try { tab = JSON.parse(tabText); }
+    catch { throw Error('Browser DevTools could not create a tab (' + tabResponse.status + '): ' + tabText.slice(0, 180)); }
     page = new CDP(tab.webSocketDebuggerUrl);
     await page.call('Page.enable'); await page.call('Runtime.enable'); await page.call('Log.enable');
     await page.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -166,6 +175,22 @@ async function browserRun(label, exe) {
       const grid = await page.eval("document.body.innerText.includes('MEMBER')");
       if (!cards || !grid) throw Error('View content missing');
       return { cards, grid };
+    });
+    await check(label + ' blank shift badge contrast', async () => {
+      await click('Day Cards');
+      const badges = await page.eval(`(()=>{
+        const ctx=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+        const rgb=c=>{ctx.fillStyle=c;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3)};
+        const lum=xs=>{const v=xs.map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);return v[0]*.2126+v[1]*.7152+v[2]*.0722};
+        return [...document.querySelectorAll('span')].filter(e=>e.textContent.trim()==='Blank'&&e.parentElement?.classList.contains('inline-flex')).map(e=>{
+          const a=lum(rgb(getComputedStyle(e).color)),b=lum(rgb(getComputedStyle(e.parentElement).backgroundColor));
+          return +((Math.max(a,b)+.05)/(Math.min(a,b)+.05)).toFixed(3);
+        });
+      })()`);
+      await click('Grid');
+      const low=badges.filter(r=>r<4.5);
+      if(!badges.length||low.length)throw Error(JSON.stringify({count:badges.length,low}));
+      return {count:badges.length,min:Math.min(...badges)};
     });
     await check(label + ' rules navigation', async () => {
       await click('Rota Rules');
@@ -212,6 +237,14 @@ async function browserRun(label, exe) {
       await sleep(400);
       const dialog = await page.eval("({text:document.body.innerText.slice(-2200),inputs:[...document.querySelectorAll('input')].filter(e=>e.getClientRects().length).map(e=>({type:e.type,placeholder:e.placeholder,aria:e.getAttribute('aria-label')})),active:document.activeElement?.tagName})");
       if (!dialog.inputs.length) throw Error('No visible login inputs');
+      await check(label+' rota login identity and password reuse guidance',async()=>{
+        const v=await page.eval(`(()=>{const user=document.querySelector('#login-user'),password=document.querySelector('#login-password'),hint=document.querySelector('#rota-signin-guidance');return {username:{name:user?.name,autocomplete:user?.autocomplete,label:!!user?.labels.length},password:{name:password?.name,autocomplete:password?.autocomplete,label:!!password?.labels.length,described:password?.getAttribute('aria-describedby')?.split(/\\s+/).includes(hint?.id)},guidance:hint?.innerText}})()`);
+        if(v.username.name!=='username'||v.username.autocomplete!=='username'||!v.username.label||
+          v.password.name!=='password'||v.password.autocomplete!=='current-password'||!v.password.label||!v.password.described||
+          !/hosted on GitHub Pages/i.test(v.guidance)||!/separately from GitHub and Google/i.test(v.guidance)||
+          !/unique password/i.test(v.guidance)||!/another site/i.test(v.guidance))throw Error(JSON.stringify(v));
+        return v;
+      });
       await check(label+' login form labels and dialog semantics',async()=>{
         const v=await page.eval(`(()=>{const form=document.querySelector('input[type=password]').form;return {dialog:!!form.closest('dialog,[role=dialog]'),controls:[...form.querySelectorAll('input,select')].map(e=>({type:e.type,labels:e.labels.length,aria:!!e.getAttribute('aria-label')||!!e.getAttribute('aria-labelledby')}))}})()`);
         if(!v.dialog||v.controls.some(x=>!x.labels&&!x.aria))throw Error(JSON.stringify(v));
@@ -234,6 +267,8 @@ async function browserRun(label, exe) {
     });
     await check(label+' submit edit access request',async()=>{
       await click('Login / Request Access');await click('Request Edit Access');
+      const identity=await page.eval("(()=>{const password=document.querySelector('#request-account-password'),hint=document.querySelector('#request-password-guidance');return {name:password?.name,autocomplete:password?.autocomplete,described:password?.getAttribute('aria-describedby')===hint?.id,text:hint?.innerText}})()");
+      if(identity.name!=='new-password'||identity.autocomplete!=='new-password'||!identity.described||!identity.text.includes('unique password'))throw Error(JSON.stringify(identity));
       await page.eval("document.querySelector('input[placeholder=\"Create your login password\"]').focus()");
       await page.call('Input.insertText',{text:crypto.randomUUID()});
       await page.eval("document.querySelector('input[placeholder=\"Create your login password\"]').form.requestSubmit()");
@@ -243,7 +278,7 @@ async function browserRun(label, exe) {
       await page.eval("[...document.querySelectorAll('button')].find(b=>b.innerText.startsWith('Login (')).click()");
       await sleep(300); await click('Stay in Viewer Mode');
       const status=requests.filter(r=>r.path==='/api/access/request'&&r.method==='POST').at(-1)?.status;
-      if(row?.status!=='pending'||status!==201)throw Error('Request failed ' + status);return {...row,statusCode:status};
+      if(row?.status!=='pending'||status!==201)throw Error('Request failed ' + status);return {...identity,...row,statusCode:status};
     });
     await check(label + ' local login validation and success', async () => {
       await click('Login / Request Access');
@@ -287,6 +322,28 @@ async function browserRun(label, exe) {
       }
       return { rejected, signedIn, managerWidths };
     });
+    const checkInputList = async (published) => {
+      const visible = await page.eval("!!document.querySelector('#rota-inputs')");
+      if (!visible) {
+        await page.eval("[...document.querySelectorAll('button')].find(b=>b.innerText.includes('Show Inputs')).click()");
+        await sleep(250);
+      }
+      const state = await page.eval(`(() => {
+        const list = document.querySelector('section#rota-inputs');
+        return {
+          list: !!list,
+          controls: list?.querySelectorAll('input, select, button, textarea, form, [contenteditable]').length,
+          headcountFields: document.querySelectorAll('select[aria-label$="Headcount"]').length,
+          headings: list?.querySelectorAll('h3').length,
+          coverage: list?.innerText.includes('Weekdays') && list.innerText.includes('Standby'),
+          canEditInputs: [...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Edit Inputs')
+        };
+      })()`);
+      if(!state.list || state.controls!==0 || state.headcountFields!==0 || state.headings!==3 ||
+         !state.coverage || state.canEditInputs!==!published) throw Error(JSON.stringify(state));
+      return state;
+    };
+    await check(label+' published inputs are a plain list',()=>checkInputList(true));
     await check(label+' approve pending request',async()=>{
       await page.eval("[...document.querySelectorAll('button')].find(b=>b.innerText.includes('Super Admin')).click()");
       await sleep(400); await click('Approve');await sleep(400);
@@ -308,6 +365,12 @@ async function browserRun(label, exe) {
       await page.eval("(()=>{const e=document.querySelector("+JSON.stringify(selector)+");Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value').set.call(e,"+JSON.stringify(value)+");e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))})()");
       await sleep(200);
     };
+    await check(label+' draft opens as a list until Edit Inputs',async()=>{
+      const state=await checkInputList(false);
+      await click('Edit Inputs');
+      if(!await page.eval("!!document.querySelector('fieldset#rota-inputs input[type=date]:enabled')"))throw Error('Draft input form missing');
+      return state;
+    });
     await check(label+' all cities holiday and removal',async()=>{
       await setFormValue('fieldset input[type=date]',key+'-11');
       await page.eval("document.querySelector('button[title^=\"Add holiday to all\"]').click()");await sleep(900);
@@ -320,6 +383,11 @@ async function browserRun(label, exe) {
       await setFormValue('fieldset form input[type=date]',key+'-13');
       await page.eval("document.querySelector('fieldset form').requestSubmit()");await sleep(800);
       const initial=(await readMonth()).leaveRequests[0]?.dates[0];
+      await click('Done editing inputs');
+      await checkInputList(false);
+      const savedList=await page.eval("document.querySelector('#rota-inputs').innerText");
+      if(!savedList.includes('Test Member')||!savedList.includes('CL')||!savedList.includes('13')||!savedList.includes('11'))throw Error('Saved leave or holiday missing from list');
+      await click('Edit Inputs');
       await page.eval("document.querySelector('button[title=\"Edit request\"]').click()");await sleep(300);
       await setFormValue('fieldset form input[type=date]',key+'-14');
       await page.eval("document.querySelector('fieldset form').requestSubmit()");await sleep(800);
@@ -343,8 +411,11 @@ async function browserRun(label, exe) {
       if(!published||verified.stored!==1||verified.draft!==0||!verified.hiddenBefore||!verified.viewerMatches||verified.rows!==roster.length||!verified.audit.includes('publish')) throw Error(JSON.stringify(verified));
       return verified;
     });
+    await check(label+' publishing replaces input forms with the list',()=>checkInputList(true));
     await check(label+' manual edit cancel',async()=>{
-      await click('Manual Edit'); await click('Cancel');
+      await click('Manual Edit');
+      await checkInputList(true);
+      await click('Cancel');
       if(!await page.eval("document.body.innerText.includes('Manual Edit')")) throw Error('Did not return to normal view');
       return 'Entry and cancel without editing';
     });
@@ -379,17 +450,30 @@ async function browserRun(label, exe) {
       const checks={hidden:!visible.months[key],draft:row?.is_published===0,firstPublicationRetained:!!row?.first_published_at};
       if(Object.values(checks).includes(false))throw Error(JSON.stringify(checks)); return checks;
     });
+    await check(label+' confirmed return to draft opens input editing',async()=>{
+      const open=await page.eval("!!document.querySelector('fieldset#rota-inputs input[type=date]:enabled') && !!document.querySelector('select[aria-label$=Headcount]:enabled')");
+      if(!open)throw Error('Draft controls missing');
+      await click('Done editing inputs');
+      return checkInputList(false);
+    });
     await check(label+' conflict recovery and reload',async()=>{
       simulateConflict=true;
+      let stage='publish';
       try {
         await click('Final Publish');await sleep(1100);
+        stage='check conflict notice';
         const warning=await page.eval("document.body.innerText.includes('Download recovery copy') && document.body.innerText.includes('Another session')");
+        stage='read draft state';
         const saved=await db.prepare('SELECT is_published FROM rota_months WHERE month_key=?').bind(key).first();
         if(!warning||saved?.is_published!==0)throw Error('No recovery copy or draft changed');
+        stage='reload server version';
         await click('Reload from cloud'); await sleep(1200);
+        stage='check reloaded draft';
         const reloaded=await page.eval("document.body.innerText.includes('Final Publish')&&!document.body.innerText.includes('Download recovery copy')");
         if(!reloaded)throw Error('Draft was not reloaded');
         return {simulated:409,warning,draft:saved.is_published===0,reloaded};
+      } catch(error) {
+        throw Error(stage+': '+String(error));
       } finally { simulateConflict=false; }
     });
     results.push({ name: label + ' runtime exceptions', status: 'INFO', evidence: page.events.filter(e => e.method === 'Runtime.exceptionThrown').map(e => e.params.exceptionDetails.text) });

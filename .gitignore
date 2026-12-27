@@ -33,6 +33,7 @@ DBA_Rota_Backup_*.json
 
 # Generated audit evidence and PDF review files
 /audit-results/
+/tmp/miniflare-*/
 /tmp/pdfs/
 /output/pdf/Rota-Gen-QA-*.pdf
 /output/Rota-Gen-QA-*.zip

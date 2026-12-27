@@ -139,6 +139,8 @@ export const EmergencyUnpublishModal: React.FC<EmergencyUnpublishModalProps> = (
             <input
               id="emergency-unpublish-pin"
               type="password"
+              name="password"
+              autoComplete="current-password"
               value={pin}
               onChange={(e) => {
                 setPin(e.target.value);

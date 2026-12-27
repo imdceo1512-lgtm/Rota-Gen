@@ -113,6 +113,12 @@ export const AccessModal: React.FC<AccessModalProps> = ({
     setNeedsSetup(false);
     setNewPassword('');
     setConfirmation('');
+    setReqPin('');
+    setCurrPwd('');
+    setNextPwd('');
+    setConfirmPwd('');
+    setNewPin('');
+    setResetPinValue('');
     setSelectedAdminId(accessConfig.admins[0]?.id ?? '');
   }, [isOpen, teamId]);
 
@@ -418,6 +424,10 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                   type="button"
                   onClick={() => {
                     setGuestTab('login');
+                    setReqPin('');
+                    setReqCustomName('');
+                    setReqReason('');
+                    setPinInput('');
                     setError('');
                   }}
                   className={`min-h-[38px] rounded-md font-semibold transition ${
@@ -432,6 +442,11 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                   type="button"
                   onClick={() => {
                     setGuestTab('request');
+                    setPinInput('');
+                    setNeedsSetup(false);
+                    setNewPassword('');
+                    setConfirmation('');
+                    setError('');
                     setReqFeedback(null);
                   }}
                   className={`min-h-[38px] rounded-md font-semibold transition ${
@@ -445,13 +460,16 @@ export const AccessModal: React.FC<AccessModalProps> = ({
               </div>
 
               {guestTab === 'login' ? (
-                <form onSubmit={handleLogin} className="space-y-4">
+                <form onSubmit={handleLogin} autoComplete="on" className="space-y-4">
+                  <p id="rota-signin-guidance" className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs leading-relaxed text-slate-800">
+                    Rota Gen is hosted on GitHub Pages. This sign-in is managed separately from GitHub and Google. Use a unique password for your rota account. Do not enter a password you use for another site.
+                  </p>
                   <div>
                     <label htmlFor="login-user" className="mb-1 block text-xs font-semibold text-slate-700">
                       Select User
                     </label>
                     <select
-                      id="login-user" value={validSelectedAdminId}
+                      id="login-user" name="username" autoComplete="username" value={validSelectedAdminId}
                       onChange={(e) => {
                         setSelectedAdminId(e.target.value);
                         setPinInput('');
@@ -477,8 +495,8 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                       <KeyRound className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
                       <input
                         type="password"
-                        id="login-password" autoComplete="current-password"
-                        aria-invalid={!!error} aria-describedby={error ? 'login-error' : undefined}
+                        id="login-password" name="password" autoComplete="current-password"
+                        aria-invalid={!!error} aria-describedby={error ? 'login-error rota-signin-guidance' : 'rota-signin-guidance'}
                         value={pinInput}
                         onChange={(e) => {
                           setPinInput(e.target.value);
@@ -496,13 +514,13 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                       <p role="status" className="text-xs text-emerald-950">Your temporary password is valid. Choose a different password with at least 8 characters before signing in.</p>
                       <label className="block text-xs font-medium text-slate-800">
                         New password
-                        <input id="setup-password" type="password" autoComplete="new-password" required minLength={MIN_PASSWORD_LENGTH}
+                        <input id="setup-password" name="new-password" type="password" autoComplete="new-password" required minLength={MIN_PASSWORD_LENGTH}
                           className="mt-1 block min-h-[44px] w-full rounded-md border border-slate-400 bg-white px-3 text-base"
                           value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
                       </label>
                       <label className="block text-xs font-medium text-slate-800">
                         Confirm new password
-                        <input id="setup-confirm" type="password" autoComplete="new-password" required minLength={MIN_PASSWORD_LENGTH}
+                        <input id="setup-confirm" name="new-password-confirmation" type="password" autoComplete="new-password" required minLength={MIN_PASSWORD_LENGTH}
                           className="mt-1 block min-h-[44px] w-full rounded-md border border-slate-400 bg-white px-3 text-base"
                           value={confirmation} onChange={(e) => setConfirmation(e.target.value)} />
                       </label>
@@ -532,7 +550,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                 </form>
               ) : (
                 <div className="space-y-4">
-                  <form onSubmit={handleRequestSubmit} className="space-y-3">
+                  <form onSubmit={handleRequestSubmit} autoComplete="on" className="space-y-3">
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-slate-700">
                         Your Name
@@ -563,11 +581,17 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                       )}
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs font-semibold text-slate-700">
-                        Desired Password / PIN (min 8 chars)
+                      <label htmlFor="request-account-password" className="mb-1 block text-xs font-semibold text-slate-700">
+                        Password for your Rota Gen editor account (min 8 chars)
                       </label>
                       <input
+                        id="request-account-password"
                         type="password"
+                        name="new-password"
+                        autoComplete="new-password"
+                        aria-describedby="request-password-guidance"
+                        required
+                        minLength={MIN_PASSWORD_LENGTH}
                         value={reqPin}
                         onChange={(e) => {
                           setReqPin(e.target.value);
@@ -576,6 +600,9 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                         placeholder="Create your login password"
                         className="min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
                       />
+                      <p id="request-password-guidance" className="mt-1 text-xs leading-relaxed text-slate-700">
+                        Create a unique password for this rota account. Do not reuse a password from another site or account.
+                      </p>
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-slate-700">
@@ -683,6 +710,9 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                 </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                   <input
+                    name="current-password"
+                    autoComplete="current-password"
+                    aria-label="Current Rota Gen password"
                     type="password"
                     value={currPwd}
                     onChange={(e) => {
@@ -693,6 +723,9 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                     className="min-h-[38px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                   />
                   <input
+                    name="new-password"
+                    autoComplete="new-password"
+                    aria-label="New Rota Gen password"
                     type="password"
                     value={nextPwd}
                     onChange={(e) => {
@@ -703,6 +736,9 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                     className="min-h-[38px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                   />
                   <input
+                    name="new-password-confirmation"
+                    autoComplete="new-password"
+                    aria-label="Confirm new Rota Gen password"
                     type="password"
                     value={confirmPwd}
                     onChange={(e) => {
@@ -879,6 +915,8 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                             {isResetting && (
                               <div className="flex items-center gap-1.5 pt-1">
                                 <input
+                                  name="new-password"
+                                  autoComplete="new-password"
                                   type="password"
                                   value={resetPinValue}
                                   onChange={(e) => setResetPinValue(e.target.value)}
@@ -940,6 +978,8 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                           />
                         )}
                         <input
+                          name="new-password"
+                          autoComplete="new-password"
                           type="password"
                           value={newPin}
                           onChange={(e) => {

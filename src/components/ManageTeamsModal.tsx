@@ -640,6 +640,8 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                             {!resolvedAssignOption.startsWith('user:') && (
                               <input
                                 type="password"
+                                name="new-password"
+                                autoComplete="new-password"
                                 value={assignNewPin}
                                 onChange={(e) => {
                                   setAssignNewPin(e.target.value);
@@ -732,6 +734,8 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                 </label>
                 <input
                   type="password"
+                  name="new-password"
+                  autoComplete="new-password"
                   value={adminPin}
                   onChange={(e) => setAdminPin(e.target.value)}
                   placeholder="Min 8 chars"

@@ -363,7 +363,7 @@ export function App() {
   }, [isEditMode]);
 
   useEffect(() => {
-    document.title = `${activeTeam.name} · Shift Rota Generator`;
+    document.title = `Rota Gen · ${activeTeam.name} Shift Rota`;
   }, [activeTeam.name]);
 
   useEffect(() => {
@@ -2098,6 +2098,7 @@ export function App() {
         ) : (
           <>
             <ControlPanel
+              key={JSON.stringify([activeTeam.id, currentMonthKey])}
               locations={activeTeam.locations}
               year={year}
               monthIndex={monthIndex}
@@ -2113,7 +2114,7 @@ export function App() {
                 weekendMode: activeTeam.defaultWeekendMode ?? 'reduced',
                 enableStandby: activeTeam.defaultStandby ?? true,
               }}
-              roster={roster}
+              roster={displayedRoster}
               stats={stats}
               holidays={activeRecord.holidays}
               grid={displayedGrid}

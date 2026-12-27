@@ -84,8 +84,8 @@ export const SHIFT_STYLES: Record<ShiftCode, ShiftStyle> = {
   '': {
     label: 'Blank',
     description: 'Off / Blank',
-    cellClass: 'bg-white text-slate-400',
-    badgeClass: 'bg-slate-50 text-slate-400 border border-dashed border-slate-200',
+    cellClass: 'bg-white text-slate-700',
+    badgeClass: 'bg-slate-50 text-slate-700 border border-dashed border-slate-200',
     excelBg: 'FFFFFF',
     excelFg: '475569',
   },
