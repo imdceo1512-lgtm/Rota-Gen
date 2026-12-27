@@ -10,9 +10,12 @@ import {
   WeekendMode,
 } from '../types';
 
-export const CLOUD_API_BASE =
-  (import.meta.env.VITE_ROTA_API_URL as string | undefined)?.replace(/\/$/, '') ||
-  'https://rota-gen-api.imdceo1512.workers.dev';
+// Both development and a built preview on this PC must stay off the live Worker.
+const configuredApi = (import.meta.env.VITE_ROTA_API_URL as string | undefined)?.replace(/\/$/, '');
+const localQA = import.meta.env.DEV || ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+export const CLOUD_API_BASE = localQA
+  ? (configuredApi && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(configuredApi) ? configuredApi : '')
+  : configuredApi || 'https://rota-gen-api.imdceo1512.workers.dev';
 
 const SESSION_TOKEN_KEY = 'dba_rota_session_token_v1';
 
@@ -34,7 +37,9 @@ export interface CloudStateResponse {
   auditLog: AuditEntry[];
 }
 
+let volatileToken: string | null | undefined;
 export function loadSessionToken(): string | null {
+  if (volatileToken !== undefined) return volatileToken;
   try {
     return localStorage.getItem(SESSION_TOKEN_KEY);
   } catch {
@@ -49,8 +54,10 @@ export function saveSessionToken(token: string | null): void {
     } else {
       localStorage.setItem(SESSION_TOKEN_KEY, token);
     }
+    volatileToken = undefined;
   } catch {
-    // Ignore storage errors gracefully
+    volatileToken = token;
+    return;
   }
 }
 
@@ -101,25 +108,15 @@ export async function fetchCloudState(teamSlugOrId?: string): Promise<CloudState
   return apiRequest<CloudStateResponse>(`/api/state${teamQuery(teamSlugOrId)}`);
 }
 
-export async function bootstrapCloudState(
-  roster: TeamMember[],
-  months: Record<string, MonthRecord>,
-  teamId?: string
-): Promise<void> {
-  await apiRequest(`/api/bootstrap${teamQuery(teamId)}`, {
-    method: 'POST',
-    body: { teamId, roster, months },
-    skipAuth: true,
-  });
-}
 
 export async function cloudLogin(
   userIdOrName: { userId?: string; name?: string; teamId?: string },
-  pin: string
+  pin: string,
+  nextPin?: string
 ): Promise<{ token: string; user: AdminUser }> {
   return apiRequest<{ token: string; user: AdminUser }>('/api/auth/login', {
     method: 'POST',
-    body: { ...userIdOrName, pin },
+    body: { ...userIdOrName, pin, nextPin },
     skipAuth: true,
   });
 }
@@ -228,11 +225,12 @@ export async function cloudSaveMonth(
   record: MonthRecord,
   audit?: CloudAuditInput,
   teamId?: string,
-  expectedUpdatedAt?: string
+  expectedUpdatedAt?: string,
+  acknowledgeCoverage = false
 ): Promise<{ ok: boolean; updatedAt: string }> {
   return apiRequest<{ ok: boolean; updatedAt: string }>(`/api/months/${encodeURIComponent(monthKey)}${teamQuery(teamId)}`, {
     method: 'PUT',
-    body: { teamId, record, audit, expectedUpdatedAt },
+    body: { teamId, record, audit, expectedUpdatedAt, acknowledgeCoverage },
   });
 }
 
@@ -240,19 +238,20 @@ export async function cloudForceUnpublish(
   monthKey: string,
   pin: string,
   reason: string,
-  teamId?: string
+  teamId: string,
+  expectedUpdatedAt: string
 ): Promise<{ ok: boolean; updatedAt: string }> {
   return apiRequest<{ ok: boolean; updatedAt: string }>(
     `/api/months/${encodeURIComponent(monthKey)}/unpublish${teamQuery(teamId)}`,
     {
       method: 'POST',
-      body: { teamId, pin, reason },
+      body: { teamId, pin, reason, expectedUpdatedAt },
     }
   );
 }
 
-export async function cloudDeleteMonth(monthKey: string, teamId?: string): Promise<void> {
-  await apiRequest(`/api/months/${encodeURIComponent(monthKey)}${teamQuery(teamId)}`, {
+export async function cloudDeleteMonth(monthKey: string, teamId: string, revision: string): Promise<void> {
+  await apiRequest(`/api/months/${encodeURIComponent(monthKey)}${teamQuery(teamId)}&revision=${encodeURIComponent(revision)}`, {
     method: 'DELETE',
   });
 }
@@ -264,7 +263,7 @@ export async function cloudImportBackup(
 ): Promise<void> {
   await apiRequest(`/api/backup/import${teamQuery(teamId)}`, {
     method: 'POST',
-    body: { teamId, roster, months },
+    body: { version: 2, teamId, roster, months },
   });
 }
 

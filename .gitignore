@@ -7,6 +7,9 @@ dist-ssr/
 .cloudflare/
 .wrangler/
 .dev.vars*
+*.secrets.json
+*.dpapi
+*.secrets.env
 
 # Editor / OS / Logs
 .vscode/*
@@ -16,3 +19,23 @@ dist-ssr/
 *.log
 .DS_Store
 Thumbs.db
+
+# Private environment and local data
+.env
+.env.*
+!.env.example
+!.dev.vars.example
+*.sqlite
+*.sqlite-*
+*.db-wal
+*.db-shm
+DBA_Rota_Backup_*.json
+
+# Generated audit evidence and PDF review files
+/audit-results/
+/tmp/pdfs/
+/output/pdf/Rota-Gen-QA-*.pdf
+/output/Rota-Gen-QA-*.zip
+/coverage/
+__pycache__/
+*.tsbuildinfo

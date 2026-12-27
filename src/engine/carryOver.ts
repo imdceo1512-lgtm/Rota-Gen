@@ -69,6 +69,7 @@ export function computeCarryOver(
     prevMonthDate.getMonth()
   );
 
+  const weekendsByMember = new Map<string, Set<string>>();
   for (const key of priorKeys) {
     const rec = allRecords[key];
     const strictDays = getMonthDays(rec.year, rec.monthIndex);
@@ -85,7 +86,8 @@ export function computeCarryOver(
     for (const s of monthStats) {
       const acc = result[s.memberId] ?? emptyCarryOver();
       acc.pendingCO = Math.max(0, acc.pendingCO + s.monthNetPendingCO);
-      acc.weekendBlocks += Math.ceil(s.weekendShifts / 2);
+      const weekends = weekendsByMember.get(s.memberId) ?? new Set<string>();
+      weekendsByMember.set(s.memberId, weekends);
       acc.weekendShifts = (acc.weekendShifts ?? 0) + s.weekendShifts;
       acc.holidayShifts += s.holidayShifts;
       acc.slmSla += s.slmSlaCount;
@@ -101,23 +103,20 @@ export function computeCarryOver(
       acc.slTaken = (acc.slTaken ?? 0) + s.slTaken;
       acc.holidaysMarked = (acc.holidaysMarked ?? 0) + s.holidaysMarked;
 
-      // Track latest weekend work & standby Saturday ISO chronologically across all prior months
+      // Each strict date contributes once, including Sundays whose Saturday is in a prior month.
       for (const d of strictDays) {
-        if (!d.isSaturday) continue;
-        const sunIso = addDaysIso(d.iso, 1);
-        const satCode = rec.grid[s.memberId]?.[d.iso] ?? '';
-        const sunCode = rec.grid[s.memberId]?.[sunIso] ?? '';
-        if (isActiveWorkingShift(satCode) || isActiveWorkingShift(sunCode)) {
-          if (!acc.lastWeekendSatIso || d.iso > acc.lastWeekendSatIso) {
-            acc.lastWeekendSatIso = d.iso;
-          }
+        if (!d.isWeekend) continue;
+        const saturday = d.isSunday ? addDaysIso(d.iso, -1) : d.iso;
+        const code = rec.grid[s.memberId]?.[d.iso] ?? '';
+        if (isActiveWorkingShift(code)) {
+          weekends.add(saturday);
+          if (!acc.lastWeekendSatIso || saturday > acc.lastWeekendSatIso) acc.lastWeekendSatIso = saturday;
         }
-        if (satCode === 'STANDBY' || sunCode === 'STANDBY') {
-          if (!acc.lastStandbySatIso || d.iso > acc.lastStandbySatIso) {
-            acc.lastStandbySatIso = d.iso;
-          }
+        if (code === 'STANDBY' && (!acc.lastStandbySatIso || saturday > acc.lastStandbySatIso)) {
+          acc.lastStandbySatIso = saturday;
         }
       }
+      acc.weekendBlocks = weekends.size;
 
       result[s.memberId] = acc;
     }

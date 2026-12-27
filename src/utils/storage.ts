@@ -44,11 +44,12 @@ function safeRead<T>(key: string, fallback: T): T {
   }
 }
 
-function safeWrite<T>(key: string, value: T): void {
+function safeWrite<T>(key: string, value: T): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // Ignore storage quota errors gracefully
+    return false;
   }
 }
 
@@ -83,7 +84,7 @@ export function saveTeamsConfig(teams: TeamConfig[]): void {
 export function loadRoster(teamId: string = DEFAULT_TEAM_ID): TeamMember[] {
   const key = teamStorageKey(KEYS.roster, teamId);
   const data = safeRead<TeamMember[] | null>(key, null);
-  if (Array.isArray(data) && data.length > 0) return data;
+  if (Array.isArray(data)) return data;
   if (teamId === DEFAULT_TEAM_ID) {
     const prevV2 = safeRead<TeamMember[] | null>('dba_rota_roster_v2', null);
     if (Array.isArray(prevV2) && prevV2.length > 0) {
@@ -98,14 +99,14 @@ export function loadRoster(teamId: string = DEFAULT_TEAM_ID): TeamMember[] {
   return [];
 }
 
-export function saveRoster(roster: TeamMember[], teamId: string = DEFAULT_TEAM_ID): void {
-  safeWrite(teamStorageKey(KEYS.roster, teamId), roster);
+export function saveRoster(roster: TeamMember[], teamId: string = DEFAULT_TEAM_ID): boolean {
+  return safeWrite(teamStorageKey(KEYS.roster, teamId), roster);
 }
 
 export function loadMonthRecords(teamId: string = DEFAULT_TEAM_ID): Record<string, MonthRecord> {
   const key = teamStorageKey(KEYS.months, teamId);
   const current = safeRead<Record<string, MonthRecord> | null>(key, null);
-  if (current && Object.keys(current).length > 0) return current;
+  if (current && typeof current === 'object' && !Array.isArray(current)) return current;
   if (teamId === DEFAULT_TEAM_ID) {
     const prev =
       safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v9', null) ??
@@ -116,6 +117,7 @@ export function loadMonthRecords(teamId: string = DEFAULT_TEAM_ID): Record<strin
       safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v4', null) ??
       safeRead<Record<string, MonthRecord> | null>('dba_rota_months_v3', null);
     if (prev && Object.keys(prev).length > 0) {
+      safeWrite(key, prev);
       return prev;
     }
   }
@@ -125,22 +127,17 @@ export function loadMonthRecords(teamId: string = DEFAULT_TEAM_ID): Record<strin
 export function saveMonthRecords(
   records: Record<string, MonthRecord>,
   teamId: string = DEFAULT_TEAM_ID
-): void {
-  safeWrite(teamStorageKey(KEYS.months, teamId), records);
+): boolean {
+  return safeWrite(teamStorageKey(KEYS.months, teamId), records);
 }
 
 export function normalizeAccessConfig(raw: Partial<AccessConfig> | null | undefined): AccessConfig {
   const adminsRaw = Array.isArray(raw?.admins) ? raw.admins : [];
-  const defaultSandeep = DEFAULT_ACCESS_CONFIG.admins[0];
-  let hasSuper = false;
+
   const normalizedAdmins: AdminUser[] = adminsRaw
     .filter((a) => a && typeof a.id === 'string' && typeof a.name === 'string')
     .map((a) => {
-      const isSuper =
-        a.role === 'super_admin' ||
-        a.id === defaultSandeep.id ||
-        a.name.trim().toLowerCase() === 'sandeep';
-      if (isSuper) hasSuper = true;
+      const isSuper = a.role === 'super_admin';
       const normalizedRole: AdminUser['role'] = isSuper
         ? 'super_admin'
         : a.role === 'admin'
@@ -148,14 +145,13 @@ export function normalizeAccessConfig(raw: Partial<AccessConfig> | null | undefi
         : 'editor';
       return {
         ...a,
+        pin: '',
         role: normalizedRole,
         teamId: isSuper ? undefined : a.teamId,
         memberId: isSuper ? 'm-3' : a.memberId,
       };
     });
-  if (!hasSuper) {
-    normalizedAdmins.unshift({ ...defaultSandeep });
-  }
+
   const roleRank = (role?: AdminUser['role']) =>
     role === 'super_admin' ? 0 : role === 'admin' ? 1 : 2;
   normalizedAdmins.sort((a, b) => roleRank(a.role) - roleRank(b.role));
@@ -178,8 +174,8 @@ export function loadAccessConfig(teamId: string = DEFAULT_TEAM_ID): AccessConfig
 export function saveAccessConfig(
   config: AccessConfig,
   teamId: string = DEFAULT_TEAM_ID
-): void {
-  safeWrite(teamStorageKey(KEYS.access, teamId), normalizeAccessConfig(config));
+): boolean {
+  return safeWrite(teamStorageKey(KEYS.access, teamId), normalizeAccessConfig(config));
 }
 
 export function loadAuditLog(teamId: string = DEFAULT_TEAM_ID): AuditEntry[] {
@@ -188,6 +184,6 @@ export function loadAuditLog(teamId: string = DEFAULT_TEAM_ID): AuditEntry[] {
   return Array.isArray(data) ? data : [];
 }
 
-export function saveAuditLog(entries: AuditEntry[], teamId: string = DEFAULT_TEAM_ID): void {
-  safeWrite(teamStorageKey(KEYS.audit, teamId), entries.slice(0, 300));
+export function saveAuditLog(entries: AuditEntry[], teamId: string = DEFAULT_TEAM_ID): boolean {
+  return safeWrite(teamStorageKey(KEYS.audit, teamId), entries.slice(0, 300));
 }

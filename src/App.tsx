@@ -40,6 +40,7 @@ import {
   MONTH_NAMES,
   createEmptyHolidayMap,
 } from './constants';
+import { validateCredits, requestedCredits } from './utils/validateBackup';
 import { computeCarryOver } from './engine/carryOver';
 import { generateRota } from './engine/scheduler';
 import {
@@ -83,7 +84,6 @@ import {
   parseBackupJson,
 } from './utils/exportUtils';
 import {
-  bootstrapCloudState,
   cloudApproveAccessRequest,
   cloudAssignTeamAdmin,
   cloudChangeOwnPassword,
@@ -314,6 +314,15 @@ export function App() {
     'connecting'
   );
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [cacheErrors, setCacheErrors] = useState<Record<string,boolean>>({});
+  const [lastSync, setLastSync] = useState('');
+  const [unsaved, setUnsaved] = useState('');
+  const unsavedRef = useRef(false);
+  const retainChanges = (reason: string) => {
+    unsavedRef.current = true;
+    setUnsaved(reason);
+    setSyncState('offline');
+  };
   const inFlightWritesRef = useRef(0);
   const syncSeqRef = useRef(0);
   const isEditModeRef = useRef(false);
@@ -405,44 +414,15 @@ export function App() {
 
   const syncFromCloud = useCallback(
     async (quiet = true, teamOverride?: string) => {
-      if (inFlightWritesRef.current > 0) return;
+      if (inFlightWritesRef.current > 0 || unsavedRef.current) return;
       if (!quiet) setSyncState('syncing');
       const targetTeamParam =
         teamOverride ?? (selectedTeamKeyRef.current || activeTeamRef.current.slug);
       const seq = ++syncSeqRef.current;
       try {
-        let state = await fetchCloudState(targetTeamParam || undefined);
+        const state = await fetchCloudState(targetTeamParam || undefined);
         if (seq !== syncSeqRef.current) return;
 
-        if (
-          state.activeTeam.id === DEFAULT_TEAM_ID &&
-          state.roster.length === 0 &&
-          Object.keys(state.months).length === 0
-        ) {
-          const fallbackRoster = loadRoster(DEFAULT_TEAM_ID);
-          const localMonths = loadMonthRecords(DEFAULT_TEAM_ID);
-          const now = new Date();
-          const initY = now.getFullYear();
-          const initM = now.getMonth();
-          const initKey = toMonthKey(initY, initM);
-          const fallbackMonths =
-            Object.keys(localMonths).length > 0
-              ? localMonths
-              : {
-                  [initKey]: createInitialRecord(
-                    initY,
-                    initM,
-                    fallbackRoster,
-                    false,
-                    null,
-                    state.activeTeam
-                  ),
-                };
-          await bootstrapCloudState(fallbackRoster, fallbackMonths, DEFAULT_TEAM_ID);
-          if (seq !== syncSeqRef.current) return;
-          state = await fetchCloudState(targetTeamParam || undefined);
-          if (seq !== syncSeqRef.current) return;
-        }
         if (inFlightWritesRef.current > 0) return;
 
         if (Array.isArray(state.teams) && state.teams.length > 0) {
@@ -457,6 +437,9 @@ export function App() {
         setRoster(state.roster);
         setAccessConfig(normalizeAccessConfig(state.accessConfig));
         setAuditLog(state.auditLog);
+        for (const key of Object.keys(serverUpdatedAtRef.current)) {
+          if (key.startsWith(state.activeTeam.id + '|')) delete serverUpdatedAtRef.current[key];
+        }
         for (const [mKey, mRec] of Object.entries(state.months)) {
           if (mRec?.updatedAt) {
             serverUpdatedAtRef.current[`${state.activeTeam.id}|${mKey}`] = mRec.updatedAt;
@@ -473,8 +456,10 @@ export function App() {
         }
 
         setSyncState('synced');
+        setLastSync(new Date().toLocaleTimeString());
         setSyncNotice(null);
-      } catch {
+      } catch (error) {
+        if ((error as {status?:number}).status === 404) setSyncNotice('Team not found. Check the team link.');
         if (seq === syncSeqRef.current) {
           setSyncState('offline');
         }
@@ -523,7 +508,10 @@ export function App() {
 
   // Debounced localStorage writes scoped per team (viewers / cross-team views cache published only)
   useEffect(() => {
-    const t = window.setTimeout(() => saveRoster(roster, activeTeam.id), 200);
+    const t = window.setTimeout(() => {
+      const ok = saveRoster(roster, activeTeam.id);
+      setCacheErrors(prev => ({...prev, roster:!ok}));
+    }, 200);
     return () => window.clearTimeout(t);
   }, [roster, activeTeam.id]);
 
@@ -531,7 +519,10 @@ export function App() {
     const toPersist = canEditCurrentTeam
       ? allRecords
       : Object.fromEntries(Object.entries(allRecords).filter(([, rec]) => Boolean(rec.isPublished)));
-    const t = window.setTimeout(() => saveMonthRecords(toPersist, activeTeam.id), 250);
+    const t = window.setTimeout(() => {
+      const ok = saveMonthRecords(toPersist, activeTeam.id);
+      setCacheErrors(prev => ({...prev, months:!ok}));
+    }, 250);
     return () => window.clearTimeout(t);
   }, [allRecords, canEditCurrentTeam, activeTeam.id]);
 
@@ -558,14 +549,14 @@ export function App() {
   }, [syncNotice]);
 
   useEffect(() => {
-    if (!isEditMode || bufferedEdits.length === 0) return;
+    if (!unsaved && (!isEditMode || bufferedEdits.length === 0) && syncState !== 'syncing') return;
     const handler = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', handler);
     return () => window.removeEventListener('beforeunload', handler);
-  }, [isEditMode, bufferedEdits.length]);
+  }, [isEditMode, bufferedEdits.length, unsaved, syncState]);
 
   const appendAudit = (
     action: string,
@@ -623,7 +614,8 @@ export function App() {
     record: MonthRecord,
     audit?: CloudAuditInput
   ) => {
-    if (!loadSessionToken()) return;
+    if (!loadSessionToken()) { retainChanges('Sign in again to save.'); return; }
+    if (unsavedRef.current) return;
     const teamId = activeTeamRef.current.id;
     inFlightWritesRef.current += 1;
     setSyncState('syncing');
@@ -634,38 +626,31 @@ export function App() {
         const key = `${teamId}|${targetMonthKey}`;
         const expectedUpdatedAt = serverUpdatedAtRef.current[key];
         try {
+          if (unsavedRef.current) return;
           const res = await cloudSaveMonth(
             targetMonthKey,
             record,
             audit,
             teamId,
-            expectedUpdatedAt
+            expectedUpdatedAt,
+            audit?.category === 'publish' && criticalDaysCount > 0
           );
           if (res?.updatedAt) {
             serverUpdatedAtRef.current[key] = res.updatedAt;
           }
           setSyncState('synced');
+          setLastSync(new Date().toLocaleTimeString());
           if (audit) {
-            const refreshed = await fetchCloudState(teamId);
-            if (refreshed.activeTeam.id === activeTeamRef.current.id) {
+            const refreshed = await fetchCloudState(teamId).catch(() => null);
+            if (refreshed && refreshed.activeTeam.id === activeTeamRef.current.id) {
               setAuditLog(refreshed.auditLog);
             }
           }
         } catch (err) {
-          const status = (err as { status?: number })?.status;
-          if (status === 401) {
-            handleAuthRevoked();
-          } else if (status === 409) {
-            setSyncNotice('Updated on another device — syncing latest version.');
-            inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
-            await syncFromCloud(false, teamId);
-            return;
-          } else {
-            setSyncState('offline');
-            setSyncNotice(
-              `Saved locally; cloud sync error: ${err instanceof Error ? err.message : 'network error'}`
-            );
-          }
+          const status = (err as {status?:number}).status;
+          if (status === 401) handleAuthRevoked();
+          retainChanges(status === 409 ? 'Another session changed this rota.' :
+            err instanceof Error ? err.message : 'Cloud save failed.');
         } finally {
           inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
         }
@@ -957,6 +942,14 @@ export function App() {
 
   const handleGenerate = () => {
     if (activeRecord.isPublished) return;
+    for (const m of roster) {
+      const dates = requestedCredits(activeRecord.leaveRequests,m,activeRecord.holidays);
+      const available = carryOver[m.id]?.pendingCO ?? 0;
+      if (dates.length > available) {
+        window.alert(m.name + ' has ' + available + ' opening CO credits. Review ' + dates.join(', ')+'.');
+        return;
+      }
+    }
     const out = generateRota({
       roster,
       days,
@@ -1106,6 +1099,10 @@ export function App() {
 
   const handlePublish = () => {
     if (!activeRecord.hasGenerated || activeRecord.isPublished) return;
+    if (criticalDaysCount > 0) {
+      const dates = coverage.filter(d => d.isCritical).map(d => d.iso).join(', ');
+      if (!window.confirm('Critical coverage gaps on ' + dates + '. Publish with these exceptions? Your acknowledgement will be recorded.')) return;
+    }
     const ok = window.confirm(
       `Publish final rota for ${MONTH_NAMES[monthIndex]} ${year}?\n\nOnce published, inputs, regeneration, and reset are locked. Only Manual Edit mode (adhoc / emergency / SL / FL) will be allowed.`
     );
@@ -1149,7 +1146,7 @@ export function App() {
     inFlightWritesRef.current += 1;
     setSyncState('syncing');
     try {
-      const res = await cloudForceUnpublish(currentMonthKey, pin.trim(), cleanReason, teamId);
+      const res = await cloudForceUnpublish(currentMonthKey, pin.trim(), cleanReason, teamId, serverUpdatedAtRef.current[teamId + '|' + currentMonthKey]);
       if (res?.updatedAt) {
         serverUpdatedAtRef.current[`${teamId}|${currentMonthKey}`] = res.updatedAt;
       }
@@ -1241,6 +1238,14 @@ export function App() {
   const handleSaveManualEdits = () => {
     if (!canEditCurrentTeam || !draftGrid) return;
     const memberById = new Map(displayedRoster.map((m) => [m.id, m.name]));
+    try {
+      validateCredits(roster, {...allRecords, [currentMonthKey]: {
+        ...activeRecord, grid:draftGrid, metadata:displayedMetadata, rosterSnapshot:displayedRoster,
+      }},currentMonthKey);
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Check CO credits.');
+      return;
+    }
     const origGrid = activeRecord.grid;
     const origRedeemed = activeRecord.metadata?.redeemedCOCells ?? {};
     const origHolRef = activeRecord.metadata?.holidayRefCells ?? {};
@@ -1386,35 +1391,31 @@ export function App() {
     ]);
   };
 
-  const handleDeleteMonth = (monthKey: string) => {
-    if (!canEditCurrentTeam) return;
-    setAllRecords((prev) => {
-      const next = { ...prev };
-      delete next[monthKey];
-      return next;
-    });
-    appendAudit(`Deleted saved month ${monthKey}`, monthKey);
-    if (loadSessionToken()) {
-      const teamId = activeTeam.id;
-      inFlightWritesRef.current += 1;
-      void (async () => {
-        let deleted = false;
-        try {
-          await cloudDeleteMonth(monthKey, teamId);
-          delete serverUpdatedAtRef.current[`${teamId}|${monthKey}`];
-          deleted = true;
-        } catch {
-          // Keep local state cleanly; background sync will reconcile
-        } finally {
-          inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
-        }
-        if (deleted) void syncFromCloud(true);
-      })();
+  const handleDeleteMonth = async (monthKey: string) => {
+    if (!canEditCurrentTeam || !loadSessionToken() || inFlightWritesRef.current || unsavedRef.current) return;
+    if (!window.confirm('Delete the saved draft for ' + monthKey + '?')) return;
+    const teamId = activeTeam.id;
+    inFlightWritesRef.current += 1;
+    try {
+      await cloudDeleteMonth(monthKey, teamId, serverUpdatedAtRef.current[teamId+'|'+monthKey]);
+      delete serverUpdatedAtRef.current[teamId+'|'+monthKey];
+      setAllRecords(prev => {
+        const next = {...prev};
+        delete next[monthKey];
+        return next;
+      });
+    } catch (error) {
+      setSyncNotice(error instanceof Error ? error.message : 'Delete failed. Refresh and try again.');
+      return;
+    } finally {
+      inFlightWritesRef.current -= 1;
     }
+    void syncFromCloud(true);
   };
 
-  const handleExportExcel = () => {
-    exportToExcel({
+  const handleExportExcel = async () => {
+    try {
+      await exportToExcel({
       teamName: activeTeam.name,
       locations: activeTeam.locations,
       year,
@@ -1426,8 +1427,11 @@ export function App() {
       holidayRefCells: activeRecord.metadata?.holidayRefCells,
       stats,
       coverage,
-    });
-    appendAudit(`Exported Excel (.xlsx) for ${MONTH_NAMES[monthIndex]} ${year}`);
+      });
+      appendAudit(`Exported Excel (.xlsx) for ${MONTH_NAMES[monthIndex]} ${year}`);
+    } catch {
+      setSyncNotice('Workbook download failed. Check your connection and try again.');
+    }
   };
 
   const handleExportCsv = () => {
@@ -1448,7 +1452,7 @@ export function App() {
   };
 
   const handleExportBackup = () => {
-    exportBackupJson({ roster, months: allRecords, accessConfig, auditLog });
+    exportBackupJson({ teamId:activeTeam.id, roster, months: allRecords, accessConfig:{admins:[],requests:[]}, auditLog:[] });
     appendAudit('Exported JSON backup');
   };
 
@@ -1456,18 +1460,21 @@ export function App() {
     try {
       const text = await file.text();
       const parsed = parseBackupJson(text);
-      if (loadSessionToken()) {
-        await cloudImportBackup(parsed.roster, parsed.months, activeTeam.id);
-        await syncFromCloud(false);
-        return;
-      }
-      setRoster(parsed.roster);
-      setAllRecords(parsed.months);
-      if (parsed.accessConfig.admins.length > 0) {
-        setAccessConfig(normalizeAccessConfig(parsed.accessConfig));
-      }
-      setAuditLog(parsed.auditLog);
-      appendAudit(`Imported JSON backup (${Object.keys(parsed.months).length} month(s))`);
+      if (!loadSessionToken()) throw new Error('Sign in as a team administrator to restore a backup.');
+      if (unsavedRef.current || inFlightWritesRef.current) throw new Error('Resolve outstanding changes before restoring.');
+      if (parsed.teamId && parsed.teamId !== activeTeam.id) throw new Error('This backup belongs to another team.');
+      const summary = [
+        'Restore ' + activeTeam.name + ' (' + activeTeam.id + ')?',
+        'Source team ' + (parsed.teamId || 'unknown, legacy file') + ' · ' + (JSON.parse(text).exportedAt || 'unknown export date'),
+        'Members ' + roster.length + ' → ' + parsed.roster.length,
+        'Months ' + Object.keys(allRecords).length + ' → ' + Object.keys(parsed.months).length,
+        'This replaces all roster and schedule records. Accounts and existing audit history stay unchanged.',
+      ].join('\n');
+      if (!window.confirm(summary)) return;
+      if (window.confirm('Download a snapshot of the current roster and rotas before replacing them?')) handleExportBackup();
+      await cloudImportBackup(parsed.roster, parsed.months, activeTeam.id);
+      await syncFromCloud(false);
+      setSyncNotice('Restored the roster and rotas for ' + activeTeam.name + '.');
     } catch (err) {
       window.alert(
         err instanceof Error ? err.message : 'Could not import backup: invalid JSON file.'
@@ -1493,7 +1500,7 @@ export function App() {
             ok = true;
           } catch (err) {
             if ((err as { status?: number })?.status === 401) handleAuthRevoked();
-            else setSyncState('offline');
+            retainChanges(err instanceof Error ? err.message : 'Roster save failed.');
           } finally {
             inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
           }
@@ -1504,6 +1511,10 @@ export function App() {
   };
 
   const handleSwitchTeam = (slugOrId: string) => {
+    if (unsavedRef.current || inFlightWritesRef.current) {
+      window.alert('Resolve pending changes before switching teams.');
+      return;
+    }
     if (isEditMode && bufferedEdits.length > 0) {
       const ok = window.confirm(
         `You have ${bufferedEdits.length} unsaved manual edit(s). Discard them and switch teams?`
@@ -1538,14 +1549,15 @@ export function App() {
     void syncFromCloud(false, targetSlug);
   };
 
-  const handleLoginAttempt = async (userId: string, pin: string): Promise<string | null> => {
+  const handleLoginAttempt = async (userId: string, pin: string, nextPin?: string): Promise<string | null> => {
     try {
-      const res = await cloudLogin({ userId, teamId: activeTeam.id }, pin);
+      const res = await cloudLogin({ userId, teamId: activeTeam.id }, pin, nextPin);
       saveSessionToken(res.token);
       setCurrentAdmin(res.user);
       await syncFromCloud(false);
       return null;
     } catch (err) {
+      if ((err as { status?: number })?.status === 428) return 'PASSWORD_SETUP_REQUIRED';
       return err instanceof Error ? err.message : 'Incorrect password / PIN.';
     }
   };
@@ -1738,7 +1750,7 @@ export function App() {
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
       {/* Top Navbar */}
-      <header ref={headerRef} className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
+      <header ref={headerRef} className="rota-header sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:px-6 sm:py-3">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg bg-emerald-800 text-white shadow-xs shrink-0">
@@ -1865,7 +1877,7 @@ export function App() {
                   ? 'Offline'
                   : syncState === 'syncing' || syncState === 'connecting'
                   ? 'Syncing'
-                  : 'Live Sync'}
+                  : lastSync ? 'Last synced at ' + lastSync : 'Connected'}
               </span>
             </button>
 
@@ -2020,6 +2032,23 @@ export function App() {
             )}
           </div>
         )}
+        {Object.values(cacheErrors).some(Boolean) && (
+          <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+            Local storage is unavailable or full. Check cloud sync before closing this tab.
+          </p>
+        )}
+        {unsaved && (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-950">
+            <span>{unsaved} Changes in this tab are not synced. Download a copy before reloading.</span>
+            <button className="font-semibold underline" onClick={handleExportBackup}>Download recovery copy</button>
+            <button className="underline" onClick={() => {
+              if (!window.confirm('Discard unsynced changes in this tab and reload the server version?')) return;
+              unsavedRef.current = false;
+              setUnsaved('');
+              void syncFromCloud(false);
+            }}>Reload from cloud</button>
+          </div>
+        )}
         {syncNotice && (
           <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-950">
             <span>{syncNotice}</span>
@@ -2120,7 +2149,7 @@ export function App() {
               <div className="min-w-[240px] flex-1">
                 <ShiftLegend />
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                 {activeTab === 'grid' && (
                   <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 shadow-xs">
                     <button
@@ -2149,7 +2178,7 @@ export function App() {
                     </button>
                   </div>
                 )}
-                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 shadow-xs overflow-x-auto max-w-full">
+                <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-1 shadow-xs overflow-x-auto max-w-full">
                   <button
                     type="button"
                     onClick={() => setActiveTab('grid')}
@@ -2217,7 +2246,7 @@ export function App() {
               <>
                 {isEditMode && (
                   <div
-                    style={{ top: `${headerHeight + 4}px` }}
+                    style={{ top: `calc(var(--rota-sticky-height, ${headerHeight}px) + 4px)` }}
                     className="sticky z-30 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs shadow-sm"
                   >
                     <span className="font-medium text-amber-950">

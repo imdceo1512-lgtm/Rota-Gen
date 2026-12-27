@@ -11,7 +11,7 @@
 	},
 	"devDependencies": {
 		"cf": "^1.4.0",
-		"miniflare": "^4.0.0",
+		"miniflare": "5.20261217.1",
 		"typescript": "^5.7.3",
 		"wrangler": "^4.0.0"
 	},

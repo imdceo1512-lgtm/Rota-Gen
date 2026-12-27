@@ -65,7 +65,7 @@ export const EmergencyUnpublishModal: React.FC<EmergencyUnpublishModalProps> = (
             <ShieldAlert className="h-5 w-5 text-rose-700" />
             <div>
               <h2 className="text-sm font-bold text-rose-950">
-                Emergency Force Unpublish
+                Return to draft
               </h2>
               <p className="text-[11px] text-rose-700">{monthLabel}</p>
             </div>
@@ -90,9 +90,9 @@ export const EmergencyUnpublishModal: React.FC<EmergencyUnpublishModalProps> = (
                 unpublishing.
               </li>
               <li>
-                Force Unpublish reverts <strong>{monthLabel}</strong> back to{' '}
+                Viewers will lose access when you return <strong>{monthLabel}</strong> to{' '}
                 <strong>Draft</strong>, unlocking holidays, leave requests, weekend config, morning
-                headcount, and <strong>Re-Generate Draft</strong>.
+                headcount, and <strong>Regenerate draft</strong>.
               </li>
               <li>
                 This action is recorded permanently in the <strong>History &amp; Audit</strong> log

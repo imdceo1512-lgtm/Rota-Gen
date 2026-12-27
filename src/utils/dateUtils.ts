@@ -1,5 +1,5 @@
 import { DOW_SHORT, MONTH_SHORT } from '../constants';
-import { DayInfo, WeekendConfig } from '../types';
+import type { DayInfo, WeekendConfig } from '../types';
 
 export function pad2(n: number): string {
   return String(n).padStart(2, '0');

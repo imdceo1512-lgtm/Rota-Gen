@@ -1,3 +1,4 @@
+import { meetsPasswordMinimum, MIN_PASSWORD_LENGTH } from '../utils/passwordPolicy';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
@@ -23,7 +24,7 @@ interface AccessModalProps {
   roster: TeamMember[];
   accessConfig: AccessConfig;
   currentAdmin: AdminUser | null;
-  onLoginAttempt: (userId: string, pin: string) => Promise<string | null>;
+  onLoginAttempt: (userId: string, pin: string, nextPin?: string) => Promise<string | null>;
   onLogout: () => void;
   onGrantEditor: (name: string, pin: string, memberId?: string) => Promise<string | null>;
   onRevokeEditor: (userId: string) => Promise<string | null>;
@@ -64,6 +65,9 @@ export const AccessModal: React.FC<AccessModalProps> = ({
     accessConfig.admins[0]?.id ?? ''
   );
   const [pinInput, setPinInput] = useState('');
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmation, setConfirmation] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -106,10 +110,44 @@ export const AccessModal: React.FC<AccessModalProps> = ({
     setSavedNotice('');
     setResetTargetId(null);
     setPinInput('');
+    setNeedsSetup(false);
+    setNewPassword('');
+    setConfirmation('');
     setSelectedAdminId(accessConfig.admins[0]?.id ?? '');
   }, [isOpen, teamId]);
 
+  const dialogRef = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (!isOpen) return;
+    const opener = document.activeElement as HTMLElement | null;
+    const dialog = dialogRef.current;
+    const field = dialog?.querySelector<HTMLElement>('#login-password');
+    (field ?? dialog)?.focus();
+    // On a short screen the dialog body may start below the fold even after focus.
+    if (field && window.matchMedia('(max-height: 480px)').matches) {
+      field.scrollIntoView({ block: 'center', inline: 'nearest' });
+    }
+    return () => opener?.focus();
+  }, [isOpen]);
+
   if (!isOpen) return null;
+  const handleDialogKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (!busy) onClose();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+      'input:enabled, select:enabled, textarea:enabled, button:enabled, a[href], [tabindex="0"]'
+    )).filter(item => item.getClientRects().length);
+    const first = items[0], last = items[items.length-1];
+    if (!first || !last) { event.preventDefault(); return; }
+    if (document.activeElement === event.currentTarget || document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  };
 
   const approverLabel = teamAdminName || 'Team Admin';
   const isSuperAdmin = currentAdmin?.role === 'super_admin';
@@ -139,8 +177,15 @@ export const AccessModal: React.FC<AccessModalProps> = ({
     setBusy(true);
     setError('');
     try {
-      const err = await onLoginAttempt(targetId, pinInput.trim());
-      if (err) {
+      if (needsSetup && newPassword !== confirmation) {
+        setError('The two new passwords must match.');
+        return;
+      }
+      const err = await onLoginAttempt(targetId, pinInput.trim(), needsSetup ? newPassword : undefined);
+      if (err === 'PASSWORD_SETUP_REQUIRED') {
+        setNeedsSetup(true);
+        requestAnimationFrame(() => document.getElementById('setup-password')?.focus());
+      } else if (err) {
         setError(err);
       } else {
         setPinInput('');
@@ -176,8 +221,8 @@ export const AccessModal: React.FC<AccessModalProps> = ({
       });
       return;
     }
-    if (reqPin.trim().length < 4) {
-      setReqFeedback({ type: 'err', text: 'Choose a password / PIN of at least 4 characters.' });
+    if (!meetsPasswordMinimum(reqPin.trim())) {
+      setReqFeedback({ type: 'err', text: 'Choose a password / PIN of at least 8 characters.' });
       return;
     }
 
@@ -208,8 +253,8 @@ export const AccessModal: React.FC<AccessModalProps> = ({
   const handleOwnPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentAdmin || busy) return;
-    if (nextPwd.trim().length < 4) {
-      setPwdFeedback({ type: 'err', text: 'New password must be at least 4 characters.' });
+    if (!meetsPasswordMinimum(nextPwd.trim())) {
+      setPwdFeedback({ type: 'err', text: 'New password must be at least 8 characters.' });
       return;
     }
     if (nextPwd.trim() !== confirmPwd.trim()) {
@@ -249,8 +294,8 @@ export const AccessModal: React.FC<AccessModalProps> = ({
         : null;
     const trimmedName = (pickedMember ? pickedMember.name : grantCustomName).trim();
     const trimmedPin = newPin.trim();
-    if (!trimmedName || trimmedPin.length < 4) {
-      setAdminError('Select or enter a name and password (min 4 chars).');
+    if (!trimmedName || !meetsPasswordMinimum(trimmedPin)) {
+      setAdminError('Select or enter a name and password (min 8 chars).');
       return;
     }
     if (accessConfig.admins.some((a) => a.name.toLowerCase() === trimmedName.toLowerCase())) {
@@ -280,8 +325,8 @@ export const AccessModal: React.FC<AccessModalProps> = ({
 
   const handleConfirmResetPin = async (userId: string, name: string) => {
     if (!isPrimaryAdmin || busy) return;
-    if (resetPinValue.trim().length < 4) {
-      setAdminError('Password must be at least 4 characters.');
+    if (!meetsPasswordMinimum(resetPinValue.trim())) {
+      setAdminError('Password must be at least 8 characters.');
       return;
     }
     setBusy(true);
@@ -320,7 +365,8 @@ export const AccessModal: React.FC<AccessModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 p-0 sm:p-4 backdrop-blur-[1px]">
-      <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl sm:rounded-xl border border-slate-200 bg-white shadow-2xl">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="access-title" tabIndex={-1}
+        onKeyDown={handleDialogKey} className="access-dialog flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl sm:rounded-xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3.5 sm:px-5">
           <div className="flex items-center gap-2.5">
@@ -332,7 +378,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
               )}
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">
+              <h2 id="access-title" className="text-sm font-semibold text-slate-900">
                 {!currentAdmin
                   ? `Login & Access · ${teamName}`
                   : isSuperAdmin
@@ -380,7 +426,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Login ({accessConfig.admins.length})
+                  Login ({accessConfig.admins.filter((a) => !a.inactive).length})
                 </button>
                 <button
                   type="button"
@@ -401,18 +447,22 @@ export const AccessModal: React.FC<AccessModalProps> = ({
               {guestTab === 'login' ? (
                 <form onSubmit={handleLogin} className="space-y-4">
                   <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    <label htmlFor="login-user" className="mb-1 block text-xs font-semibold text-slate-700">
                       Select User
                     </label>
                     <select
-                      value={validSelectedAdminId}
+                      id="login-user" value={validSelectedAdminId}
                       onChange={(e) => {
                         setSelectedAdminId(e.target.value);
+                        setPinInput('');
+                        setNeedsSetup(false);
+                        setNewPassword('');
+                        setConfirmation('');
                         setError('');
                       }}
                       className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600"
                     >
-                      {accessConfig.admins.map((a) => (
+                      {accessConfig.admins.filter((a) => !a.inactive).map((a) => (
                         <option key={a.id} value={a.id}>
                           {a.name} ({roleDisplay(a.role)})
                         </option>
@@ -420,13 +470,15 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    <label htmlFor="login-password" className="mb-1 block text-xs font-semibold text-slate-700">
                       Password / PIN
                     </label>
                     <div className="relative">
                       <KeyRound className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
                       <input
                         type="password"
+                        id="login-password" autoComplete="current-password"
+                        aria-invalid={!!error} aria-describedby={error ? 'login-error' : undefined}
                         value={pinInput}
                         onChange={(e) => {
                           setPinInput(e.target.value);
@@ -434,11 +486,28 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                         }}
                         placeholder="Enter password / PIN"
                         className="min-h-[42px] w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600"
-                        autoFocus
                       />
                     </div>
-                    {error && <p className="mt-1.5 text-xs font-medium text-red-600">{error}</p>}
+                    {error && <p id="login-error" role="alert" className="mt-1.5 text-xs font-medium text-red-600">{error}</p>}
                   </div>
+                  {needsSetup && (
+                    <fieldset className="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+                      <legend className="text-sm font-semibold text-emerald-950">Set your private password</legend>
+                      <p role="status" className="text-xs text-emerald-950">Your temporary password is valid. Choose a different password with at least 8 characters before signing in.</p>
+                      <label className="block text-xs font-medium text-slate-800">
+                        New password
+                        <input id="setup-password" type="password" autoComplete="new-password" required minLength={MIN_PASSWORD_LENGTH}
+                          className="mt-1 block min-h-[44px] w-full rounded-md border border-slate-400 bg-white px-3 text-base"
+                          value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+                      </label>
+                      <label className="block text-xs font-medium text-slate-800">
+                        Confirm new password
+                        <input id="setup-confirm" type="password" autoComplete="new-password" required minLength={MIN_PASSWORD_LENGTH}
+                          className="mt-1 block min-h-[44px] w-full rounded-md border border-slate-400 bg-white px-3 text-base"
+                          value={confirmation} onChange={(e) => setConfirmation(e.target.value)} />
+                      </label>
+                    </fieldset>
+                  )}
                   <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
                     Need edit access to <strong>{teamName}</strong>? Switch to{' '}
                     <strong>Request Edit Access</strong> above. Once {approverLabel} approves your
@@ -457,7 +526,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                       disabled={busy}
                       className="min-h-[42px] rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
                     >
-                      {busy ? 'Signing in...' : 'Sign In'}
+                      {busy ? 'Signing in...' : needsSetup ? 'Save password and sign in' : 'Sign In'}
                     </button>
                   </div>
                 </form>
@@ -495,7 +564,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-slate-700">
-                        Desired Password / PIN (min 4 chars)
+                        Desired Password / PIN (min 8 chars)
                       </label>
                       <input
                         type="password"
@@ -766,7 +835,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
                                 <span className="text-xs font-semibold text-slate-800">
-                                  {a.name}
+                                  {a.name}{a.inactive ? ' (inactive)' : ''}
                                 </span>
                                 <span
                                   className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
@@ -789,7 +858,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                                     }}
                                     className="min-h-[30px] rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
                                   >
-                                    {isResetting ? 'Cancel' : 'Reset Password'}
+                                    {isResetting ? 'Cancel' : a.inactive ? 'Reactivate with new password' : 'Reset Password'}
                                   </button>
                                 )}
                                 <button
@@ -813,7 +882,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                                   type="password"
                                   value={resetPinValue}
                                   onChange={(e) => setResetPinValue(e.target.value)}
-                                  placeholder="New password (min 4 chars)"
+                                  placeholder="New password (min 8 chars)"
                                   className="min-h-[32px] flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                                 />
                                 <button
@@ -877,7 +946,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                             setNewPin(e.target.value);
                             setAdminError('');
                           }}
-                          placeholder="Password (min 4 chars)"
+                          placeholder="Password (min 8 chars)"
                           className={`min-h-[38px] rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono focus:border-emerald-600 focus:outline-none ${
                             selectedGrantKey === '__manual__' ? 'w-36' : 'flex-1'
                           }`}

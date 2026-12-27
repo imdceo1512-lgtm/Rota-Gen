@@ -1,5 +1,5 @@
-import { bindings, defineConfig } from "cf/config";
-import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+import { bindings, defineConfig, exports as workerExports } from "cf/config";
+import * as entrypoint from "./src/edge.ts" with { type: "cf-worker" };
 
 export default defineConfig({
 	worker: {
@@ -7,6 +7,9 @@ export default defineConfig({
 		compatibilityDate: "2026-12-17",
 		compatibilityFlags: ["nodejs_compat"],
 		entrypoint,
+		exports: {
+			RotaService: workerExports.durableObject({ storage: "sqlite" }),
+		},
 		observability: {
 			enabled: true,
 			logs: { enabled: true },
@@ -19,6 +22,7 @@ export default defineConfig({
 				name: "rota-gen-db",
 			}),
 			SESSION_SECRET: bindings.secret(),
+			INITIAL_ADMIN_PASSWORD: bindings.secret(),
 			ALLOWED_ORIGIN: bindings.text("https://imdceo1512-lgtm.github.io"),
 		},
 	},

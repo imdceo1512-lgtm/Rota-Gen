@@ -91,7 +91,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     deferredWeekendPendingCO[m.id] = 0;
     const prev = carryOver?.[m.id];
     counters[m.id] = {
-      weekendDays: (prev?.weekendBlocks ?? 0) * 2,
+      weekendDays: prev?.weekendShifts ?? (prev?.weekendBlocks ?? 0) * 2,
       weekendBlocks: prev?.weekendBlocks ?? 0,
       slmSla: prev?.slmSla ?? 0,
       imlIal: prev?.imlIal ?? 0,
@@ -124,7 +124,9 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
 
   const memberById = new Map(roster.map((m) => [m.id, m]));
 
-  for (const req of leaveRequests) {
+  const orderedRequests = [...leaveRequests].sort((a,b) =>
+    Number(a.type === 'Mixed (Auto)') - Number(b.type === 'Mixed (Auto)'));
+  for (const req of orderedRequests) {
     if (!grid[req.memberId]) continue;
     const member = memberById.get(req.memberId);
     const sortedDates = [...req.dates].sort();
@@ -150,6 +152,14 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         continue;
       }
 
+      const needsCredit = req.type === 'Redeem Pending CO' ||
+        (req.type === 'Holiday Off (H)' && req.holidayRefDate && req.holidayRefDate !== iso);
+      if (needsCredit && (availablePCO.get(req.memberId) ?? 0) < 1) {
+        requestedAnyDates.delete(leaveKey(req.memberId, iso));
+        warnings.push({dateIso: iso, severity: 'error',
+          message: (member?.name ?? req.memberId) + ' has no remaining pending CO for ' + iso + '. Leave was not applied.'});
+        continue;
+      }
       if (req.type === 'Mixed (Auto)') {
         const k = leaveKey(req.memberId, iso);
         mixedAutoWeekdays.add(k);

@@ -94,7 +94,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
     <div className="space-y-4">
       {/* Month selector bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
-        <div className="flex items-center gap-2.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-1.5 py-1">
             <button
               type="button"
@@ -141,7 +141,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
             </button>
           </div>
           <span
-            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+            className={`inline-flex max-w-full min-w-0 items-center gap-1 [overflow-wrap:anywhere] rounded-xl border px-2.5 py-0.5 text-[11px] font-semibold ${
               isPublished
                 ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                 : hasGenerated
@@ -151,7 +151,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
           >
             {isPublished ? (
               <>
-                <Lock className="h-3 w-3" /> Published{publishedBy ? ` · ${publishedBy}` : ''}
+                <Lock className="h-3 w-3 shrink-0" /> <span className="min-w-0">Published{publishedBy ? ` · ${publishedBy}` : ''}</span>
               </>
             ) : hasGenerated ? (
               'Draft (Not Published)'
@@ -298,7 +298,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
           </div>
           <div className="divide-y divide-slate-100 p-3">
             {pendingCOMembers.length === 0 ? (
-              <p className="py-4 text-center text-xs text-slate-400">
+              <p className="py-4 text-center text-xs text-slate-600">
                 No pending comp-offs currently.
               </p>
             ) : (
@@ -349,7 +349,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
                 </span>
                 <div className="flex flex-1 flex-wrap justify-end gap-1">
                   {(holidays[loc]?.length ?? 0) === 0 ? (
-                    <span className="text-[11px] text-slate-400 italic">None</span>
+                    <span className="text-[11px] text-slate-600 italic">None</span>
                   ) : (
                     (holidays[loc] ?? []).map((iso) => (
                       <span
@@ -384,8 +384,8 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
             leaveRequests.filter(
               (r) => r.type === 'CL' || r.type === 'FL' || r.type === 'SL'
             ).length === 0 ? (
-              <p className="py-4 text-center text-xs text-slate-400">
-                No leaves scheduled this month.
+              <p className="py-4 text-center text-xs text-slate-600">
+                No leave scheduled this month.
               </p>
             ) : (
               leaveEntries.map(({ member, items }) => (

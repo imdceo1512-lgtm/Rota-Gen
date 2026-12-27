@@ -190,7 +190,7 @@ export const RotaRulesPanel: React.FC = () => {
               <strong>Final Publish</strong> to lock regeneration, and use explicit{' '}
               <strong>Manual Edit</strong> mode for ad-hoc cell changes (without unpublishing). On
               emergencies requiring full input edits or re-generation,{' '}
-              <strong>Force Unpublish (Emergency)</strong> unlocks a Published rota back to Draft
+              <strong>Return to draft</strong> unlocks a Published rota back to Draft
               after Password / PIN verification and a logged reason. Viewers see only the Rota, Pending CO,
               Holidays, Leave list, and these rules.
             </li>

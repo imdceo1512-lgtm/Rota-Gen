@@ -1,4 +1,4 @@
-import { HolidayMap, Location, Role, ShiftCode, TeamConfig, TeamMember } from './types';
+import type { HolidayMap, Location, Role, ShiftCode, TeamConfig, TeamMember } from './types';
 
 export const DEFAULT_TEAM_ID = 'db2-oracle';
 export const DEFAULT_LOCATIONS: Location[] = ['Chennai', 'Pune', 'Bangalore'];
@@ -87,7 +87,7 @@ export const SHIFT_STYLES: Record<ShiftCode, ShiftStyle> = {
     cellClass: 'bg-white text-slate-400',
     badgeClass: 'bg-slate-50 text-slate-400 border border-dashed border-slate-200',
     excelBg: 'FFFFFF',
-    excelFg: '94A3B8',
+    excelFg: '475569',
   },
   IM: {
     label: 'IM',
@@ -147,7 +147,7 @@ export const SHIFT_STYLES: Record<ShiftCode, ShiftStyle> = {
   },
   Weekend: {
     label: 'Weekend',
-    description: 'Weekday marker (Weekend worker)',
+    description: 'Weekend duty this week',
     cellClass: 'bg-blue-200/80 text-blue-950 font-medium',
     badgeClass: 'bg-blue-200/80 text-blue-950 border border-blue-300 font-medium',
     excelBg: 'BFDBFE',
@@ -199,7 +199,7 @@ export const SHIFT_STYLES: Record<ShiftCode, ShiftStyle> = {
     cellClass: 'bg-white text-red-600 font-bold ring-1 ring-inset ring-red-500',
     badgeClass: 'bg-white text-red-600 font-bold border border-red-500',
     excelBg: 'FEF2F2',
-    excelFg: 'DC2626',
+    excelFg: '991B1B',
   },
 };
 

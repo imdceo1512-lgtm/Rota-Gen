@@ -72,6 +72,22 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const todayHeaderRef = useRef<HTMLTableCellElement | null>(null);
 
+  React.useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const headers = Array.from(container.querySelectorAll<HTMLElement>('thead tr:first-child th')).slice(0, 3);
+    const measure = () => {
+      const width = headers.reduce((sum, header) => sum +
+        (getComputedStyle(header).position === 'sticky' ? header.getBoundingClientRect().width : 0), 0);
+      container.style.scrollPaddingLeft = width + 'px';
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    headers.forEach(header => observer.observe(header));
+    return () => observer.disconnect();
+  }, []);
+
   const monthSig = `${days[0]?.iso ?? ''}-${days.length}`;
   useEffect(() => {
     const container = scrollContainerRef.current;
@@ -138,7 +154,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
           </button>
         )}
       </div>
-      <div ref={scrollContainerRef} className="rota-scroll overflow-x-auto">
+      <div ref={scrollContainerRef} role="region" aria-label="Rota dates" tabIndex={0} className="rota-scroll overflow-x-auto snap-x snap-proximity focus-visible:outline-2 focus-visible:outline-emerald-700">
         <table className="w-max min-w-full border-collapse text-xs">
           <thead>
             {/* Row 1: Day of Week */}
@@ -173,7 +189,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                         ? `Holiday: ${holCities.join(', ')}`
                         : `${d.dowLabel}, ${d.shortLabel}`
                     }
-                    className={`w-[58px] min-w-[58px] border-b border-r border-slate-700 px-1 py-1 text-center text-[10px] font-semibold uppercase tracking-wide ${
+                    className={`snap-start w-[58px] min-w-[58px] border-b border-r border-slate-700 px-1 py-1 text-center text-[10px] font-semibold uppercase tracking-wide ${
                       isToday
                         ? 'bg-emerald-900 text-emerald-200 ring-2 ring-inset ring-emerald-400'
                         : d.isWeekend
@@ -299,7 +315,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                 <tr key={member.id} className="group hover:bg-slate-50/70">
                   {/* Sticky Left: Member */}
                   <td
-                    className={`sticky left-0 z-20 border-r border-slate-200 px-2.5 sm:px-3 py-1.5 font-semibold text-slate-800 whitespace-nowrap sticky-left-shadow md:shadow-none ${
+                    className={`sticky left-0 z-20 border-r border-slate-200 px-2.5 sm:px-3 py-1.5 font-semibold text-slate-800 max-w-[112px] sm:max-w-[136px] whitespace-normal [overflow-wrap:anywhere] sticky-left-shadow md:shadow-none ${
                       isLead ? 'bg-purple-50' : 'bg-white group-hover:bg-slate-50'
                     }`}
                   >
@@ -443,7 +459,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                             +{s?.pendingCO}
                           </span>
                         ) : (
-                          <span className="text-slate-400">0</span>
+                          <span className="text-slate-600">0</span>
                         )}
                       </td>
                       <td className="lg:sticky lg:right-[58px] lg:z-20 border-r border-slate-200 bg-white px-1 py-1 text-center font-semibold text-emerald-800 group-hover:bg-slate-50">
@@ -460,7 +476,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                           +{s?.pendingCO}
                         </span>
                       ) : (
-                        <span className="text-slate-400">0</span>
+                        <span className="text-slate-600">0</span>
                       )}
                     </td>
                   )}
@@ -509,7 +525,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   </td>
                 );
               })}
-              <td colSpan={6} className="lg:sticky lg:right-0 lg:z-20 border-b border-l border-slate-300 bg-slate-100 px-2 py-1 text-center text-[10px] text-slate-500 lg:sticky-right-shadow">
+              <td colSpan={6} className="lg:sticky lg:right-0 lg:z-20 border-b border-l border-slate-300 bg-slate-100 px-2 py-1 text-center text-[10px] text-slate-600 lg:sticky-right-shadow">
                 Daily Coverage Check
               </td>
             </tr>
@@ -523,7 +539,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
               </td>
               <td
                 colSpan={2}
-                className="md:sticky md:left-[136px] md:z-20 border-b border-r border-slate-300 bg-slate-100 px-2 py-1.5 font-normal text-slate-500 whitespace-nowrap md:sticky-left-shadow"
+                className="md:sticky md:left-[136px] md:z-20 border-b border-r border-slate-300 bg-slate-100 px-2 py-1.5 font-normal text-slate-600 whitespace-nowrap md:sticky-left-shadow"
               >
                 (excl. Lead/NJ)
               </td>
@@ -551,7 +567,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   </td>
                 );
               })}
-              <td colSpan={6} className="lg:sticky lg:right-0 lg:z-20 border-b border-l border-slate-300 bg-slate-100 px-2 py-1 text-center text-[10px] text-slate-500 lg:sticky-right-shadow">
+              <td colSpan={6} className="lg:sticky lg:right-0 lg:z-20 border-b border-l border-slate-300 bg-slate-100 px-2 py-1 text-center text-[10px] text-slate-600 lg:sticky-right-shadow">
                 SME Required / Shift
               </td>
             </tr>
@@ -644,7 +660,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
             <button
               type="button"
               onClick={() => setActiveEditor(null)}
-              className="text-xs font-medium text-slate-400 hover:text-slate-800"
+              className="text-xs font-medium text-slate-600 hover:text-slate-800"
             >
               Close (Esc)
             </button>

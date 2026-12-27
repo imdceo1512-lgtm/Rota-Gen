@@ -169,7 +169,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         <div>
                           <span className="font-semibold text-slate-900">{firstPubBy}</span>
                           {firstPubAt && (
-                            <span className="ml-1 text-[11px] text-slate-400">
+                            <span className="ml-1 text-[11px] text-slate-600">
                               · {new Date(firstPubAt).toLocaleString()}
                             </span>
                           )}
@@ -183,7 +183,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         <div>
                           <span className="font-semibold text-slate-900">{rec.publishedBy}</span>
                           {rec.publishedAt && (
-                            <span className="ml-1 text-[11px] text-slate-400">
+                            <span className="ml-1 text-[11px] text-slate-600">
                               · {new Date(rec.publishedAt).toLocaleString()}
                             </span>
                           )}
@@ -213,12 +213,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         >
                           Open <ArrowRight className="h-3 w-3" />
                         </button>
-                        {!isCurrent && (
+                        {!isCurrent && !rec.isPublished && (
                           <button
                             type="button"
                             onClick={() => onDeleteMonth(rec.monthKey)}
                             className="rounded-md p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                            title="Delete saved month"
+                            aria-label={`Delete draft for ${rec.monthKey}`} title="Delete saved draft"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -331,11 +331,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 Publish &amp; Edit Audit Log ({filteredAudits.length})
               </h3>
               <p className="text-[11px] text-slate-500">
-                Tracks who published and every change from first publish onward (visible to Admin/Editors only)
+                The latest 300 team events are visible to admins and editors. Open an entry to see what changed.
               </p>
             </div>
           </div>
-          <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-[11px]">
+          <div className="inline-flex max-w-full flex-wrap rounded-lg border border-slate-300 bg-white p-0.5 text-[11px]">
             <button
               type="button"
               onClick={() => setAuditFilter('all')}
@@ -403,23 +403,21 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         SINCE 1ST PUBLISH
                       </span>
                     )}
-                    <span className="text-slate-800 font-medium">{entry.action}</span>
+                    <span className="break-words text-slate-800 font-medium [overflow-wrap:anywhere]">{entry.action}</span>
                   </div>
-                  <span className="text-[11px] text-slate-400">
+                  <span className="text-[11px] text-slate-600">
                     {new Date(entry.timestamp).toLocaleString()}
                   </span>
                 </div>
                 {entry.details && entry.details.length > 0 && (
-                  <div className="flex flex-wrap gap-1 pl-1">
-                    {entry.details.map((d, idx) => (
-                      <span
-                        key={idx}
-                        className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-mono text-slate-700"
-                      >
-                        {d}
-                      </span>
-                    ))}
-                  </div>
+                  <details className="min-w-0 text-xs text-slate-700">
+                    <summary className="cursor-pointer py-1 font-semibold text-emerald-800">View details ({entry.details.length})</summary>
+                    <ul className="space-y-1 rounded-md bg-slate-50 p-2">
+                      {entry.details.map((d, idx) => (
+                        <li key={idx} className="[overflow-wrap:anywhere]">{d}</li>
+                      ))}
+                    </ul>
+                  </details>
                 )}
               </div>
             ))

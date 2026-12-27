@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { build } from "esbuild";
-import { Miniflare } from "miniflare";
+import { createTestWorker } from './create-test-worker.mjs';
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,7 @@ const outFile = join(tempDir, "worker.mjs");
 
 try {
 	await build({
-		entryPoints: ["src/index.ts"],
+		entryPoints: ["src/edge.ts"],
 		outfile: outFile,
 		bundle: true,
 		format: "esm",
@@ -21,14 +21,16 @@ try {
 	// ------------------------------------------------------------
 	// SUITE A: Fresh Multi-Team Worker + D1 Runtime Verification
 	// ------------------------------------------------------------
-	const mf = new Miniflare({
+	const initialPassword = crypto.randomUUID();
+	const mf = createTestWorker({
 		modules: true,
 		modulesRoot: tempDir,
 		scriptPath: outFile,
-		compatibilityDate: "2026-08-06",
+		compatibilityDate: "2026-12-17",
 		compatibilityFlags: ["nodejs_compat"],
 		d1Databases: { DB: "rota-gen-test-db" },
 		bindings: {
+			INITIAL_ADMIN_PASSWORD: initialPassword,
 			SESSION_SECRET: "test-only-hmac-secret-32-bytes-minimum",
 			ALLOWED_ORIGIN: "https://imdceo1512-lgtm.github.io",
 		},
@@ -54,7 +56,10 @@ try {
 	assert.equal(health.headers.get("Access-Control-Allow-Origin"), "https://imdceo1512-lgtm.github.io");
 
 	// 2. Bootstrap initial roster + published Dec 2026 + draft Jan 2027 into default team (db2-oracle)
+	const provision = await api(mf, "/api/auth/login", { method: "POST", body: {name:"Sandeep", pin:initialPassword} });
+	assert.equal(provision.status, 200);
 	const boot = await api(mf, "/api/bootstrap", {
+		token: provision.data.token,
 		method: "POST",
 		body: {
 			roster: [
@@ -106,7 +111,7 @@ try {
 	// 4. Hari requests edit access for db2-oracle
 	const reqRes = await api(mf, "/api/access/request", {
 		method: "POST",
-		body: { teamId: "db2-oracle", memberId: "m-6", name: "Hari", desiredPin: "hari1234", reason: "Jan updates" },
+		body: { teamId: "db2-oracle", memberId: "m-6", name: "Hari", desiredPin: "hari1234-fixture", reason: "Jan updates" },
 	});
 	assert.equal(reqRes.status, 201);
 	assert.ok(reqRes.data.id);
@@ -114,7 +119,7 @@ try {
 	// 5. Sandeep signs in (Super Admin) & approves Hari for db2-oracle
 	const sandeepLogin = await api(mf, "/api/auth/login", {
 		method: "POST",
-		body: { name: "Sandeep", pin: "2026" },
+		body: { name: "Sandeep", pin: initialPassword },
 	});
 	assert.equal(sandeepLogin.status, 200);
 	assert.equal(sandeepLogin.data.user.role, "super_admin");
@@ -130,7 +135,7 @@ try {
 	// 6. Hari signs in with chosen password & sees both Dec and Jan draft
 	const hariLogin = await api(mf, "/api/auth/login", {
 		method: "POST",
-		body: { name: "Hari", teamId: "db2-oracle", pin: "hari1234" },
+		body: { name: "Hari", teamId: "db2-oracle", pin: "hari1234-fixture" },
 	});
 	assert.equal(hariLogin.status, 200);
 	assert.equal(hariLogin.data.user.role, "editor");
@@ -143,7 +148,7 @@ try {
 	const forbiddenGrant = await api(mf, "/api/access/grant", {
 		method: "POST",
 		token: hariToken,
-		body: { teamId: "db2-oracle", name: "Vaibhav", pin: "vaibhav123" },
+		body: { teamId: "db2-oracle", name: "Vaibhav", pin: "vaibhav123-fixture" },
 	});
 	assert.equal(forbiddenGrant.status, 403);
 
@@ -158,13 +163,13 @@ try {
 	const pwdRes = await api(mf, "/api/access/password", {
 		method: "POST",
 		token: hariToken,
-		body: { currentPin: "hari1234", nextPin: "hari5678" },
+		body: { currentPin: "hari1234-fixture", nextPin: "hari5678-fixture" },
 	});
 	assert.equal(pwdRes.status, 200);
 
 	const relogin = await api(mf, "/api/auth/login", {
 		method: "POST",
-		body: { name: "Hari", teamId: "db2-oracle", pin: "hari5678" },
+		body: { name: "Hari", teamId: "db2-oracle", pin: "hari5678-fixture" },
 	});
 	assert.equal(relogin.status, 200);
 
@@ -179,7 +184,7 @@ try {
 			defaultWeekendMode: "normal",
 			defaultStandby: false,
 			adminName: "Karthik",
-			adminPin: "karthik123",
+			adminPin: "karthik123-fixture",
 		},
 	});
 	assert.equal(createTeam.status, 201);
@@ -187,7 +192,7 @@ try {
 
 	const karthikLogin = await api(mf, "/api/auth/login", {
 		method: "POST",
-		body: { name: "Karthik", teamId: "middleware-ops", pin: "karthik123" },
+		body: { name: "Karthik", teamId: "middleware-ops", pin: "karthik123-fixture" },
 	});
 	assert.equal(karthikLogin.status, 200);
 	assert.equal(karthikLogin.data.user.role, "admin");
@@ -206,6 +211,7 @@ try {
 				monthIndex: 0,
 				isPublished: false,
 				hasGenerated: true,
+				holidays: {}, weekends: [], leaveRequests: [], metadata: null,
 				grid: {},
 			},
 		},
@@ -258,11 +264,11 @@ try {
 	// ------------------------------------------------------------
 	// SUITE B: Zero-Data-Loss Legacy Single-Team v1 -> v2 Migration
 	// ------------------------------------------------------------
-	const mfMig = new Miniflare({
+	const mfMig = createTestWorker({
 		modules: true,
 		modulesRoot: tempDir,
 		scriptPath: outFile,
-		compatibilityDate: "2026-08-06",
+		compatibilityDate: "2026-12-17",
 		compatibilityFlags: ["nodejs_compat"],
 		d1Databases: { DB: "rota-gen-mig-db" },
 		bindings: {

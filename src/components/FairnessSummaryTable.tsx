@@ -165,7 +165,7 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
                 }`}
                 title="Combine This Month + Previous Saved Months"
               >
-                Cumulative (with Prev Month)
+                All earlier months + this month
               </button>
             </div>
           )}

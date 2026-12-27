@@ -1,3 +1,4 @@
+import { requestedCredits } from '../utils/validateBackup';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Calendar,
@@ -229,31 +230,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     : roster[0]?.id ?? '';
 
   const selectedMemberStat = stats.find((s) => s.memberId === validLeaveMemberId);
-  const rawPendingCO = selectedMemberStat?.pendingCO ?? 0;
-  // Only subtract un-applied queued Redeem Pending CO weekday dates (not weekends/holidays, and not dates already redeemed in grid!)
-  const memberObj = roster.find((m) => m.id === validLeaveMemberId);
-  const queuedRedeemCount = leaveRequests
-    .filter(
-      (r) =>
-        r.memberId === validLeaveMemberId &&
-        (r.type === 'Redeem Pending CO' ||
-          (r.type === 'Holiday Off (H)' && Boolean(r.holidayRefDate)))
-    )
-    .reduce((sum, r) => {
-      let unapplied = 0;
-      for (const iso of r.dates) {
-        const dt = new Date(`${iso}T00:00:00`);
-        const dow = dt.getDay();
-        if (dow === 0 || dow === 6) continue;
-        if (memberObj && holidays[memberObj.location]?.includes(iso)) continue;
-        const alreadyCounted =
-          (grid[validLeaveMemberId]?.[iso] === 'CO' ||
-            grid[validLeaveMemberId]?.[iso] === 'H') &&
-          Boolean(redeemedCOCells?.[validLeaveMemberId]?.[iso]);
-        if (!alreadyCounted) unapplied++;
-      }
-      return sum + unapplied;
-    }, 0);
+  const rawPendingCO = selectedMemberStat?.carryOverPendingCO ?? 0;
+  const memberObj = roster.find(m => m.id === validLeaveMemberId);
+  const otherRequests = leaveRequests.filter(r => r.id !== editingLeaveId);
+  const queuedRedeemCount = memberObj ? requestedCredits(otherRequests, memberObj, holidays).length : 0;
   const selectedPendingCO = Math.max(0, rawPendingCO - queuedRedeemCount);
 
   const inputsLocked = isPublished || isEditMode;
@@ -309,6 +289,20 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     if (inputsLocked) return;
     if (!validLeaveMemberId) return;
 
+    if (!memberObj) return;
+    const requested = editingCustomDates ?? (leaveStart ? expandDateRange(leaveStart, leaveEnd || leaveStart) : []);
+    const conflict = requested.find(day => otherRequests.some(r =>
+      r.memberId === memberObj.id && r.dates.includes(day)));
+    if (conflict) {
+      window.alert(memberObj.name + ' already has leave on ' + conflict + '. Edit the existing request.');
+      return;
+    }
+    const datesToCharge = requestedCredits([{id:'preview',memberId:memberObj.id,type:leaveType,
+      dates:requested,holidayRefDate}], memberObj, holidays);
+    if (datesToCharge.length > selectedPendingCO) {
+      window.alert(memberObj.name + ' has ' + selectedPendingCO + ' available opening CO credits. Review ' + datesToCharge.join(', ')+'.');
+      return;
+    }
     if (editingLeaveId) {
       const dates = editingCustomDates
         ? editingCustomDates
@@ -461,12 +455,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         </div>
 
         {/* Action Buttons */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {/* Status Badge */}
           {hasGenerated && (
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
               <span
-                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide ${
+                className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide ${
                   isPublished
                     ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                     : 'border-amber-300 bg-amber-50 text-amber-800'
@@ -481,7 +475,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               >
                 {isPublished ? (
                   <>
-                    <Lock className="h-3 w-3" /> Published{publishedBy ? ` · ${publishedBy}` : ''}
+                    <Lock className="h-3 w-3 shrink-0" />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">Published{publishedBy ? ` · ${publishedBy}` : ''}</span>
                   </>
                 ) : (
                   'Draft'
@@ -523,7 +518,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 title="Generate or regenerate draft rota"
               >
                 <Sparkles className="h-4 w-4" />
-                {hasGenerated ? 'Re-Generate Draft' : 'Generate Rota'}
+                {hasGenerated ? 'Regenerate draft' : 'Generate Rota'}
               </button>
 
               {hasGenerated && (
@@ -593,7 +588,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               title="Emergency unlock: revert Final Publish back to Draft to edit holidays, leaves, weekends, or re-generate"
             >
               <Unlock className="h-3.5 w-3.5" />
-              Force Unpublish (Emergency)
+              Return to draft
             </button>
           )}
 
@@ -923,7 +918,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   }`}
                 >
                   <span>
-                    {selectedMemberStat?.name ?? 'Member'} Pending CO:{' '}
+                    {selectedMemberStat?.name ?? 'Member'} Opening CO available:{' '}
                     <strong>{selectedPendingCO > 0 ? `+${selectedPendingCO}` : '0'}</strong>
                     {leaveType === 'Mixed (Auto)' ? (
                       <span className="ml-1 text-slate-600">

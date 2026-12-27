@@ -1,3 +1,4 @@
+import { meetsPasswordMinimum } from '../utils/passwordPolicy';
 import React, { useEffect, useState } from 'react';
 import {
   Building2,
@@ -132,8 +133,8 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
       setError('Enter at least one city/location.');
       return;
     }
-    if (adminName.trim() && adminPin.trim().length < 4) {
-      setError('Team Admin password must be at least 4 characters.');
+    if (adminName.trim() && !meetsPasswordMinimum(adminPin.trim())) {
+      setError('Team Admin password must be at least 8 characters.');
       return;
     }
     setBusy(true);
@@ -208,7 +209,7 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
 
   const teamEditorsForAssign =
     assignTeamId === activeTeamId
-      ? activeTeamUsers.filter((u) => u.role !== 'super_admin' && u.teamId === assignTeamId)
+      ? activeTeamUsers.filter((u) => !u.inactive && u.role !== 'super_admin' && u.teamId === assignTeamId)
       : [];
 
   const existingUserNamesLower = new Set(
@@ -252,8 +253,8 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
     } else if (resolvedAssignOption.startsWith('member:')) {
       const mId = resolvedAssignOption.slice(7);
       const picked = rosterCandidatesForAssign.find((m) => m.id === mId);
-      if (!picked || assignNewPin.trim().length < 4) {
-        setError('Enter a Password / PIN (min 4 chars) for this Team Admin account.');
+      if (!picked || !meetsPasswordMinimum(assignNewPin.trim())) {
+        setError('Enter a Password / PIN (min 8 chars) for this Team Admin account.');
         return;
       }
       payload = {
@@ -262,8 +263,8 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
         memberId: picked.id,
       };
     } else {
-      if (assignNewName.trim().length < 2 || assignNewPin.trim().length < 4) {
-        setError('Enter Team Admin name and Password / PIN (min 4 chars).');
+      if (assignNewName.trim().length < 2 || !meetsPasswordMinimum(assignNewPin.trim())) {
+        setError('Enter Team Admin name and Password / PIN (min 8 chars).');
         return;
       }
       const matchedRoster =
@@ -644,7 +645,7 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                                   setAssignNewPin(e.target.value);
                                   setError('');
                                 }}
-                                placeholder="Password / PIN (min 4 chars)"
+                                placeholder="Password / PIN (min 8 chars)"
                                 className="flex-1 min-w-[160px] rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-mono"
                               />
                             )}
@@ -733,7 +734,7 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                   type="password"
                   value={adminPin}
                   onChange={(e) => setAdminPin(e.target.value)}
-                  placeholder="Min 4 chars"
+                  placeholder="Min 8 chars"
                   className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 />
               </div>

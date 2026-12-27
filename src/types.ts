@@ -277,6 +277,7 @@ export interface AuditEntry {
 }
 
 export interface AdminUser {
+  inactive?: boolean;
   id: string;
   teamId?: string;
   name: string;

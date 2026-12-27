@@ -1,4 +1,11 @@
+import { changes, monthChanges, rosterChanges } from "./editHistory";
+import { meetsPasswordMinimum } from '../../src/utils/passwordPolicy';
 import { env } from "cloudflare:workers";
+import { scryptSync } from "node:crypto";
+import { validateMonth, validateCredits, validateBackup, RotaValidationError } from "../../src/utils/validateBackup";
+import type { MonthRecord, TeamMember } from "../../src/types";
+import { computeDayCoverage } from "../../src/engine/stats";
+import { getExtendedMonthDays } from "../../src/utils/dateUtils";
 
 type AdminRole = "super_admin" | "admin" | "editor";
 
@@ -134,31 +141,32 @@ interface RosterMemberPayload {
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const ALLOWED_ROSTER_ROLES = new Set(["Lead", "SME", "Mid", "Junior", "Sub Junior", "New Joinee"]);
 const initializedDbs = new WeakSet<object>();
-const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
-
-function checkRateLimit(bucketKey: string, maxCount: number, windowMs: number): boolean {
+// Keep counters shared across Worker instances. Expire old buckets without retaining IP addresses.
+async function checkRateLimit(bucketKey: string, maxCount: number, windowMs: number): Promise<boolean> {
 	const now = Date.now();
-	const entry = rateLimitBuckets.get(bucketKey);
-	if (!entry || now > entry.resetAt) {
-		rateLimitBuckets.set(bucketKey, { count: 1, resetAt: now + windowMs });
-		if (rateLimitBuckets.size > 500) {
-			for (const [k, v] of rateLimitBuckets.entries()) {
-				if (now > v.resetAt) rateLimitBuckets.delete(k);
-			}
-		}
-		return true;
-	}
-	if (entry.count >= maxCount) return false;
-	entry.count += 1;
-	return true;
+	const key = "limit:" + bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256",
+		new TextEncoder().encode(bucketKey + ":" + Math.floor(now / windowMs)))));
+	const [, result] = await env.DB.batch([
+		env.DB.prepare("DELETE FROM rota_app_meta WHERE key LIKE 'limit:%' AND updated_at < ?")
+			.bind(new Date(now - 10 * 60 * 1000).toISOString()),
+		env.DB.prepare("INSERT INTO rota_app_meta (key, value, updated_at) VALUES (?, '1', ?) ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1 RETURNING value")
+			.bind(key, new Date(now).toISOString()),
+	]);
+	return Number((result.results[0] as { value: string })?.value) <= maxCount;
 }
 
 function getClientIp(request: Request): string {
-	return (
-		request.headers.get("CF-Connecting-IP") ||
-		request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ||
-		"unknown"
-	);
+	return request.headers.get("CF-Connecting-IP") || "unknown";
+}
+
+class ClientError extends Error {
+	constructor(message: string, readonly status = 400) { super(message); }
+}
+
+async function readBody(request: Request) {
+	const input: unknown = await request.json().catch(() => { throw new ClientError("Invalid JSON body."); });
+	if (!input || typeof input !== "object" || Array.isArray(input)) throw new ClientError("Expected a JSON object.");
+	return input;
 }
 
 function currentMonthIso(): string {
@@ -196,6 +204,7 @@ function jsonResponse(
 		headers: {
 			"Content-Type": "application/json; charset=utf-8",
 			"Cache-Control": "no-store",
+			"X-Content-Type-Options": "nosniff",
 			...buildCorsHeaders(request, allowedOrigin),
 		},
 	});
@@ -250,16 +259,29 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
 	);
 }
 
+// The hosted runtime caps PBKDF2 at 100,000 iterations. Use the OWASP 16 MiB
+// scrypt profile with a separate server pepper and a fresh salt per credential.
+const SCRYPT_OPTIONS = { N: 16_384, r: 8, p: 5 } as const;
+const PASSWORD_FORMAT = `scrypt:${SCRYPT_OPTIONS.N}:${SCRYPT_OPTIONS.r}:${SCRYPT_OPTIONS.p}:`;
+const TEMPORARY = "enroll:";
+
+async function derivePassword(pin: string, secret: string, salt: Uint8Array): Promise<Uint8Array> {
+	const peppered = await crypto.subtle.sign("HMAC", await importHmacKey(secret), new TextEncoder().encode(pin));
+	return new Uint8Array(scryptSync(new Uint8Array(peppered), salt, 32, SCRYPT_OPTIONS));
+}
+
 async function hashPin(pin: string, secret: string): Promise<string> {
-	const saltBytes = new Uint8Array(16);
-	crypto.getRandomValues(saltBytes);
-	const salt = bytesToHex(saltBytes);
-	const key = await importHmacKey(secret);
-	const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${salt}:${pin}`));
-	return `${salt}:${bytesToHex(new Uint8Array(sig))}`;
+	const salt = crypto.getRandomValues(new Uint8Array(16));
+	return PASSWORD_FORMAT + bytesToHex(salt) + ":" + bytesToHex(await derivePassword(pin, secret, salt));
 }
 
 async function verifyPin(pin: string, storedHash: string, secret: string): Promise<boolean> {
+	if (storedHash.startsWith(PASSWORD_FORMAT)) {
+		const [salt, digest] = storedHash.slice(PASSWORD_FORMAT.length).split(":");
+		if (salt?.length !== 32 || digest?.length !== 64) return false;
+		return crypto.subtle.timingSafeEqual(await derivePassword(pin, secret, hexToBytes(salt)), hexToBytes(digest));
+	}
+	// Legacy records are upgraded on successful authentication.
 	const idx = storedHash.indexOf(":");
 	if (idx <= 0) return false;
 	const salt = storedHash.slice(0, idx);
@@ -510,7 +532,7 @@ async function ensureSchemaAndAdmin(db: D1Database, secret: string): Promise<voi
 				),
 				db
 					.prepare(
-						"INSERT INTO rota_users (id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at) SELECT id, CASE WHEN id = 'admin-sandeep' OR lower(name) = 'sandeep' THEN NULL ELSE ? END, name, pin_hash, CASE WHEN id = 'admin-sandeep' OR lower(name) = 'sandeep' THEN 'super_admin' ELSE role END, member_id, approved_by, approved_at, created_at FROM rota_users_v1_legacy"
+						"INSERT INTO rota_users (id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at) SELECT id, CASE WHEN id = 'admin-sandeep' AND role = 'admin' THEN NULL ELSE ? END, name, pin_hash, CASE WHEN id = 'admin-sandeep' AND role = 'admin' THEN 'super_admin' ELSE role END, member_id, approved_by, approved_at, created_at FROM rota_users_v1_legacy"
 					)
 					.bind(DEFAULT_TEAM_ID),
 				db.prepare("DROP TABLE rota_users_v1_legacy"),
@@ -583,27 +605,20 @@ async function ensureSchemaAndAdmin(db: D1Database, secret: string): Promise<voi
 			.run();
 	}
 
-	const existingSuper = await db
-		.prepare("SELECT id FROM rota_users WHERE role = 'super_admin' LIMIT 1")
-		.first<{ id: string }>();
-
-	if (!existingSuper) {
-		const sandeepUser = await db
-			.prepare("SELECT id FROM rota_users WHERE id = 'admin-sandeep' OR lower(name) = 'sandeep' LIMIT 1")
-			.first<{ id: string }>();
-		if (sandeepUser) {
-			await db
-				.prepare("UPDATE rota_users SET role = 'super_admin', team_id = NULL WHERE id = ?")
-				.bind(sandeepUser.id)
-				.run();
+	const existingSuper = await db.prepare("SELECT id, pin_hash FROM rota_users WHERE role = 'super_admin' LIMIT 1")
+		.first<{id: string; pin_hash: string}>();
+	// Only a private deployment binding can enroll a new administrator. During migration,
+	// supplying the binding explicitly rotates a legacy privileged password once.
+	const initial = env.INITIAL_ADMIN_PASSWORD?.trim();
+	if (initial && meetsPasswordMinimum(initial) && !existingSuper?.pin_hash.startsWith(PASSWORD_FORMAT)
+		&& !existingSuper?.pin_hash.startsWith(TEMPORARY)) {
+		const hash = await hashPin(initial, secret);
+		if (existingSuper) {
+			await db.prepare("UPDATE rota_users SET pin_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ? AND pin_hash = ?")
+				.bind(TEMPORARY + hash, existingSuper.id, existingSuper.pin_hash).run();
 		} else {
-			const defaultPinHash = await hashPin("2026", secret);
-			await db
-				.prepare(
-					"INSERT OR IGNORE INTO rota_users (id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at) VALUES (?, NULL, ?, ?, 'super_admin', 'm-3', 'System', ?, ?)"
-				)
-				.bind("admin-sandeep", "Sandeep", defaultPinHash, nowIso, nowIso)
-				.run();
+			await db.prepare("INSERT OR IGNORE INTO rota_users (id, team_id, name, pin_hash, role, member_id, approved_by, approved_at, created_at) VALUES (?, NULL, ?, ?, 'super_admin', 'm-3', 'System', ?, ?)")
+				.bind("admin-sandeep", "Sandeep", hash, nowIso, nowIso).run();
 		}
 	}
 	initializedDbs.add(db);
@@ -617,6 +632,7 @@ async function resolveTeam(db: D1Database, requestedSlugOrId: string | null | un
 			.bind(raw, raw)
 			.first<StoredTeamRow>();
 		if (match) return match;
+		throw new ClientError("Team not found. Check the team link.", 404);
 	}
 	const fallback = await db
 		.prepare("SELECT * FROM rota_teams ORDER BY is_default DESC, sort_order ASC, created_at ASC LIMIT 1")
@@ -666,7 +682,7 @@ async function getAuthenticatedUser(
 		)
 		.bind(payload.sub)
 		.first<StoredUserRow>();
-	if (!row) return null;
+	if (!row || row.pin_hash === "!inactive" || (row.role === "super_admin" && !row.pin_hash.startsWith(PASSWORD_FORMAT))) return null;
 	const tokenVer = payload.ver ?? 1;
 	const currentVer = row.token_version ?? 1;
 	if (tokenVer !== currentVer) return null;
@@ -684,11 +700,13 @@ function buildAuditInsert(
 		category?: string;
 		isPostPublish?: boolean;
 		details?: string[];
+		onlyAfterChange?: boolean;
 	}
 ): D1PreparedStatement {
 	return db
 		.prepare(
-			"INSERT INTO rota_audit_log (id, team_id, timestamp, actor, actor_role, month_key, action, category, is_post_publish, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+			"INSERT INTO rota_audit_log (id, team_id, timestamp, actor, actor_role, month_key, action, category, is_post_publish, details) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" +
+				(opts.onlyAfterChange ? " WHERE changes() = 1" : "")
 		)
 		.bind(
 			`au-${crypto.randomUUID()}`,
@@ -746,7 +764,7 @@ async function buildStatePayload(
 			.all<{ team_id: string; cnt: number }>(),
 		db
 			.prepare(
-				"SELECT team_id, name FROM rota_users WHERE role IN ('admin', 'super_admin') ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, name ASC"
+				"SELECT team_id, name FROM rota_users WHERE pin_hash != '!inactive' AND role IN ('admin', 'super_admin') ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, name ASC"
 			)
 			.all<{ team_id: string | null; name: string }>(),
 		db
@@ -773,16 +791,18 @@ async function buildStatePayload(
 					.all<StoredMonthRow>(),
 		db
 			.prepare(
-				"SELECT id, team_id, name, role, member_id, approved_by, approved_at, created_at FROM rota_users WHERE role = 'super_admin' OR team_id = ? ORDER BY CASE WHEN role = 'super_admin' THEN 0 WHEN role = 'admin' THEN 1 ELSE 2 END, name ASC"
+				"SELECT id, team_id, name, role, member_id, approved_by, approved_at, created_at, pin_hash = '!inactive' AS inactive FROM rota_users WHERE role = 'super_admin' OR team_id = ? ORDER BY CASE WHEN role = 'super_admin' THEN 0 WHEN role = 'admin' THEN 1 ELSE 2 END, name ASC"
 			)
 			.bind(teamId)
-			.all<Omit<StoredUserRow, "pin_hash">>(),
-		db
-			.prepare(
-				"SELECT id, team_id, member_id, name, reason, status, requested_at, reviewed_by, reviewed_at FROM rota_access_requests WHERE team_id = ? ORDER BY requested_at DESC LIMIT 50"
-			)
-			.bind(teamId)
-			.all<Omit<StoredRequestRow, "desired_pin_hash">>(),
+			.all<Omit<StoredUserRow, "pin_hash"> & {inactive: number}>(),
+		isAdminForTeam
+			? db
+					.prepare(
+						"SELECT id, team_id, member_id, name, reason, status, requested_at, reviewed_by, reviewed_at FROM rota_access_requests WHERE team_id = ? ORDER BY requested_at DESC LIMIT 50"
+					)
+					.bind(teamId)
+					.all<Omit<StoredRequestRow, "desired_pin_hash">>()
+			: Promise.resolve({ results: [] }),
 		isEditorOrAdminForTeam
 			? db
 					.prepare(
@@ -843,9 +863,12 @@ async function buildStatePayload(
 		}
 	}
 
-	const admins = (usersRes.results ?? []).map((u) => serializeUserPublic(u));
+	const admins = (usersRes.results ?? [])
+		.filter((u) => !u.inactive || sessionUser?.role === "super_admin")
+		.map((u) => isAdminForTeam ? { ...serializeUserPublic(u), inactive: Boolean(u.inactive) }
+			: { id: u.id, name: u.name, role: u.role, pin: "" });
 
-	const requests = (requestsRes.results ?? []).map((r) => ({
+	const requests = (isAdminForTeam ? requestsRes.results ?? [] : []).map((r) => ({
 		id: r.id,
 		teamId: r.team_id,
 		memberId: isAdminForTeam ? r.member_id ?? undefined : undefined,
@@ -921,7 +944,10 @@ export default {
 
 			// POST /api/bootstrap — seeds initial default team ONLY when BOTH roster and months are completely empty
 			if (path === "/api/bootstrap" && request.method === "POST") {
-				const body = (await request.json()) as {
+				const operator = await getAuthenticatedUser(request, env.DB, secret);
+				if (!operator) return errorResponse(request, allowedOrigin, "Sign in to initialize the team.", 401);
+				if (operator.role !== "super_admin") return errorResponse(request, allowedOrigin, "Super Admin required.", 403);
+				const body = (await readBody(request)) as {
 					teamId?: string;
 					roster?: RosterMemberPayload[];
 					months?: Record<string, MonthPayload>;
@@ -933,6 +959,9 @@ export default {
 					return errorResponse(request, allowedOrigin, "Bootstrap is disabled for custom teams.", 403);
 				}
 
+				validateBackup(body);
+				const initialized = await env.DB.prepare("SELECT 1 FROM rota_app_meta WHERE key = ?").bind("bootstrapped:" + teamId).first();
+				if (initialized) return jsonResponse(request, allowedOrigin, {ok:true, alreadyBootstrapped:true});
 				const existingCountRow = await env.DB
 					.prepare("SELECT COUNT(*) as cnt FROM rota_months WHERE team_id = ?")
 					.bind(teamId)
@@ -985,7 +1014,7 @@ export default {
 				stmts.push(
 					env.DB
 						.prepare(
-							"INSERT OR REPLACE INTO rota_app_meta (key, value, updated_at) VALUES (?, '1', ?)"
+							"INSERT INTO rota_app_meta (key, value, updated_at) VALUES (?, '1', ?)"
 						)
 						.bind(`bootstrapped:${teamId}`, nowIso)
 				);
@@ -999,14 +1028,15 @@ export default {
 			// POST /api/auth/login
 			if (path === "/api/auth/login" && request.method === "POST") {
 				const clientIp = getClientIp(request);
-				if (!checkRateLimit(`login:${clientIp}`, 25, 5 * 60 * 1000)) {
+				if (!await checkRateLimit(`login:${clientIp}`, 25, 5 * 60 * 1000)) {
 					return errorResponse(request, allowedOrigin, "Too many login attempts. Try again shortly.", 429);
 				}
-				const body = (await request.json()) as {
+				const body = (await readBody(request)) as {
 					userId?: string;
 					name?: string;
 					teamId?: string;
 					pin?: string;
+					nextPin?: string;
 				};
 				const pin = (body.pin ?? "").trim();
 				if (!pin) return errorResponse(request, allowedOrigin, "Password / PIN is required.", 400);
@@ -1029,14 +1059,33 @@ export default {
 						.first<StoredUserRow>();
 				}
 
-				if (!user) {
+				if (!user || user.pin_hash === "!inactive") {
 					return errorResponse(request, allowedOrigin, "Incorrect password / PIN.", 401);
 				}
-				const valid = await verifyPin(pin, user.pin_hash, secret);
-				if (!valid) {
+				const temporary = user.role === "super_admin" && user.pin_hash.startsWith(TEMPORARY);
+				const stored = temporary ? user.pin_hash.slice(TEMPORARY.length) : user.pin_hash;
+				if (!meetsPasswordMinimum(pin) || !await verifyPin(pin, stored, secret)) {
 					return errorResponse(request, allowedOrigin, "Incorrect password / PIN.", 401);
 				}
 
+				if (temporary) {
+					const next = typeof body.nextPin === "string" ? body.nextPin.trim() : "";
+					if (!next) return errorResponse(request, allowedOrigin, "Choose a private password to finish setup.", 428);
+					if (!meetsPasswordMinimum(next) || next === pin || next.includes(pin)) {
+						return errorResponse(request, allowedOrigin, "Use at least 8 characters without the temporary password.", 400);
+					}
+					// One conditional write consumes the temporary credential. Only the
+					// winning request can issue a session, even during simultaneous setup.
+					const changed = await env.DB.prepare(
+						"UPDATE rota_users SET pin_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ? AND pin_hash = ? RETURNING token_version"
+					).bind(await hashPin(next, secret), user.id, user.pin_hash).first<{token_version: number}>();
+					if (!changed) return errorResponse(request, allowedOrigin, "Sign in again.", 401);
+					user.token_version = changed.token_version;
+				} else if (!user.pin_hash.startsWith(PASSWORD_FORMAT)) {
+					const upgrade = await env.DB.prepare("UPDATE rota_users SET pin_hash = ? WHERE id = ? AND pin_hash = ?")
+						.bind(await hashPin(pin, secret), user.id, user.pin_hash).run();
+					if (!upgrade.meta.changes) return errorResponse(request, allowedOrigin, "Sign in again.", 401);
+				}
 				const token = await signSessionToken(
 					{
 						sub: user.id,
@@ -1057,10 +1106,10 @@ export default {
 			// POST /api/access/request (open for non-admin team members scoped to a team)
 			if (path === "/api/access/request" && request.method === "POST") {
 				const clientIp = getClientIp(request);
-				if (!checkRateLimit(`req:${clientIp}`, 10, 10 * 60 * 1000)) {
+				if (!await checkRateLimit(`req:${clientIp}`, 10, 10 * 60 * 1000)) {
 					return errorResponse(request, allowedOrigin, "Too many access requests. Please wait before trying again.", 429);
 				}
-				const body = (await request.json()) as {
+				const body = (await readBody(request)) as {
 					teamId?: string;
 					memberId?: string;
 					name?: string;
@@ -1078,11 +1127,11 @@ export default {
 				if (!name || name.length < 2) {
 					return errorResponse(request, allowedOrigin, "Please enter a valid name.", 400);
 				}
-				if (desiredPin.length < 4) {
+				if (!meetsPasswordMinimum(desiredPin)) {
 					return errorResponse(
 						request,
 						allowedOrigin,
-						"Choose a password / PIN of at least 4 characters.",
+						"Choose a password / PIN of at least 8 characters.",
 						400
 					);
 				}
@@ -1159,7 +1208,7 @@ export default {
 
 			// POST /api/access/password — current user updates ONLY their own password (revokes prior tokens)
 			if (path === "/api/access/password" && request.method === "POST") {
-				const body = (await request.json()) as {
+				const body = (await readBody(request)) as {
 					teamId?: string;
 					currentPin?: string;
 					nextPin?: string;
@@ -1167,11 +1216,11 @@ export default {
 				};
 				const currentPin = (body.currentPin ?? "").trim();
 				const nextPin = (body.nextPin ?? "").trim();
-				if (nextPin.length < 4) {
+				if (!meetsPasswordMinimum(nextPin)) {
 					return errorResponse(
 						request,
 						allowedOrigin,
-						"New password must be at least 4 characters.",
+						"New password must be at least 8 characters.",
 						400
 					);
 				}
@@ -1225,7 +1274,7 @@ export default {
 						403
 					);
 				}
-				const body = (await request.json()) as {
+				const body = (await readBody(request)) as {
 					name?: string;
 					slug?: string;
 					locations?: string[];
@@ -1255,11 +1304,11 @@ export default {
 
 				const adminName = (body.adminName ?? "").trim();
 				const adminPin = (body.adminPin ?? "").trim();
-				if (adminName && adminPin.length < 4) {
+				if (adminName && !meetsPasswordMinimum(adminPin)) {
 					return errorResponse(
 						request,
 						allowedOrigin,
-						"Assigned Team Admin password must be at least 4 characters.",
+						"Assigned Team Admin password must be at least 8 characters.",
 						400
 					);
 				}
@@ -1377,7 +1426,7 @@ export default {
 				const targetTeam = await findExactTeam(env.DB, decodeURIComponent(teamAssignAdminMatch[1]));
 				if (!targetTeam) return errorResponse(request, allowedOrigin, "Team not found.", 404);
 
-				const body = (await request.json()) as {
+				const body = (await readBody(request)) as {
 					userId?: string;
 					name?: string;
 					pin?: string;
@@ -1389,7 +1438,7 @@ export default {
 
 				if (body.userId) {
 					const existingUser = await env.DB
-						.prepare("SELECT * FROM rota_users WHERE id = ? AND team_id = ? LIMIT 1")
+						.prepare("SELECT * FROM rota_users WHERE id = ? AND team_id = ? AND pin_hash != '!inactive' LIMIT 1")
 						.bind(body.userId, targetTeam.id)
 						.first<StoredUserRow>();
 					if (!existingUser) {
@@ -1407,11 +1456,11 @@ export default {
 				} else {
 					const name = (body.name ?? "").trim();
 					const pin = (body.pin ?? "").trim();
-					if (!name || pin.length < 4) {
+					if (!name || !meetsPasswordMinimum(pin)) {
 						return errorResponse(
 							request,
 							allowedOrigin,
-							"Select an existing team user or enter Team Admin name and password (min 4 chars).",
+							"Select an existing team user or enter Team Admin name and password (min 8 chars).",
 							400
 						);
 					}
@@ -1475,7 +1524,7 @@ export default {
 				const targetTeam = await findExactTeam(env.DB, decodeURIComponent(teamIdMatch[1]));
 				if (!targetTeam) return errorResponse(request, allowedOrigin, "Team not found.", 404);
 
-				const body = (await request.json()) as {
+				const body = (await readBody(request)) as {
 					name?: string;
 					locations?: string[];
 					defaultMorningHeadcount?: number;
@@ -1536,6 +1585,12 @@ export default {
 						actorRole: sessionUser.role,
 						monthKey: new Date().toISOString().slice(0, 7),
 						action: `Updated team "${name}" (${locations.join(", ")})`,
+						details: changes(
+							new Map(Object.entries({ ...prevSettings, team: targetTeam.name, locations: targetTeam.locations,
+								primary: targetTeam.is_default }).map(([k,v]) => [k,String(v)])),
+							new Map(Object.entries({ ...nextSettings, team: name, locations: JSON.stringify(locations),
+								primary: body.makeDefault ? 1 : targetTeam.is_default }).map(([k,v]) => [k,String(v)])),
+						),
 						category: "team",
 						isPostPublish: false,
 					})
@@ -1570,6 +1625,11 @@ export default {
 					env.DB.prepare("DELETE FROM rota_users WHERE team_id = ?").bind(targetTeam.id),
 					env.DB.prepare("DELETE FROM rota_access_requests WHERE team_id = ?").bind(targetTeam.id),
 					env.DB.prepare("DELETE FROM rota_audit_log WHERE team_id = ?").bind(targetTeam.id),
+					// A later team can reuse this slug. Keep the deletion receipt outside that namespace.
+					buildAuditInsert(env.DB, {
+						teamId: "deleted:" + targetTeam.id, actor: sessionUser.name, actorRole: sessionUser.role,
+						monthKey: currentMonthIso(), action: "Deleted team " + targetTeam.name, category: "team",
+					}),
 					env.DB.prepare("DELETE FROM rota_teams WHERE id = ?").bind(targetTeam.id),
 				]);
 				return jsonResponse(request, allowedOrigin, { ok: true });
@@ -1579,7 +1639,7 @@ export default {
 			// TEAM-SCOPED ADMIN USER & REQUEST MANAGEMENT (/api/access/*)
 			// -------------------------------------------------------
 			if (path.startsWith("/api/access/")) {
-				const body = (await request.json()) as Record<string, unknown>;
+				const body = (await readBody(request)) as Record<string, unknown>;
 				const targetTeam = await resolveTeam(
 					env.DB,
 					url.searchParams.get("team") ?? (body.teamId as string | undefined)
@@ -1686,11 +1746,11 @@ export default {
 					const pin = String(body.pin ?? "").trim();
 					const memberId = typeof body.memberId === "string" ? body.memberId : undefined;
 					const monthKey = String(body.monthKey ?? currentMonthIso());
-					if (!name || pin.length < 4) {
+					if (!name || !meetsPasswordMinimum(pin)) {
 						return errorResponse(
 							request,
 							allowedOrigin,
-							"Enter member name and password (min 4 characters).",
+							"Enter member name and password (min 8 characters).",
 							400
 						);
 					}
@@ -1742,11 +1802,11 @@ export default {
 					const userId = String(body.userId ?? "");
 					const newPin = String(body.newPin ?? "").trim();
 					const monthKey = String(body.monthKey ?? currentMonthIso());
-					if (!userId || newPin.length < 4) {
+					if (!userId || !meetsPasswordMinimum(newPin)) {
 						return errorResponse(
 							request,
 							allowedOrigin,
-							"Target user and new password (min 4 chars) required.",
+							"Target user and new password (min 8 chars) required.",
 							400
 						);
 					}
@@ -1821,7 +1881,7 @@ export default {
 			// TEAM-SCOPED ROSTER, MONTHS & BACKUP IMPORT
 			// -------------------------------------------------------
 			if (path === "/api/roster" && request.method === "PUT") {
-				const body = (await request.json()) as {
+				const body = (await readBody(request)) as {
 					teamId?: string;
 					roster?: RosterMemberPayload[];
 					monthKey?: string;
@@ -1839,6 +1899,8 @@ export default {
 				if (!Array.isArray(body.roster) || body.roster.length === 0) {
 					return errorResponse(request, allowedOrigin, "Non-empty roster array required.", 400);
 				}
+				const priorRoster = await env.DB.prepare("SELECT id, name, role, location FROM rota_roster WHERE team_id = ? ORDER BY sort_order")
+					.bind(teamId).all<StoredRosterRow>();
 				const cleanRoster: RosterMemberPayload[] = [];
 				for (const m of body.roster) {
 					const id = typeof m?.id === "string" ? m.id.trim() : "";
@@ -1874,6 +1936,7 @@ export default {
 						actorRole: sessionUser.role,
 						monthKey: body.monthKey ?? currentMonthIso(),
 						action: `Updated team roster (${cleanRoster.length} members)`,
+						details: rosterChanges(priorRoster.results, cleanRoster),
 						category: "team",
 						isPostPublish: false,
 					})
@@ -1885,10 +1948,11 @@ export default {
 			const unpublishMatch = /^\/api\/months\/(\d{4}-\d{2})\/unpublish$/.exec(path);
 			if (unpublishMatch && request.method === "POST") {
 				const monthKey = unpublishMatch[1];
-				const body = (await request.json()) as {
+				const body = (await readBody(request)) as {
 					teamId?: string;
 					pin?: string;
 					reason?: string;
+					expectedUpdatedAt?: string;
 				};
 				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team") ?? body.teamId);
 				const teamId = targetTeam.id;
@@ -1914,15 +1978,16 @@ export default {
 				}
 				const existing = await env.DB
 					.prepare(
-						"SELECT is_published, published_at, published_by, payload FROM rota_months WHERE team_id = ? AND month_key = ? LIMIT 1"
+						"SELECT updated_at, is_published, published_at, published_by, payload FROM rota_months WHERE team_id = ? AND month_key = ? LIMIT 1"
 					)
 					.bind(teamId, monthKey)
-					.first<{ is_published: number; published_at: string | null; published_by: string | null; payload: string }>();
+					.first<{ updated_at: string; is_published: number; published_at: string | null; published_by: string | null; payload: string }>();
 				if (!existing || existing.is_published !== 1) {
 					return errorResponse(request, allowedOrigin, "Month is not currently published.", 400);
 				}
+				if (body.expectedUpdatedAt !== existing.updated_at) throw new ClientError("Refresh this rota before returning it to draft.",409);
 				const parsedPayload = JSON.parse(existing.payload) as MonthPayload;
-				const nowIso = new Date().toISOString();
+				const nowIso = new Date(Math.max(Date.now(),Date.parse(existing.updated_at)+1)).toISOString();
 				const nextPayload: MonthPayload = {
 					...parsedPayload,
 					monthKey,
@@ -1935,12 +2000,12 @@ export default {
 					existing.published_by || existing.published_at
 						? ` [prev publish: ${existing.published_by ?? "Editor"}${existing.published_at ? ` @ ${existing.published_at}` : ""}]`
 						: "";
-				await env.DB.batch([
+				const [unpublished] = await env.DB.batch([
 					env.DB
 						.prepare(
-							"UPDATE rota_months SET is_published = 0, published_at = NULL, published_by = NULL, updated_at = ?, payload = ? WHERE team_id = ? AND month_key = ?"
+							"UPDATE rota_months SET is_published = 0, published_at = NULL, published_by = NULL, updated_at = ?, payload = ? WHERE team_id = ? AND month_key = ? AND updated_at = ?"
 						)
-						.bind(nowIso, JSON.stringify(nextPayload), teamId, monthKey),
+						.bind(nowIso, JSON.stringify(nextPayload), teamId, monthKey, body.expectedUpdatedAt),
 					buildAuditInsert(env.DB, {
 						teamId,
 						actor: sessionUser.name,
@@ -1948,20 +2013,22 @@ export default {
 						monthKey,
 						action: `FORCE UNPUBLISHED (Emergency) ${monthKey} — Reason: ${reason}${prevPubNote}`,
 						category: "unpublish",
-						isPostPublish: true,
+						isPostPublish: true, onlyAfterChange: true,
 					}),
 				]);
+				if (!unpublished.meta.changes) throw new ClientError("Concurrent change. Review the latest rota.",409);
 				return jsonResponse(request, allowedOrigin, { ok: true, updatedAt: nowIso });
 			}
 
 			const monthMatch = /^\/api\/months\/(\d{4}-\d{2})$/.exec(path);
 			if (monthMatch && request.method === "PUT") {
 				const monthKey = monthMatch[1];
-				const body = (await request.json()) as {
+				const body = (await readBody(request)) as {
 					teamId?: string;
 					record?: MonthPayload;
 					audit?: AuditInput;
 					expectedUpdatedAt?: string;
+					acknowledgeCoverage?: boolean;
 				};
 				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team") ?? body.teamId);
 				const teamId = targetTeam.id;
@@ -1997,76 +2064,58 @@ export default {
 						403
 					);
 				}
-				if (
-					body.expectedUpdatedAt &&
-					existing?.updated_at &&
-					existing.updated_at !== body.expectedUpdatedAt
-				) {
-					return errorResponse(
-						request,
-						allowedOrigin,
-						"This month was updated on another session. Syncing latest version...",
-						409
-					);
+				if ((body.expectedUpdatedAt ?? null) !== (existing?.updated_at ?? null)) {
+					throw new ClientError("This rota changed. Review the latest version before saving.", 409);
 				}
 
-				const nowIso = new Date().toISOString();
-				const firstPubAt =
-					existing?.first_published_at ??
-					rec.firstPublishedAt ??
-					(rec.isPublished ? rec.publishedAt ?? nowIso : null);
-				const firstPubBy =
-					existing?.first_published_by ??
-					rec.firstPublishedBy ??
-					(rec.isPublished ? rec.publishedBy ?? sessionUser.name : null);
-
-				const storedPayload: MonthPayload = {
-					...rec,
-					monthKey,
-					firstPublishedAt: firstPubAt ?? undefined,
-					firstPublishedBy: firstPubBy ?? undefined,
-					updatedAt: nowIso,
+				const [members, saved] = await Promise.all([
+					env.DB.prepare("SELECT id, name, role, location FROM rota_roster WHERE team_id = ?").bind(teamId).all<TeamMember>(),
+					env.DB.prepare("SELECT month_key, payload FROM rota_months WHERE team_id = ?").bind(teamId).all<{month_key:string; payload:string}>(),
+				]);
+				const month = rec as unknown as MonthRecord;
+				validateMonth(monthKey, month, members.results);
+				const history = Object.fromEntries(saved.results.map(r => [r.month_key, JSON.parse(r.payload) as MonthRecord]));
+				history[monthKey] = month;
+				validateCredits(members.results, history, monthKey);
+				const publishing = !!rec.isPublished && !existing?.is_published;
+				const publishedEdit = !!existing?.is_published;
+				const nowIso = new Date(Math.max(Date.now(), existing?.updated_at ? Date.parse(existing.updated_at)+1 : 0)).toISOString();
+				const previous = JSON.parse(saved.results.find(r => r.month_key === monthKey)?.payload ?? "{}") as MonthPayload;
+				const details = monthChanges(existing ? previous as unknown as MonthRecord : undefined, month, members.results);
+				if (publishing) {
+					const critical = computeDayCoverage(month.rosterSnapshot ?? members.results,
+						getExtendedMonthDays(month.year,month.monthIndex), month.grid, month.morningHeadcount,month.afternoonHeadcount)
+						.filter(d => d.isCritical).map(d => d.iso);
+					if (critical.length) {
+						if (body.acknowledgeCoverage !== true) throw new ClientError("Review and acknowledge critical coverage dates before publishing.");
+						details.push("Coverage exception acknowledged for " + critical.join(", "));
+					}
+				}
+				const stored = {
+					...rec, updatedAt: nowIso,
+					firstPublishedAt: existing?.first_published_at ?? (publishing ? nowIso : undefined),
+					firstPublishedBy: existing?.first_published_by ?? (publishing ? sessionUser.name : undefined),
+					publishedAt: publishing ? nowIso : publishedEdit ? previous.publishedAt : undefined,
+					publishedBy: publishing ? sessionUser.name : publishedEdit ? previous.publishedBy : undefined,
 				};
-
-				const stmts: D1PreparedStatement[] = [
-					env.DB
-						.prepare(
-							"INSERT OR REPLACE INTO rota_months (team_id, month_key, year, month_index, is_published, first_published_at, first_published_by, published_at, published_by, updated_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-						)
-						.bind(
-							teamId,
-							monthKey,
-							rec.year,
-							rec.monthIndex,
-							rec.isPublished ? 1 : 0,
-							firstPubAt ?? null,
-							firstPubBy ?? null,
-							rec.publishedAt ?? null,
-							rec.publishedBy ?? null,
-							nowIso,
-							JSON.stringify(storedPayload)
-						),
-				];
-
-				if (body.audit?.action) {
-					const isInitialPub = body.audit.category === "publish" && !existing?.first_published_at;
-					stmts.push(
-						buildAuditInsert(env.DB, {
-							teamId,
-							actor: sessionUser.name,
-							actorRole: sessionUser.role,
-							monthKey: body.audit.monthKey || monthKey,
-							action: body.audit.action,
-							category: body.audit.category ?? "other",
-							isPostPublish:
-								body.audit.isPostPublish ??
-								(!isInitialPub && Boolean(firstPubAt || rec.isPublished)),
-							details: body.audit.details,
-						})
-					);
-				}
-
-				await env.DB.batch(stmts);
+				const values = [stored.year, stored.monthIndex, stored.isPublished ? 1 : 0,
+					stored.firstPublishedAt ?? null, stored.firstPublishedBy ?? null, stored.publishedAt ?? null,
+					stored.publishedBy ?? null, nowIso, JSON.stringify(stored), teamId, monthKey];
+				const write = existing
+					? env.DB.prepare("UPDATE rota_months SET year=?,month_index=?,is_published=?,first_published_at=?,first_published_by=?,published_at=?,published_by=?,updated_at=?,payload=? WHERE team_id=? AND month_key=? AND updated_at=?")
+						.bind(...values, body.expectedUpdatedAt)
+					: env.DB.prepare("INSERT INTO rota_months (year,month_index,is_published,first_published_at,first_published_by,published_at,published_by,updated_at,payload,team_id,month_key) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(team_id,month_key) DO NOTHING")
+						.bind(...values);
+				const category = publishing ? "publish" : publishedEdit ? "manual_edit" :
+					!previous.hasGenerated && month.hasGenerated ? "generate" : "other";
+				const action = publishing ? (existing?.first_published_at ? "RE-PUBLISHED " : "FIRST PUBLISH ") + monthKey :
+					publishedEdit ? "Manual edit to published rota " + monthKey :
+					category === "generate" ? "Generated draft " + monthKey : "Saved draft " + monthKey;
+				const [result] = await env.DB.batch([write, buildAuditInsert(env.DB, {
+					teamId, actor: sessionUser.name, actorRole: sessionUser.role, monthKey, action, category,
+					isPostPublish: !!existing?.first_published_at || publishedEdit, details, onlyAfterChange: true,
+				})]);
+				if (!result.meta.changes) throw new ClientError("Concurrent change. Review the latest rota.", 409);
 				return jsonResponse(request, allowedOrigin, { ok: true, updatedAt: nowIso });
 			}
 
@@ -2082,10 +2131,11 @@ export default {
 						403
 					);
 				}
-				await env.DB.batch([
-					env.DB
-						.prepare("DELETE FROM rota_months WHERE team_id = ? AND month_key = ?")
-						.bind(teamId, monthKey),
+				const revision = url.searchParams.get("revision");
+				if (!revision) throw new ClientError("A saved revision is required.",409);
+				const [removed] = await env.DB.batch([
+					env.DB.prepare("DELETE FROM rota_months WHERE team_id = ? AND month_key = ? AND updated_at = ? AND is_published = 0")
+						.bind(teamId, monthKey, revision),
 					buildAuditInsert(env.DB, {
 						teamId,
 						actor: sessionUser.name,
@@ -2093,15 +2143,16 @@ export default {
 						monthKey,
 						action: `Deleted saved month ${monthKey}`,
 						category: "other",
-						isPostPublish: false,
+						isPostPublish: false, onlyAfterChange:true,
 					}),
 				]);
+				if (!removed.meta.changes) throw new ClientError("Only a current draft can be deleted. Refresh the rota.",409);
 				return jsonResponse(request, allowedOrigin, { ok: true });
 			}
 
 			// POST /api/backup/import — team-scoped full restore (Super Admin or Team Admin only)
 			if (path === "/api/backup/import" && request.method === "POST") {
-				const body = (await request.json()) as {
+				const body = (await readBody(request)) as {
 					teamId?: string;
 					roster?: RosterMemberPayload[];
 					months?: Record<string, MonthPayload>;
@@ -2116,6 +2167,7 @@ export default {
 						403
 					);
 				}
+				validateBackup(body);
 				if (!Array.isArray(body.roster) || !body.months) {
 					return errorResponse(request, allowedOrigin, "Invalid backup payload.", 400);
 				}
@@ -2149,8 +2201,8 @@ export default {
 								rec.firstPublishedBy ?? null,
 								rec.publishedAt ?? null,
 								rec.publishedBy ?? null,
-								rec.updatedAt ?? nowIso,
-								JSON.stringify(rec)
+								nowIso,
+								JSON.stringify({...rec,updatedAt:nowIso})
 							)
 					);
 				}
@@ -2161,6 +2213,7 @@ export default {
 						actorRole: sessionUser.role,
 						monthKey: currentMonthIso(),
 						action: `Imported JSON backup (${Object.keys(body.months).length} month(s))`,
+						details: ["Restored months " + Object.keys(body.months).sort().join(", "), "Roster size " + body.roster.length],
 						category: "other",
 						isPostPublish: false,
 					})
@@ -2171,6 +2224,8 @@ export default {
 
 			return errorResponse(request, allowedOrigin, "Not found.", 404);
 		} catch (error) {
+			if (error instanceof RotaValidationError) return errorResponse(request, allowedOrigin, error.message, 400);
+			if (error instanceof ClientError) return errorResponse(request, allowedOrigin, error.message, error.status);
 			const message = error instanceof Error ? error.message : String(error);
 			console.error(JSON.stringify({ message: "unhandled worker error", path, error: message }));
 			return errorResponse(request, allowedOrigin, "Internal server error.", 500);

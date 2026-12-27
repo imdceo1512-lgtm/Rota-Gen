@@ -1,4 +1,5 @@
-import XLSX from 'xlsx-js-style';
+import type XLSX from 'xlsx-js-style';
+import { validateBackup } from './validateBackup';
 import { LOCATIONS, MONTH_NAMES, getShiftStyle } from '../constants';
 import {
   AccessConfig,
@@ -160,7 +161,7 @@ function buildRows(args: ExportArgs): (string | number)[][] {
   return [dowRow, dateRow, ...memberRows, [], imRow, iaRow, genRow];
 }
 
-function styleTableHeader(ws: XLSX.WorkSheet, colCount: number, headerRowIndex = 0) {
+function styleTableHeader(XLSX: typeof import("xlsx-js-style"), ws: XLSX.WorkSheet, colCount: number, headerRowIndex = 0) {
   for (let c = 0; c < colCount; c++) {
     const addr = XLSX.utils.encode_cell({ r: headerRowIndex, c });
     const cell = ws[addr];
@@ -174,7 +175,8 @@ function styleTableHeader(ws: XLSX.WorkSheet, colCount: number, headerRowIndex =
   }
 }
 
-export function exportToExcel(args: ExportArgs): void {
+export async function exportToExcel(args: ExportArgs): Promise<void> {
+  const XLSX = (await import('xlsx-js-style')).default;
   const { teamName, locations, year, monthIndex, roster, days, grid, holidays, stats, coverage } = args;
   const activeLocations = locations && locations.length > 0 ? locations : LOCATIONS;
   const monthName = MONTH_NAMES[monthIndex];
@@ -367,7 +369,7 @@ export function exportToExcel(args: ExportArgs): void {
     ]),
   ];
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
-  styleTableHeader(wsSummary, summaryRows[0].length, 0);
+  styleTableHeader(XLSX, wsSummary, summaryRows[0].length, 0);
   wsSummary['!cols'] = summaryRows[0].map((h) => ({ wch: Math.max(12, String(h).length + 2) }));
   XLSX.utils.book_append_sheet(wb, wsSummary, 'Fairness Summary');
 
@@ -386,7 +388,7 @@ export function exportToExcel(args: ExportArgs): void {
       ]),
   ];
   const wsPco = XLSX.utils.aoa_to_sheet(pcoRows);
-  styleTableHeader(wsPco, pcoRows[0].length, 0);
+  styleTableHeader(XLSX, wsPco, pcoRows[0].length, 0);
   wsPco['!cols'] = pcoRows[0].map((h) => ({ wch: Math.max(14, String(h).length + 2) }));
   XLSX.utils.book_append_sheet(wb, wsPco, 'Pending CO');
 
@@ -411,12 +413,38 @@ export function exportToExcel(args: ExportArgs): void {
     }),
   ];
   const wsInfo = XLSX.utils.aoa_to_sheet(infoRows);
-  styleTableHeader(wsInfo, infoRows[0].length, 0);
+  styleTableHeader(XLSX, wsInfo, infoRows[0].length, 0);
   wsInfo['!cols'] = [{ wch: 12 }, { wch: 20 }, { wch: 14 }, { wch: 50 }];
   XLSX.utils.book_append_sheet(wb, wsInfo, 'Holidays & Leaves');
 
   const prefix = buildExportPrefix(teamName);
-  XLSX.writeFile(wb, `${prefix}_${monthName}_${year}.xlsx`);
+  // The writer has no page-setup option. Adjust only our freshly generated worksheet XML.
+  // Fit columns on one landscape page and allow as many rows as needed for larger rosters.
+  const raw = new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }));
+  const archive = XLSX.CFB.read(raw, { type: 'array' });
+  for (const entry of archive.FileIndex) {
+    if (!/^sheet\d+\.xml$/.test(entry.name)) continue;
+    const sheet = new TextDecoder().decode(entry.content);
+    const paper = ['sheet1.xml', 'sheet2.xml'].includes(entry.name) ? '8' : '9';
+    const layout = '<pageMargins left="0.25" right="0.25" top="0.4" bottom="0.4" header="0.2" footer="0.2"/>' +
+      `<pageSetup paperSize="${paper}" orientation="landscape" fitToWidth="1" fitToHeight="0"/>`;
+    const xml = sheet
+      .replace('<dimension ', '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ')
+      .replace(/(?=<ignoredErrors>|<\/worksheet>)/, layout);
+    entry.content = new TextEncoder().encode(xml);
+    entry.size = entry.content.length;
+  }
+  const bytes = new Uint8Array(XLSX.CFB.write(archive, { fileType: 'zip', type: 'buffer', compression: true }));
+  const url = URL.createObjectURL(new Blob([bytes], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${prefix}_${monthName}_${year}.xlsx`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function exportToCsv(args: ExportArgs): void {
@@ -427,8 +455,9 @@ export function exportToCsv(args: ExportArgs): void {
     .map((row) =>
       row
         .map((cell) => {
-          const str = String(cell ?? '');
-          if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+          const raw = String(cell ?? '');
+          const str = typeof cell === 'string' && /^(?:[\t\r\n]|\s*[=+\-@＝＋－＠])/.test(raw) ? "'" + raw : raw;
+          if (/[,"\r\n]/.test(str)) {
             return `"${str.replace(/"/g, '""')}"`;
           }
           return str;
@@ -450,6 +479,7 @@ export function exportToCsv(args: ExportArgs): void {
 }
 
 export interface BackupPayload {
+  teamId?: string;
   version: number;
   exportedAt: string;
   roster: TeamMember[];
@@ -468,7 +498,7 @@ export function exportBackupJson(payload: Omit<BackupPayload, 'version' | 'expor
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `DBA_Rota_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+  a.download = `DBA_Rota_Backup_${(payload.teamId || 'team').replace(/[^a-z0-9_-]/gi,'_')}_${new Date().toISOString().slice(0, 10)}.json`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -477,10 +507,9 @@ export function exportBackupJson(payload: Omit<BackupPayload, 'version' | 'expor
 
 export function parseBackupJson(raw: string): BackupPayload {
   const data = JSON.parse(raw) as Partial<BackupPayload>;
-  if (!data || !Array.isArray(data.roster) || !data.months || typeof data.months !== 'object') {
-    throw new Error('Invalid backup file format.');
-  }
+  validateBackup(data);
   return {
+    teamId: data.teamId,
     version: typeof data.version === 'number' ? data.version : 2,
     exportedAt: typeof data.exportedAt === 'string' ? data.exportedAt : new Date().toISOString(),
     roster: data.roster,
