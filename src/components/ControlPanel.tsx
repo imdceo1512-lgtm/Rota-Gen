@@ -161,8 +161,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   );
   const [editingInputs, setEditingInputs] = useState(false);
   const previouslyPublished = useRef(isPublished);
-  // Manual shift edits use their own save/cancel buffer. Input changes apply to drafts only.
-  const inputsLocked = isPublished || isEditMode || !editingInputs;
+  // Manual shift edits use their own save/cancel buffer. Input changes save immediately.
+  const inputsLocked = !isEditMode && (isPublished || !editingInputs);
   const pendingGenSnapshotRef = useRef<string | null>(null);
   const [genFeedback, setGenFeedback] = useState<{ text: string; changed: boolean } | null>(null);
 
@@ -190,7 +190,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       setEditingInputs(!isPublished);
       previouslyPublished.current = isPublished;
     }
-    if (isEditMode) setEditingInputs(false);
+    if (isEditMode) {
+      setEditingInputs(false);
+      setExpanded(true);
+    }
   }, [isPublished, isEditMode]);
 
   useEffect(() => {
@@ -559,7 +562,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 type="button"
                 onClick={onToggleEditMode}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-100"
-                title="Enable manual click-to-edit mode for adhoc, emergency, SL, or FL changes"
+                title="Enable manual editing for rota cells and schedule inputs"
               >
                 Manual Edit
               </button>
@@ -570,7 +573,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               type="button"
               onClick={onRequestForceUnpublish}
               className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100"
-              title="Emergency unlock: revert Final Publish back to Draft to edit holidays, leaves, weekends, or re-generate"
+              title="Emergency unlock: return to Draft to edit inputs, regenerate, or reset this rota"
             >
               <Unlock className="h-3.5 w-3.5" />
               Return to draft
@@ -660,6 +663,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           aria-label="Edit schedule inputs"
           className="grid min-w-0 grid-cols-1 divide-y divide-slate-200 lg:grid-cols-3 lg:divide-x lg:divide-y-0"
         >
+          {isEditMode && (
+            <p className="col-span-full border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs leading-relaxed text-amber-950">
+              Schedule input changes save immediately and are logged. Save Changes and Cancel apply to shift-cell edits.
+            </p>
+          )}
           {/* 1. Location-Wise Holidays */}
           <div className="p-4">
             <div className="mb-3 flex items-center gap-2">

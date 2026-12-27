@@ -16,7 +16,7 @@ const weekends = api.buildWeekendsForMonth(year, monthIndex);
 const holidays = api.createEmptyHolidayMap();
 const generated = api.generateRota({ roster, days, weekends, holidays, leaveRequests: [] });
 for (const day of days) generated.grid[roster[0].id][day.iso] = '';
-const record = { monthKey, year, monthIndex, holidays, weekends, leaveRequests: [], grid: generated.grid,
+const record = { monthKey, year, monthIndex, morningHeadcount: 2, afternoonHeadcount: 4, holidays, weekends, leaveRequests: [], grid: generated.grid,
   metadata: generated.metadata, hasGenerated: true, isPublished: true, rosterSnapshot: roster,
   updatedAt: now.toISOString(), publishedAt: now.toISOString(), publishedBy: 'Test Admin with a very long publisher name for mobile layout' };
 const workerRequire = createRequire(resolve('worker/package.json'));
@@ -412,12 +412,28 @@ async function browserRun(label, exe) {
       return verified;
     });
     await check(label+' publishing replaces input forms with the list',()=>checkInputList(true));
-    await check(label+' manual edit cancel',async()=>{
+    await check(label+' manual edit exposes inputs, persists changes, and locks them on exit',async()=>{
       await click('Manual Edit');
-      await checkInputList(true);
+      const before=await readMonth();
+      const fields=await page.eval(`(()=>{
+        const root=document.querySelector('fieldset#rota-inputs');
+        return {form:!!root,morning:!!root?.querySelector('select[aria-label="Weekday Morning Headcount"]:enabled'),holiday:!!root?.querySelector('input[aria-label="Holiday for Chennai"]:enabled')};
+      })()`);
+      if(!fields.form||!fields.morning||!fields.holiday)throw Error(JSON.stringify(fields));
+      const nextMorning=before.morningHeadcount===6?5:before.morningHeadcount+1;
+      await setFormValue('select[aria-label="Weekday Morning Headcount"]',String(nextMorning));await sleep(900);
+      const changed=await readMonth();
+      const audit=await db.prepare("SELECT category,is_post_publish AS post,action,details FROM rota_audit_log WHERE month_key=? AND category='manual_edit' ORDER BY timestamp DESC LIMIT 1").bind(key).first();
+      if(changed.morningHeadcount!==nextMorning||!changed.isPublished||audit?.post!==1||!audit.details?.includes(`Morning staffing · ${before.morningHeadcount} → ${nextMorning}`)){
+        throw Error(JSON.stringify({fields,changed:changed.morningHeadcount,audit}));
+      }
+      await setFormValue('select[aria-label="Weekday Morning Headcount"]',String(before.morningHeadcount));await sleep(900);
+      const restored=await readMonth();
+      if(restored.morningHeadcount!==before.morningHeadcount||!restored.isPublished)throw Error('Input test did not restore the fixture');
       await click('Cancel');
-      if(!await page.eval("document.body.innerText.includes('Manual Edit')")) throw Error('Did not return to normal view');
-      return 'Entry and cancel without editing';
+      const closed=await page.eval("!!document.querySelector('section#rota-inputs')&&!document.querySelector('fieldset#rota-inputs')");
+      if(!closed)throw Error('Published input form remained editable after Manual Edit ended');
+      return {fields,changed:nextMorning,restored:restored.morningHeadcount,audit:{category:audit.category,post:audit.post},closed};
     });
     await check(label+' save a published cell and read audit',async()=>{
       await click('Manual Edit');
@@ -427,7 +443,7 @@ async function browserRun(label, exe) {
       await click('Save Changes');await sleep(1100);
       const rec=await readMonth();
       const changed=Object.keys(rec.grid).flatMap(id=>Object.keys(rec.grid[id]).filter(d=>rec.grid[id][d]!==old.grid[id][d]).map(d=>rec.grid[id][d]));
-      const audit=await db.prepare("SELECT is_post_publish AS post, actor_role, details FROM rota_audit_log WHERE category='manual_edit' AND month_key=?").bind(key).first();
+      const audit=await db.prepare("SELECT is_post_publish AS post, actor_role, details FROM rota_audit_log WHERE category='manual_edit' AND month_key=? ORDER BY timestamp DESC LIMIT 1").bind(key).first();
       if(changed.join()!=='SL'||audit?.post!==1||audit.actor_role!=='super_admin'||!audit.details?.includes('→ SL')||!rec.isPublished)throw Error(JSON.stringify({changed,audit}));
       return {changed,audit};
     });

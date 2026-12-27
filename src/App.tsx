@@ -839,8 +839,11 @@ export function App() {
     setMonthIndex(nextMonth);
   };
 
+  const canChangeScheduleInputs = canEditCurrentTeam && (!activeRecord.isPublished || isEditMode);
+  const inputEditCategory: AuditCategory = isEditMode ? 'manual_edit' : 'other';
+
   const handleAddHoliday = (location: Location, dateIso: string) => {
-    if (activeRecord.isPublished || !canEditCurrentTeam) return;
+    if (!canChangeScheduleInputs) return;
     updateActiveRecord(
       (rec) => {
         const existingLoc = rec.holidays[location] ?? [];
@@ -853,12 +856,12 @@ export function App() {
           },
         };
       },
-      { action: `Added ${location} holiday on ${dateIso}` }
+      { action: `Added ${location} holiday on ${dateIso}`, category: inputEditCategory }
     );
   };
 
   const handleAddHolidayAll = (dateIso: string) => {
-    if (activeRecord.isPublished || !canEditCurrentTeam) return;
+    if (!canChangeScheduleInputs) return;
     updateActiveRecord(
       (rec) => {
         const nextHolidays: Record<string, string[]> = { ...rec.holidays };
@@ -873,12 +876,12 @@ export function App() {
           holidays: nextHolidays,
         };
       },
-      { action: `Added ALL-location holiday on ${dateIso}` }
+      { action: `Added ALL-location holiday on ${dateIso}`, category: inputEditCategory }
     );
   };
 
   const handleRemoveHoliday = (location: Location, dateIso: string) => {
-    if (activeRecord.isPublished || !canEditCurrentTeam) return;
+    if (!canChangeScheduleInputs) return;
     updateActiveRecord(
       (rec) => ({
         ...rec,
@@ -887,12 +890,12 @@ export function App() {
           [location]: (rec.holidays[location] ?? []).filter((d) => d !== dateIso),
         },
       }),
-      { action: `Removed ${location} holiday on ${dateIso}` }
+      { action: `Removed ${location} holiday on ${dateIso}`, category: inputEditCategory }
     );
   };
 
   const handleAddLeaveRequest = (req: Omit<LeaveRequest, 'id'>) => {
-    if (activeRecord.isPublished) return;
+    if (!canChangeScheduleInputs) return;
     const memberName = roster.find((m) => m.id === req.memberId)?.name ?? 'Member';
     updateActiveRecord(
       (rec) => ({
@@ -905,39 +908,43 @@ export function App() {
           },
         ],
       }),
-      { action: `Added ${req.type} for ${memberName} (${req.dates.length}d)` }
+      { action: `Added ${req.type} for ${memberName} (${req.dates.length}d)`, category: inputEditCategory }
     );
   };
 
   const handleRemoveLeaveRequest = (id: string) => {
-    if (activeRecord.isPublished) return;
+    if (!canChangeScheduleInputs) return;
     updateActiveRecord(
       (rec) => ({
         ...rec,
         leaveRequests: rec.leaveRequests.filter((r) => r.id !== id),
       }),
-      { action: 'Removed a leave request' }
+      { action: 'Removed a leave request', category: inputEditCategory }
     );
   };
 
   const handleUpdateLeaveRequest = (id: string, patch: Omit<LeaveRequest, 'id'>) => {
-    if (activeRecord.isPublished) return;
+    if (!canChangeScheduleInputs) return;
     const memberName = roster.find((m) => m.id === patch.memberId)?.name ?? 'Member';
     updateActiveRecord(
       (rec) => ({
         ...rec,
         leaveRequests: rec.leaveRequests.map((r) => (r.id === id ? { ...patch, id } : r)),
       }),
-      { action: `Updated ${patch.type} for ${memberName} (${patch.dates.length}d)` }
+      { action: `Updated ${patch.type} for ${memberName} (${patch.dates.length}d)`, category: inputEditCategory }
     );
   };
 
   const handleUpdateWeekend = (id: string, patch: Partial<WeekendConfig>) => {
-    if (activeRecord.isPublished) return;
+    if (!canChangeScheduleInputs) return;
+    const weekend = activeRecord.weekends.find((wk) => wk.id === id);
     updateActiveRecord((rec) => ({
       ...rec,
       weekends: rec.weekends.map((wk) => (wk.id === id ? { ...wk, ...patch } : wk)),
-    }));
+    }), {
+      action: `Updated weekend ${weekend?.label ?? id} settings`,
+      category: inputEditCategory,
+    });
   };
 
   const handleGenerate = () => {
@@ -1104,7 +1111,7 @@ export function App() {
       if (!window.confirm('Critical coverage gaps on ' + dates + '. Publish with these exceptions? Your acknowledgement will be recorded.')) return;
     }
     const ok = window.confirm(
-      `Publish final rota for ${MONTH_NAMES[monthIndex]} ${year}?\n\nOnce published, inputs, regeneration, and reset are locked. Only Manual Edit mode (adhoc / emergency / SL / FL) will be allowed.`
+      `Publish final rota for ${MONTH_NAMES[monthIndex]} ${year}?\n\nSchedule inputs and rota cells can be changed in Manual Edit mode and logged. Regeneration and reset require returning the month to Draft.`
     );
     if (!ok) return;
     const nowIso = new Date().toISOString();
@@ -1176,7 +1183,7 @@ export function App() {
   };
 
   const handleChangeMorningHeadcount = (count: number) => {
-    if (activeRecord.isPublished) return;
+    if (!canChangeScheduleInputs) return;
     updateActiveRecord(
       (rec) => ({
         ...rec,
@@ -1184,12 +1191,13 @@ export function App() {
       }),
       {
         action: `Set weekday morning size to ${count}`,
+        category: inputEditCategory,
       }
     );
   };
 
   const handleChangeAfternoonHeadcount = (count: number) => {
-    if (activeRecord.isPublished) return;
+    if (!canChangeScheduleInputs) return;
     updateActiveRecord(
       (rec) => ({
         ...rec,
@@ -1197,6 +1205,7 @@ export function App() {
       }),
       {
         action: `Set weekday afternoon size to ${count}`,
+        category: inputEditCategory,
       }
     );
   };
@@ -2253,8 +2262,8 @@ export function App() {
                     <span className="font-medium text-amber-950">
                       <strong>Manual Edit Mode Active</strong> ·{' '}
                       {bufferedEdits.length === 0
-                        ? 'Click any date cell below to adjust shifts or mark H / CO.'
-                        : `${bufferedEdits.length} unsaved cell change(s) pending.`}
+                        ? 'Inputs save immediately and are logged. Shift-cell edits below are buffered.'
+                        : `Inputs save immediately and are logged. ${bufferedEdits.length} unsaved shift-cell change(s) pending.`}
                     </span>
                     <div className="flex items-center gap-2">
                       <button
