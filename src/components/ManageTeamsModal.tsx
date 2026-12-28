@@ -110,7 +110,12 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
     if (!isOpen) return;
     const opener = document.activeElement as HTMLElement | null;
     dialogRef.current?.focus({ preventScroll: true });
-    return () => opener?.focus({ preventScroll: true });
+    return () => {
+      const target = opener && opener !== document.body && opener.isConnected
+        ? opener
+        : document.getElementById('manage-teams-trigger');
+      target?.focus({ preventScroll: true });
+    };
   }, [isOpen]);
 
   useEffect(() => {
@@ -769,10 +774,11 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                <label htmlFor="new-team-morning-default" className="mb-1 block text-[11px] font-semibold text-slate-600">
                   Default Weekday Mrng
                 </label>
                 <select
+                  id="new-team-morning-default"
                   value={morningDefault}
                   onChange={(e) => setMorningDefault(Number(e.target.value))}
                   className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
@@ -786,10 +792,11 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                <label htmlFor="new-team-afternoon-default" className="mb-1 block text-[11px] font-semibold text-slate-600">
                   Default Weekday Aftn
                 </label>
                 <select
+                  id="new-team-afternoon-default"
                   value={afternoonDefault}
                   onChange={(e) => setAfternoonDefault(Number(e.target.value))}
                   className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
@@ -805,10 +812,11 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                <label htmlFor="new-team-weekend-default" className="mb-1 block text-[11px] font-semibold text-slate-600">
                   Default Weekend
                 </label>
                 <select
+                  id="new-team-weekend-default"
                   value={weekendDefault}
                   onChange={(e) => setWeekendDefault(e.target.value as WeekendMode)}
                   className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"

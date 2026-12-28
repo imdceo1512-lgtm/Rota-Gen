@@ -166,6 +166,20 @@ async function browserRun(label, exe) {
         return v;
       });
     }
+    await check(label + ' viewer at 200 percent text', async () => {
+      await page.call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+      try {
+        await sleep(300);
+        const layout = await page.eval(`(() => {
+          document.documentElement.style.fontSize = '200%';
+          return { width: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth };
+        })()`);
+        if (layout.scroll > layout.width + 1) throw Error('Text reflow ' + JSON.stringify(layout));
+        return layout;
+      } finally {
+        await page.eval("document.documentElement.style.fontSize = ''");
+      }
+    });
     await page.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await sleep(500);
     const click = async label => {
@@ -325,6 +339,21 @@ async function browserRun(label, exe) {
       } finally {
         await page.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       }
+      await check(label + ' editor at 200 percent text', async () => {
+        await page.call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+        try {
+          await sleep(300);
+          const layout = await page.eval(`(() => {
+            document.documentElement.style.fontSize = '200%';
+            return { width: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth };
+          })()`);
+          if (layout.scroll > layout.width + 1) throw Error('Text reflow ' + JSON.stringify(layout));
+          return layout;
+        } finally {
+          await page.eval("document.documentElement.style.fontSize = ''");
+          await page.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        }
+      });
       return { rejected, signedIn, managerWidths };
     });
     const checkInputList = async (published) => {

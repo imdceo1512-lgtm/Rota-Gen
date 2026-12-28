@@ -1962,6 +1962,7 @@ export function App() {
 
             {isSuperAdmin && !isViewerPreview && (
               <button
+                id="manage-teams-trigger"
                 type="button"
                 onClick={() => setIsManageTeamsModalOpen(true)}
                 className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-indigo-800 shadow-xs hover:bg-indigo-100"

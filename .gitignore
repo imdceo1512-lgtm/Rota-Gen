@@ -40,3 +40,13 @@ DBA_Rota_Backup_*.json
 /coverage/
 __pycache__/
 *.tsbuildinfo
+
+# Local QA reports and report generation script
+/E2E_ANDROID_REVIEW.md
+/E2E_FINAL.md
+/E2E_FREE_TIER.md
+/E2E_RETEST.md
+/E2E_TEST_AUDIT.md
+/MOBILE_SCROLL_RETEST_2026-12-28.md
+/SECURITY_PAGESPEED_RETEST_2026-12-27.md
+/tests/render-audit.py

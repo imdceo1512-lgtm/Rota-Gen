@@ -213,7 +213,7 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
     <div className="space-y-3">
       {/* Day Selector Bar */}
       <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-xs space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2">
           <button
             type="button"
             disabled={selectedIdx <= 0}
@@ -224,7 +224,7 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
             Prev
           </button>
 
-          <div className="text-center">
+          <div className="min-w-0 text-center [overflow-wrap:anywhere]">
             <div className="flex flex-wrap items-center justify-center gap-1.5 text-sm font-bold text-slate-900">
               <Calendar className="h-4 w-4 text-emerald-700" />
               <span>
@@ -250,7 +250,7 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedIso(todayIso)}
-                className="mt-1 inline-flex items-center rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                className="mt-1 inline-flex max-w-full items-center rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100"
               >
                 Jump to Today
               </button>

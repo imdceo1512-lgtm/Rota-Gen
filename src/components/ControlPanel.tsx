@@ -371,7 +371,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3">
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
           {/* Month / Year selector with Previous / Next buttons */}
-          <div className="flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-1.5 py-1 shadow-xs">
+          <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1 rounded-lg border border-slate-300 bg-white px-1.5 py-1 shadow-xs">
             <button
               type="button"
               onClick={() => stepMonth(-1)}
@@ -386,7 +386,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               aria-label="Month"
               value={monthIndex}
               onChange={(e) => onChangeMonthYear(year, Number(e.target.value))}
-              className="bg-transparent text-sm font-semibold text-slate-900 focus:outline-none"
+              className="min-w-0 max-w-full bg-transparent text-sm font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
             >
               {MONTH_NAMES.map((m, idx) => (
                 <option key={m} value={idx}>
@@ -398,7 +398,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               aria-label="Year"
               value={year}
               onChange={(e) => onChangeMonthYear(Number(e.target.value), monthIndex)}
-              className="border-l border-slate-200 bg-transparent pl-2 text-sm font-semibold text-slate-900 focus:outline-none"
+              className="min-w-0 max-w-full border-l border-slate-200 bg-transparent pl-2 text-sm font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
             >
               {yearOptions.map((y) => (
                 <option key={y} value={y}>
