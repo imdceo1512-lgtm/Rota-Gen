@@ -44,6 +44,11 @@ async function startFixture(label) {
     headers:{'Content-Type':'application/json', Authorization:'Bearer '+token}, body:JSON.stringify({roster,months:{[monthKey]:record}}) });
   if (!seed.ok) throw Error('Local fixture setup failed');
   await seed.text();
+  const secondTeam = await mf.dispatchFetch('http://localhost/api/teams', {method:'POST',
+    headers:{'Content-Type':'application/json', Authorization:'Bearer '+token},
+    body:JSON.stringify({name:'Sybase Operations',slug:'sybase',locations:['Chennai','Bangalore','Pune']})});
+  if (!secondTeam.ok) throw Error('Local second team fixture setup failed: '+secondTeam.status);
+  await secondTeam.text();
   db = await mf.getD1Database('DB');
 
 }
@@ -357,6 +362,50 @@ async function browserRun(label, exe) {
       await sleep(400);
       const button = await page.eval("(()=>{const b=document.querySelector('button[aria-label=\"Close modal\"]');if(!b)return false;b.click();return true})()");
       if(!button)throw Error('No close control');return 'Opened and closed';
+    });
+    await check(label+' Manage Teams mobile layout and scrolling',async()=>{
+      await page.eval("[...document.querySelectorAll('button')].find(b=>b.innerText.includes('Manage Teams')).click()");
+      const layouts=[];
+      try {
+        const focus=await page.eval(`(()=>{
+          const dialog=document.querySelector('[aria-labelledby="manage-teams-title"]');
+          const items=[...dialog.querySelectorAll('input:enabled,select:enabled,button:enabled')].filter(e=>e.getClientRects().length);
+          const initial=dialog.contains(document.activeElement);
+          dialog.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}));
+          const back=document.activeElement===items.at(-1);
+          items.at(-1).dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));
+          return {initial,back,forward:document.activeElement===items[0]};
+        })()`);
+        if(!focus.initial||!focus.back||!focus.forward)throw Error('Dialog focus failed '+JSON.stringify(focus));
+        for(const width of [320,390,768,1440]){
+          await page.call('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:width<600});
+          await sleep(350);
+          const v=await page.eval(`(()=>{
+            const dialog=document.querySelector('[aria-labelledby="manage-teams-title"]');
+            const cards=[...dialog.querySelectorAll('[data-team-card-layout]')];
+            const box=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width}};
+            const body=dialog.querySelector('.overflow-y-auto');
+            const form=dialog.querySelector('form'); form.scrollIntoView({block:'end'});
+            return {width:innerWidth,dialog:box(dialog),scrollable:body.scrollHeight>body.clientHeight,scrolled:body.scrollTop>0,
+              cards:cards.map(c=>({layout:box(c),details:box(c.querySelector('[data-team-details]')),actions:box(c.querySelector('[data-team-actions]'))}))};
+          })()`);
+          if(v.cards.length!==2||v.dialog.right>width+1||v.cards.some(c=>c.details.width<Math.min(180,c.layout.width-2)||c.actions.right>c.layout.right+1||
+            (width<768&&c.actions.top<c.details.bottom-1))||(width<600&&(!v.scrollable||!v.scrolled)))throw Error(JSON.stringify(v));
+          layouts.push({width,scrollable:v.scrollable,scrolled:v.scrolled,detailWidths:v.cards.map(c=>Math.round(c.details.width))});
+        }
+        for(const index of [0,1]){
+          await page.eval(` [...document.querySelectorAll('[data-team-actions]')][${index}].querySelectorAll('button').forEach(b=>{if(b.innerText.trim()==='Edit')b.click()}) `);
+          await sleep(300);
+          const editing=await page.eval("[...document.querySelectorAll('[aria-labelledby=manage-teams-title] button')].some(b=>b.innerText.trim()==='Save')");
+          if(!editing)throw Error('Team edit form unavailable for card '+index);
+          await page.eval("[...document.querySelectorAll('[aria-labelledby=manage-teams-title] button')].find(b=>b.innerText.trim()==='Cancel').click()");
+          await sleep(200);
+        }
+        return {layouts,focus,editedAndCancelled:2};
+      } finally {
+        await page.eval("document.querySelector('[aria-label=\"Close modal\"]')?.click()");
+        await page.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+      }
     });
     await page.eval("document.querySelector('[aria-label=\"Next Month\"]').click()");
     await sleep(900);

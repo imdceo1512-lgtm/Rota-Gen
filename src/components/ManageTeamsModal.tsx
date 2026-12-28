@@ -104,6 +104,14 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const dialogRef = React.useRef<HTMLDivElement>(null);
+
+  React.useLayoutEffect(() => {
+    if (!isOpen) return;
+    const opener = document.activeElement as HTMLElement | null;
+    dialogRef.current?.focus({ preventScroll: true });
+    return () => opener?.focus({ preventScroll: true });
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -115,6 +123,24 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
   }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const handleDialogKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (!busy) onClose();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+      'input:enabled, select:enabled, textarea:enabled, button:enabled, a[href], [tabindex="0"]'
+    )).filter(item => item.getClientRects().length);
+    const first = items[0], last = items[items.length - 1];
+    if (!first || !last) { event.preventDefault(); return; }
+    if (document.activeElement === event.currentTarget || document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  };
 
   const flashNotice = (msg: string) => {
     setNotice(msg);
@@ -299,15 +325,15 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 p-0 sm:p-4 backdrop-blur-xs">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-xl border border-slate-200 bg-white shadow-2xl">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="manage-teams-title" tabIndex={-1} onKeyDown={handleDialogKey} className="flex max-h-[92vh] supports-[height:100dvh]:max-h-[92dvh] w-full min-w-0 max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3.5 sm:px-5">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3.5 sm:px-5">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-700 text-white">
               <Building2 className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-sm sm:text-base font-bold text-slate-900">
+              <h2 id="manage-teams-title" className="text-sm sm:text-base font-bold text-slate-900">
                 Manage Teams (Super Admin)
               </h2>
               <p className="text-[11px] text-slate-500">
@@ -319,14 +345,14 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-200/70 hover:text-slate-800"
+            className="min-h-[36px] min-w-[36px] shrink-0 flex items-center justify-center rounded-lg text-slate-600 hover:bg-slate-200/70 hover:text-slate-800"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5 text-xs">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-5 text-xs">
           {error && (
             <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 font-medium text-red-700">
               {error}
@@ -356,8 +382,8 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                     }`}
                   >
                     {!isEditing ? (
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1 min-w-0 flex-1">
+                      <div data-team-card-layout className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-start">
+                        <div data-team-details className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-sm font-bold text-slate-900">{t.name}</span>
                             <code className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-mono text-slate-700">
@@ -374,16 +400,16 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                               </span>
                             )}
                           </div>
-                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                          <div className="flex flex-col gap-1 text-xs text-slate-700 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
                             <span className="inline-flex items-center gap-1">
                               <MapPin className="h-3 w-3 text-orange-600" />
                               {t.locations.join(', ')}
                             </span>
-                            <span>·</span>
+                            <span className="hidden sm:inline" aria-hidden="true">·</span>
                             <span>
                               Team Admin: <strong className="text-slate-900">{t.teamAdminName ?? 'Super Admin'}</strong>
                             </span>
-                            <span>·</span>
+                            <span className="hidden sm:inline" aria-hidden="true">·</span>
                             <span>
                               Defaults: Mrng <strong>{t.defaultMorningHeadcount ?? 2}</strong> · Aftn{' '}
                               <strong>{t.defaultAfternoonHeadcount ?? 4}</strong> · Weekend{' '}
@@ -398,14 +424,14 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                             </span>
                             {typeof t.memberCount === 'number' && (
                               <>
-                                <span>·</span>
+                                <span className="hidden sm:inline" aria-hidden="true">·</span>
                                 <span>{t.memberCount} member(s)</span>
                               </>
                             )}
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div data-team-actions className="flex min-w-0 flex-wrap items-center gap-2">
                           {!isActive && (
                             <button
                               type="button"
