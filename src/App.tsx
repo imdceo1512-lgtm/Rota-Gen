@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -21,17 +21,13 @@ import {
   Users,
 } from 'lucide-react';
 import { AccessModal } from './components/AccessModal';
-import { ControlPanel } from './components/ControlPanel';
+import { DeferredSection } from './components/DeferredSection';
 import { DayCardView } from './components/DayCardView';
 import { EmergencyUnpublishModal } from './components/EmergencyUnpublishModal';
 import { ExtremeOverrideModal } from './components/ExtremeOverrideModal';
-import { FairnessSummaryTable } from './components/FairnessSummaryTable';
-import { HistoryView } from './components/HistoryView';
-import { ManageTeamsModal } from './components/ManageTeamsModal';
 import { RotaGridTable } from './components/RotaGridTable';
 import { RotaRulesPanel } from './components/RotaRulesPanel';
 import { ShiftLegend } from './components/ShiftLegend';
-import { TeamManagerModal } from './components/TeamManagerModal';
 import { ViewerDashboard } from './components/ViewerDashboard';
 import {
   DEFAULT_LOCATIONS,
@@ -121,6 +117,12 @@ import {
   saveTeamsConfig,
   toMonthKey,
 } from './utils/storage';
+
+const ControlPanel = lazy(() => import('./components/ControlPanel').then(m => ({ default: m.ControlPanel })));
+const FairnessSummaryTable = lazy(() => import('./components/FairnessSummaryTable').then(m => ({ default: m.FairnessSummaryTable })));
+const HistoryView = lazy(() => import('./components/HistoryView').then(m => ({ default: m.HistoryView })));
+const ManageTeamsModal = lazy(() => import('./components/ManageTeamsModal').then(m => ({ default: m.ManageTeamsModal })));
+const TeamManagerModal = lazy(() => import('./components/TeamManagerModal').then(m => ({ default: m.TeamManagerModal })));
 
 interface BufferedEdit {
   memberId: string;
@@ -2107,6 +2109,7 @@ export function App() {
           />
         ) : (
           <>
+            <DeferredSection>
             <ControlPanel
               key={JSON.stringify([activeTeam.id, currentMonthKey])}
               locations={activeTeam.locations}
@@ -2155,6 +2158,7 @@ export function App() {
               onSaveManualEdits={handleSaveManualEdits}
               onCancelManualEdits={handleCancelManualEdits}
             />
+            </DeferredSection>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-[240px] flex-1">
@@ -2462,27 +2466,32 @@ export function App() {
                     </div>
                   );
                 })()}
+                <DeferredSection>
                 <FairnessSummaryTable
                   locations={activeTeam.locations}
                   stats={stats}
                   carryOver={carryOver}
                   morningHeadcount={activeMorningHeadcount}
                 />
+                </DeferredSection>
               </>
             )}
 
             {activeTab === 'fairness' && (
+              <DeferredSection>
               <FairnessSummaryTable
                 locations={activeTeam.locations}
                 stats={stats}
                 carryOver={carryOver}
                 morningHeadcount={activeMorningHeadcount}
               />
+              </DeferredSection>
             )}
 
             {activeTab === 'rules' && <RotaRulesPanel />}
 
             {activeTab === 'history' && (
+              <DeferredSection>
               <HistoryView
                 locations={activeTeam.locations}
                 roster={roster}
@@ -2498,11 +2507,14 @@ export function App() {
                 onExportBackup={handleExportBackup}
                 onImportBackup={handleImportBackup}
               />
+              </DeferredSection>
             )}
           </>
         )}
       </main>
 
+      {isTeamModalOpen && canEditCurrentTeam && (
+      <DeferredSection onDismiss={() => setIsTeamModalOpen(false)}>
       <TeamManagerModal
         isOpen={isTeamModalOpen && canEditCurrentTeam}
         onClose={() => setIsTeamModalOpen(false)}
@@ -2512,6 +2524,8 @@ export function App() {
         roster={roster}
         onChangeRoster={handleRosterChange}
       />
+      </DeferredSection>
+      )}
 
       <AccessModal
         isOpen={isAccessModalOpen}
@@ -2546,6 +2560,8 @@ export function App() {
         onChangeOwnPassword={handleChangeOwnPassword}
       />
 
+      {isManageTeamsModalOpen && isSuperAdmin && (
+      <DeferredSection onDismiss={() => setIsManageTeamsModalOpen(false)}>
       <ManageTeamsModal
         isOpen={isManageTeamsModalOpen && isSuperAdmin}
         onClose={() => setIsManageTeamsModalOpen(false)}
@@ -2559,6 +2575,8 @@ export function App() {
         onAssignTeamAdmin={handleAssignTeamAdmin}
         onDeleteTeam={handleDeleteTeam}
       />
+      </DeferredSection>
+      )}
 
       <ExtremeOverrideModal
         proposals={pendingOverrides}
