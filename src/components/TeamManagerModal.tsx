@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Pencil, Plus, Trash2, Users, X, Check, RotateCcw } from 'lucide-react';
+import { handleDialogKeyDown, useDialogFocus } from '../utils/dialogA11y';
 import {
   LOCATIONS,
   ROLES,
@@ -37,6 +38,9 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
   const [editName, setEditName] = useState('');
   const [editLocation, setEditLocation] = useState<Location>(activeLocations[0] ?? 'Chennai');
   const [editRole, setEditRole] = useState<Role>('Mid');
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useDialogFocus(isOpen, dialogRef, 'input[type="text"]');
 
   if (!isOpen) return null;
 
@@ -95,7 +99,15 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 p-0 sm:p-4 backdrop-blur-[1px]">
-      <div className="flex max-h-[92vh] sm:max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl sm:rounded-xl border border-slate-200 bg-white shadow-2xl">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="team-manager-title"
+        tabIndex={-1}
+        onKeyDown={(e) => handleDialogKeyDown(e, false, onClose)}
+        className="flex max-h-[92vh] sm:max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl sm:rounded-xl border border-slate-200 bg-white shadow-2xl"
+      >
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 sm:px-5 py-3.5">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -103,7 +115,7 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
               <Users className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-semibold text-slate-900 truncate">
+              <h2 id="team-manager-title" className="text-sm sm:text-base font-semibold text-slate-900 truncate">
                 Team Manager{teamName ? ` · ${teamName}` : ''}
               </h2>
               <p className="text-xs text-slate-500">
@@ -223,7 +235,9 @@ export const TeamManagerModal: React.FC<TeamManagerModalProps> = ({
                               e.preventDefault();
                               saveEdit();
                             } else if (e.key === 'Escape') {
+                              e.stopPropagation();
                               setEditingId(null);
+                              requestAnimationFrame(() => dialogRef.current?.focus({ preventScroll: true }));
                             }
                           }}
                           className="w-full max-w-[180px] rounded border border-slate-300 px-2 py-1 text-sm"

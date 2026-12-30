@@ -22,6 +22,8 @@ export interface GenerateRotaInput {
   leaveRequests: LeaveRequest[];
   weekends: WeekendConfig[];
   carryOver?: CarryOverMap | null;
+  /** Keep the preceding month's projected boundary cells on initial generation. */
+  preserveBoundaryCells?: boolean;
   /** Default 2 (SLM + IML). Configurable per team / month. */
   morningHeadcount?: number;
   /** Default 4 (SLA + IAL + 2 IA). Configurable per team / month. */
@@ -64,6 +66,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     leaveRequests,
     weekends,
     carryOver,
+    preserveBoundaryCells = true,
     morningHeadcount = 2,
     afternoonHeadcount = 4,
   } = input;
@@ -791,7 +794,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
   const preservedBoundaryWeekdayIsos = new Set<string>();
   const preservedBoundaryWeekendSats = new Set<string>();
   for (const m of roster) {
-    const bCells = carryOver?.[m.id]?.prevBoundaryCells ?? {};
+    const bCells = preserveBoundaryCells ? (carryOver?.[m.id]?.prevBoundaryCells ?? {}) : {};
     const bRedeemed = carryOver?.[m.id]?.prevBoundaryRedeemed ?? {};
     const bHolRef = carryOver?.[m.id]?.prevBoundaryHolidayRef ?? {};
     for (const [iso, code] of Object.entries(bCells)) {

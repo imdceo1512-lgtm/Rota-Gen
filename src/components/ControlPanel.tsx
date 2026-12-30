@@ -79,7 +79,6 @@ interface ControlPanelProps {
   stats: MemberStats[];
   holidays: HolidayMap;
   grid: RotaGrid;
-  redeemedCOCells?: Record<string, Record<string, boolean>>;
   onAddHoliday: (location: Location, dateIso: string) => void;
   onAddHolidayAll: (dateIso: string) => void;
   onRemoveHoliday: (location: Location, dateIso: string) => void;
@@ -129,7 +128,6 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   stats,
   holidays,
   grid,
-  redeemedCOCells,
   onAddHoliday,
   onAddHolidayAll,
   onRemoveHoliday,
@@ -505,10 +503,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 type="button"
                 onClick={handleGenerateClick}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-800 disabled:opacity-45"
-                title="Generate or regenerate draft rota"
+                title="Generate or regenerate the entire selected month"
               >
                 <Sparkles className="h-4 w-4" />
-                {hasGenerated ? 'Regenerate draft' : 'Generate Rota'}
+                {hasGenerated ? 'Regenerate entire month' : 'Generate Rota'}
               </button>
 
               {hasGenerated && (

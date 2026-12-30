@@ -37,6 +37,7 @@ jobs:
           npm --prefix worker test
       - name: Scheduling, restore, access and storage tests
         run: |
+          node tests/audit-new-features.mjs
           node tests/audit-engine.mjs
           node tests/audit-rules.mjs
           node tests/audit-exports.mjs

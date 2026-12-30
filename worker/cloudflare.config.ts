@@ -1,4 +1,4 @@
-import { bindings, defineConfig, exports as workerExports } from "cf/config";
+import { bindings, defineConfig, triggers, exports as workerExports } from "cf/config";
 import * as entrypoint from "./src/edge.ts" with { type: "cf-worker" };
 
 export default defineConfig({
@@ -7,6 +7,7 @@ export default defineConfig({
 		compatibilityDate: "2026-12-17",
 		compatibilityFlags: ["nodejs_compat"],
 		entrypoint,
+		triggers: [triggers.scheduled({ schedule: "5 0 * * *" })],
 		exports: {
 			RotaService: workerExports.durableObject({ storage: "sqlite" }),
 		},

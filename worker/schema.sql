@@ -86,3 +86,13 @@ CREATE TABLE IF NOT EXISTS rota_audit_log (
 CREATE INDEX IF NOT EXISTS idx_rota_months_pub ON rota_months (team_id, is_published, month_key);
 CREATE INDEX IF NOT EXISTS idx_rota_requests_status ON rota_access_requests (team_id, status, requested_at);
 CREATE INDEX IF NOT EXISTS idx_rota_audit_ts ON rota_audit_log (team_id, timestamp DESC);
+
+-- Version snapshots are pruned independently of the authoritative rota and audit log.
+CREATE TABLE IF NOT EXISTS rota_month_versions (
+  team_id TEXT NOT NULL,
+  month_key TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  saved_by TEXT,
+  payload TEXT NOT NULL,
+  PRIMARY KEY (team_id, month_key, updated_at)
+);

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { scryptSync } from "node:crypto";
 import { build } from "esbuild";
 import { createTestWorker } from './create-test-worker.mjs';
 import { mkdtempSync, rmSync } from "node:fs";
@@ -244,6 +245,33 @@ try {
 	assert.equal(viewerMw.data.teams.length, 2);
 	assert.deepEqual(Object.keys(viewerMw.data.months), []);
 
+	// Version access is authenticated and team-scoped. A stale write creates no snapshot.
+	const now = new Date();
+	const versionDate = [0, -1, 1].map(offset => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1))).find(d => !["2026-12", "2027-01"].includes(d.toISOString().slice(0, 7)));
+	const versionMonth = versionDate.toISOString().slice(0, 7);
+	const versionRecord = { monthKey: versionMonth, year: versionDate.getUTCFullYear(), monthIndex: versionDate.getUTCMonth(), isPublished: false,
+		hasGenerated: false, holidays: {}, weekends: [], leaveRequests: [], metadata: null, grid: {} };
+	const firstVersion = await api(mf, "/api/months/" + versionMonth + "?team=db2-oracle", {
+		method: "PUT", token: sandeepToken, body: { record: versionRecord },
+	});
+	assert.equal(firstVersion.status, 200);
+	const secondVersion = await api(mf, "/api/months/" + versionMonth + "?team=db2-oracle", {
+		method: "PUT", token: sandeepToken, body: { record: versionRecord, expectedUpdatedAt: firstVersion.data.updatedAt },
+	});
+	assert.equal(secondVersion.status, 200);
+	const staleVersion = await api(mf, "/api/months/" + versionMonth + "?team=db2-oracle", {
+		method: "PUT", token: sandeepToken, body: { record: versionRecord, expectedUpdatedAt: firstVersion.data.updatedAt },
+	});
+	assert.equal(staleVersion.status, 409);
+	assert.equal((await api(mf, "/api/months/" + versionMonth + "/versions?team=db2-oracle")).status, 401);
+	assert.equal((await api(mf, "/api/months/" + versionMonth + "/versions?team=db2-oracle", { token: karthikToken })).status, 403);
+	const versionList = await api(mf, "/api/months/" + versionMonth + "/versions?team=db2-oracle", { token: sandeepToken });
+	assert.equal(versionList.status, 200);
+	assert.equal(versionList.data.versions.length, 2);
+	const versionDownload = await api(mf, "/api/months/" + versionMonth + "/versions/" + encodeURIComponent(firstVersion.data.updatedAt) + "?team=db2-oracle", { token: sandeepToken });
+	assert.equal(versionDownload.status, 200);
+	assert.equal(versionDownload.data.record.updatedAt, firstVersion.data.updatedAt);
+
 	// 10. Revoke Hari -> Hari token immediately gets 401
 	const revokeRes = await api(mf, "/api/access/revoke", {
 		method: "POST",
@@ -279,7 +307,7 @@ try {
 
 	// Pre-populate legacy single-team D1 tables (NO team_id columns)
 	const db = await mfMig.getD1Database("DB");
-	const legacyPinHash = await (async () => {
+	const makeLegacyHmac = async (pinText) => {
 		const salt = "0102030405060708090a0b0c0d0e0f10";
 		const key = await crypto.subtle.importKey(
 			"raw",
@@ -288,9 +316,26 @@ try {
 			false,
 			["sign"]
 		);
-		const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${salt}:sandeepLive99`));
+		const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${salt}:${pinText}`));
 		const hex = Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, "0")).join("");
 		return `${salt}:${hex}`;
+	};
+	const legacyPinHash = await makeLegacyHmac("sandeepLive99");
+	const legacyShortPinHash = await makeLegacyHmac("2026");
+	const legacyP5Hash = await (async () => {
+		const saltHex = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+		const salt = Uint8Array.from(saltHex.match(/../g).map((x) => Number.parseInt(x, 16)));
+		const key = await crypto.subtle.importKey(
+			"raw",
+			new TextEncoder().encode("test-only-hmac-secret-32-bytes-minimum"),
+			{ name: "HMAC", hash: "SHA-256" },
+			false,
+			["sign"]
+		);
+		const peppered = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("legacyScrypt88"));
+		const derived = new Uint8Array(scryptSync(new Uint8Array(peppered), salt, 32, { N: 16_384, r: 8, p: 5 }));
+		const hex = Array.from(derived).map((b) => b.toString(16).padStart(2, "0")).join("");
+		return `scrypt:16384:8:5:${saltHex}:${hex}`;
 	})();
 
 	await db.batch([
@@ -302,6 +347,7 @@ try {
 		db.prepare("CREATE TABLE rota_audit_log (id TEXT PRIMARY KEY, timestamp TEXT NOT NULL, actor TEXT NOT NULL, actor_role TEXT, month_key TEXT NOT NULL, action TEXT NOT NULL, category TEXT, is_post_publish INTEGER NOT NULL DEFAULT 0, details TEXT)"),
 		db.prepare("INSERT INTO rota_roster VALUES ('m-5', 'Vinay', 'Bangalore', 'SME', 0)"),
 		db.prepare("INSERT INTO rota_roster VALUES ('m-3', 'Sandeep', 'Chennai', 'SME', 1)"),
+		db.prepare("INSERT INTO rota_roster VALUES ('m-6', 'Hari', 'Chennai', 'Lead', 2)"),
 		db.prepare(
 			"INSERT INTO rota_months VALUES ('2026-12', 2026, 11, 1, '2026-12-25T10:00:00Z', 'Sandeep', '2026-12-26T09:55:53Z', 'Sandeep', '2026-12-26T09:55:53Z', ?)"
 		).bind(JSON.stringify({ monthKey: "2026-12", year: 2026, monthIndex: 11, grid: { "m-5": { "2026-12-25": "Weekend" } } })),
@@ -312,6 +358,12 @@ try {
 			"INSERT INTO rota_users VALUES ('ed-vinay', 'Vinay', ?, 'editor', 'm-5', 'Sandeep', '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z')"
 		).bind(legacyPinHash),
 		db.prepare(
+			"INSERT INTO rota_users VALUES ('ed-hari', 'Hari', ?, 'editor', 'm-6', 'Sandeep', '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z')"
+		).bind(legacyShortPinHash),
+		db.prepare(
+			"INSERT INTO rota_users VALUES ('ed-p5', 'LegacyScrypt', ?, 'editor', NULL, 'Sandeep', '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z')"
+		).bind(legacyP5Hash),
+		db.prepare(
 			"INSERT INTO rota_audit_log VALUES ('au-legacy-1', '2026-12-26T09:55:53Z', 'Sandeep', 'admin', '2026-12', 'Preserved manual edit', 'manual_edit', 1, NULL)"
 		),
 	]);
@@ -320,7 +372,7 @@ try {
 	const migViewer = await api(mfMig, "/api/state");
 	assert.equal(migViewer.status, 200);
 	assert.equal(migViewer.data.activeTeam.id, "db2-oracle");
-	assert.equal(migViewer.data.roster.length, 2);
+	assert.equal(migViewer.data.roster.length, 3);
 	assert.equal(migViewer.data.months["2026-12"].grid["m-5"]["2026-12-25"], "Weekend");
 
 	// Sandeep logs in with exact preserved password and sees role upgraded to super_admin + audit preserved
@@ -331,12 +383,75 @@ try {
 	assert.equal(migLogin.status, 200);
 	assert.equal(migLogin.data.user.role, "super_admin");
 
+	// Legacy <8-char PIN user must verify old PIN, upgrade cleanly via 428, and never remain locked out
+	const hariWrongShort = await api(mfMig, "/api/auth/login", {
+		method: "POST",
+		body: { name: "Hari", teamId: "db2-oracle", pin: "9999" },
+	});
+	assert.equal(hariWrongShort.status, 401);
+
+	const hariNeedsUpgrade = await api(mfMig, "/api/auth/login", {
+		method: "POST",
+		body: { name: "Hari", teamId: "db2-oracle", pin: "2026" },
+	});
+	assert.equal(hariNeedsUpgrade.status, 428);
+	assert.equal(hariNeedsUpgrade.data.token, undefined);
+
+	const hariTooShortNext = await api(mfMig, "/api/auth/login", {
+		method: "POST",
+		body: { name: "Hari", teamId: "db2-oracle", pin: "2026", nextPin: "1234567" },
+	});
+	assert.equal(hariTooShortNext.status, 400);
+
+	const hariUpgraded = await api(mfMig, "/api/auth/login", {
+		method: "POST",
+		body: { name: "Hari", teamId: "db2-oracle", pin: "2026", nextPin: "hariUpdated88" },
+	});
+	assert.equal(hariUpgraded.status, 200);
+	assert.ok(hariUpgraded.data.token);
+
+	const hariOldRejected = await api(mfMig, "/api/auth/login", {
+		method: "POST",
+		body: { name: "Hari", teamId: "db2-oracle", pin: "2026" },
+	});
+	assert.equal(hariOldRejected.status, 401);
+
+	// Existing scrypt p=5 hashes verify without a downgrade.
+	const p5Login = await api(mfMig, "/api/auth/login", {
+		method: "POST",
+		body: { name: "LegacyScrypt", teamId: "db2-oracle", pin: "legacyScrypt88" },
+	});
+	assert.equal(p5Login.status, 200);
+	const p5After = await db.prepare("SELECT pin_hash FROM rota_users WHERE id = 'ed-p5'").first();
+	assert.equal(p5After.pin_hash, legacyP5Hash);
+
 	const migAdminState = await api(mfMig, "/api/state", { token: migLogin.data.token });
 	assert.equal(migAdminState.data.auditLog.length, 1);
 	assert.equal(migAdminState.data.auditLog[0].action, "Preserved manual edit");
 	const vinayUser = migAdminState.data.accessConfig.admins.find((u) => u.name === "Vinay");
 	assert.equal(vinayUser.role, "editor");
 	assert.equal(vinayUser.teamId, "db2-oracle");
+
+	// Edge CORS preflight and rate-limiter (25/5m max; 26th returns 429 without further D1 writes)
+	const preflight = await mfMig.dispatchFetch("https://example.com/api/state", {
+		method: "OPTIONS",
+		headers: { Origin: "https://imdceo1512-lgtm.github.io" },
+	});
+	assert.equal(preflight.status, 204);
+	for (let i = 0; i < 25; i++) {
+		const res = await mfMig.dispatchFetch("https://example.com/api/auth/login", {
+			method: "POST",
+			headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.55" },
+			body: JSON.stringify({ name: "Vinay", pin: "bad" }),
+		});
+		assert.equal(res.status, 401);
+	}
+	const throttled = await mfMig.dispatchFetch("https://example.com/api/auth/login", {
+		method: "POST",
+		headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.55" },
+		body: JSON.stringify({ name: "Vinay", pin: "bad" }),
+	});
+	assert.equal(throttled.status, 429);
 
 	await mfMig.dispose();
 	console.log("ALL MULTI-TEAM WORKER + MIGRATION TESTS PASSED");

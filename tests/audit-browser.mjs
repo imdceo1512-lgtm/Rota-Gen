@@ -308,7 +308,7 @@ async function browserRun(label, exe) {
       await enter('wrong-test'); await click('Sign In'); await sleep(500);
       const rejected = await page.eval("document.body.innerText.includes('Incorrect password')");
       await enter(fixturePassword); await click('Sign In');
-      for(let i=0;i<60;i++){await sleep(150);if(await page.eval("document.body.innerText.includes('Team Manager')"))break}
+      for(let i=0;i<60;i++){await sleep(150);if(await page.eval("document.body.innerText.includes('Team Manager') && document.body.innerText.includes('Export .xlsx')"))break}
       const signedIn = await page.eval("!document.querySelector('input[placeholder=\"Enter password / PIN\"]') && document.body.innerText.includes('Team Manager')");
       if (!rejected || !signedIn) {
         throw Error('Login result ' + JSON.stringify({ rejected, signedIn }));
@@ -388,12 +388,20 @@ async function browserRun(label, exe) {
     });
     for(const name of ['Manage Teams','Team Manager'])await check(label+' '+name+' dialog',async()=>{
       await page.eval("[...document.querySelectorAll('button')].find(b=>b.innerText.includes("+JSON.stringify(name)+")).click()");
-      await sleep(400);
-      const button = await page.eval("(()=>{const b=document.querySelector('button[aria-label=\"Close modal\"]');if(!b)return false;b.click();return true})()");
+      let button = false;
+      for(let i=0;i<20;i++){
+        await sleep(150);
+        button = await page.eval("(()=>{const b=document.querySelector('button[aria-label=\"Close modal\"]');if(!b)return false;b.click();return true})()");
+        if(button) break;
+      }
       if(!button)throw Error('No close control');return 'Opened and closed';
     });
     await check(label+' Manage Teams mobile layout and scrolling',async()=>{
       await page.eval("[...document.querySelectorAll('button')].find(b=>b.innerText.includes('Manage Teams')).click()");
+      for(let i=0;i<20;i++){
+        if(await page.eval("!!document.querySelector('[aria-labelledby=\"manage-teams-title\"]')"))break;
+        await sleep(150);
+      }
       const layouts=[];
       try {
         const focus=await page.eval(`(()=>{
@@ -512,6 +520,22 @@ async function browserRun(label, exe) {
       const closed=await page.eval("!!document.querySelector('section#rota-inputs')&&!document.querySelector('fieldset#rota-inputs')");
       if(!closed)throw Error('Published input form remained editable after Manual Edit ended');
       return {fields,changed:nextMorning,restored:restored.morningHeadcount,audit:{category:audit.category,post:audit.post},closed};
+    });
+    await check(label+' bulk weekday editing stays in the draft',async()=>{
+      const before=await readMonth();
+      await click('Manual Edit');
+      await page.eval("[...document.querySelectorAll('summary')].find(e=>e.textContent.includes('Bulk weekday shift edit')).click()");
+      await page.eval("[...document.querySelectorAll('label')].find(e=>e.textContent.trim()==='Test Member 1').querySelector('input').click()");
+      await page.eval("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='All weekdays').click()");
+      await page.eval("[...document.querySelectorAll('label')].find(e=>e.textContent.includes('Swap with the existing holder')).querySelector('input').click()");
+      await sleep(300);
+      const enabled=await page.eval("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Apply to draft')?.disabled===false");
+      if(!enabled)throw Error('Bulk edit has no applicable cells');
+      await click('Apply to draft'); await sleep(300);
+      await click('Cancel'); await sleep(300);
+      const after=await readMonth();
+      if(JSON.stringify(before.grid)!==JSON.stringify(after.grid))throw Error('Cancel persisted bulk edits');
+      return {enabled,cancelPreserved:true};
     });
     await check(label+' save a published cell and read audit',async()=>{
       await click('Manual Edit');

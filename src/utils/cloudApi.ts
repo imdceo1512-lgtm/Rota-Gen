@@ -318,3 +318,13 @@ export async function cloudDeleteTeam(teamId: string): Promise<void> {
     method: 'DELETE',
   });
 }
+
+export interface CloudVersion { updated_at: string; saved_by: string | null }
+export async function cloudListVersions(monthKey: string, teamId: string): Promise<CloudVersion[]> {
+  const result = await apiRequest<{ versions: CloudVersion[] }>(`/api/months/${encodeURIComponent(monthKey)}/versions${teamQuery(teamId)}`);
+  return result.versions;
+}
+export async function cloudDownloadVersion(monthKey: string, teamId: string, revision: string): Promise<MonthRecord> {
+  const result = await apiRequest<{ record: MonthRecord }>(`/api/months/${encodeURIComponent(monthKey)}/versions/${encodeURIComponent(revision)}${teamQuery(teamId)}`);
+  return result.record;
+}

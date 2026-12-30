@@ -89,12 +89,12 @@ test('Weekend reporting when a shift is missing','Critical warning when only mor
   return [v.isCritical&&v.warnings.includes('No IA coverage'),v.warnings];
 });
 const db=new DatabaseSync(':memory:');
-test('Schema install and repeat','Seven tables, three named indexes, integrity ok',()=>{
+test('Schema install and repeat','Eight tables, three named indexes, integrity ok',()=>{
   const sql=readFileSync('worker/schema.sql','utf8');db.exec(sql);db.exec(sql);
   const tables=db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table'").get().n;
   const indexes=db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE name LIKE 'idx_rota_%'").get().n;
   const integrity=db.prepare('pragma integrity_check').get().integrity_check;
-  return [tables===7&&indexes===3&&integrity==='ok',{tables,indexes,integrity}];
+  return [tables===8&&indexes===3&&integrity==='ok',{tables,indexes,integrity}];
 });
 test('Composite roster uniqueness','Repeated ID can belong to different teams but cannot appear twice in one team',()=>{
   const p=db.prepare("INSERT INTO rota_roster VALUES(?, 'x','Label','Test','SME',1)");

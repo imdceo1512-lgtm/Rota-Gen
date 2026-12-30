@@ -511,7 +511,7 @@ export const AccessModal: React.FC<AccessModalProps> = ({
                   {needsSetup && (
                     <fieldset className="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
                       <legend className="text-sm font-semibold text-emerald-950">Set your private password</legend>
-                      <p role="status" className="text-xs text-emerald-950">Your temporary password is valid. Choose a different password with at least 8 characters before signing in.</p>
+                      <p role="status" className="text-xs text-emerald-950">Your current credential is verified. Choose a new private password with at least 8 characters before signing in.</p>
                       <label className="block text-xs font-medium text-slate-800">
                         New password
                         <input id="setup-password" name="new-password" type="password" autoComplete="new-password" required minLength={MIN_PASSWORD_LENGTH}

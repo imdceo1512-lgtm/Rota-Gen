@@ -11,9 +11,11 @@ import {
 } from 'lucide-react';
 import { MONTH_NAMES, ROLE_BADGE_STYLES, getLocationBadgeStyle } from '../constants';
 import { AuditEntry, CarryOverMap, MonthRecord, TeamMember } from '../types';
+import { VersionHistory } from './VersionHistory';
 
 interface HistoryViewProps {
   locations?: string[];
+  versionTeamId?: string;
   roster: TeamMember[];
   allRecords: Record<string, MonthRecord>;
   currentMonthKey: string;
@@ -27,6 +29,7 @@ interface HistoryViewProps {
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
   locations,
+  versionTeamId,
   roster,
   allRecords,
   currentMonthKey,
@@ -213,6 +216,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         >
                           Open <ArrowRight className="h-3 w-3" />
                         </button>
+                        {versionTeamId && <VersionHistory key={versionTeamId + rec.monthKey} teamId={versionTeamId} monthKey={rec.monthKey} />}
                         {!isCurrent && !rec.isPublished && (
                           <button
                             type="button"

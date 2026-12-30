@@ -1,16 +1,22 @@
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const repositoryTempRoot = fileURLToPath(new URL('../../tmp/', import.meta.url));
-
-// Use the same runtime as the deployment CLI while preserving the single-Worker fixtures.
-export function createTestWorker({resourcePersistencePath, ...options}) {
-  const persistencePath = resourcePersistencePath ?? join(repositoryTempRoot, `miniflare-${randomUUID()}`);
+// SQLite requires a local filesystem on Windows. A mapped workspace drive may
+// not support the locking used by workerd. Each instance gets its own directory.
+export function createTestWorker({ resourcePersistencePath, ...options }) {
+  const ownedPath = resourcePersistencePath ? null : mkdtempSync(join(tmpdir(), 'rota-qa-'));
+  const persistencePath = resourcePersistencePath ?? ownedPath;
   const config = convertV4MiniflareOptions({
     ...options,
     durableObjects: { ROTA_SERVICE: { className: 'RotaService', useSQLite: true } },
   });
-  return new Miniflare({ ...config, resourcePersistencePath: persistencePath });
+  const worker = new Miniflare({ ...config, resourcePersistencePath: persistencePath });
+  const dispose = worker.dispose.bind(worker);
+  worker.dispose = async () => {
+    try { await dispose(); }
+    finally { if (ownedPath) rmSync(ownedPath, { recursive: true, force: true }); }
+  };
+  return worker;
 }

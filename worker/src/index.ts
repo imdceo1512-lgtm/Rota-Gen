@@ -1,4 +1,5 @@
 import { changes, monthChanges, rosterChanges } from "./editHistory";
+import { VERSION_TABLE_SQL, snapshotMonth, pruneVersions } from "./versions";
 import { meetsPasswordMinimum } from '../../src/utils/passwordPolicy';
 import { env } from "cloudflare:workers";
 import { scryptSync } from "node:crypto";
@@ -141,18 +142,47 @@ interface RosterMemberPayload {
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const ALLOWED_ROSTER_ROLES = new Set(["Lead", "SME", "Mid", "Junior", "Sub Junior", "New Joinee"]);
 const initializedDbs = new WeakSet<object>();
-// Keep counters shared across Worker instances. Expire old buckets without retaining IP addresses.
+const rateBuckets = new Map<string, { count: number; expiresAt: number }>();
+let lastRateCleanupMs = 0;
+
+// Enforce rate limits in memory on repeat bursts before falling back to D1 across isolates.
 async function checkRateLimit(bucketKey: string, maxCount: number, windowMs: number): Promise<boolean> {
 	const now = Date.now();
+	const bucketId = `${bucketKey}:${Math.floor(now / windowMs)}`;
+	const expiresAt = (Math.floor(now / windowMs) + 1) * windowMs;
+	const cached = rateBuckets.get(bucketId);
+	if (cached) {
+		if (now < cached.expiresAt) {
+			if (cached.count >= maxCount) return false;
+		} else {
+			rateBuckets.delete(bucketId);
+		}
+	}
+	if (rateBuckets.size > 500) {
+		for (const [k, v] of rateBuckets) {
+			if (now >= v.expiresAt) rateBuckets.delete(k);
+		}
+	}
 	const key = "limit:" + bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256",
-		new TextEncoder().encode(bucketKey + ":" + Math.floor(now / windowMs)))));
-	const [, result] = await env.DB.batch([
-		env.DB.prepare("DELETE FROM rota_app_meta WHERE key LIKE 'limit:%' AND updated_at < ?")
-			.bind(new Date(now - 10 * 60 * 1000).toISOString()),
-		env.DB.prepare("INSERT INTO rota_app_meta (key, value, updated_at) VALUES (?, '1', ?) ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1 RETURNING value")
-			.bind(key, new Date(now).toISOString()),
-	]);
-	return Number((result.results[0] as { value: string })?.value) <= maxCount;
+		new TextEncoder().encode(bucketId))));
+	const upsert = env.DB
+		.prepare("INSERT INTO rota_app_meta (key, value, updated_at) VALUES (?, '1', ?) ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1 RETURNING value")
+		.bind(key, new Date(now).toISOString());
+	let count = 1;
+	if (now - lastRateCleanupMs > 2 * 60 * 1000) {
+		lastRateCleanupMs = now;
+		const [, result] = await env.DB.batch([
+			env.DB.prepare("DELETE FROM rota_app_meta WHERE key LIKE 'limit:%' AND updated_at < ?")
+				.bind(new Date(now - 10 * 60 * 1000).toISOString()),
+			upsert,
+		]);
+		count = Number((result.results[0] as { value: string })?.value) || 1;
+	} else {
+		const row = await upsert.first<{ value: string }>();
+		count = Number(row?.value) || 1;
+	}
+	rateBuckets.set(bucketId, { count, expiresAt });
+	return count <= maxCount;
 }
 
 function getClientIp(request: Request): string {
@@ -259,15 +289,26 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
 	);
 }
 
-// The hosted runtime caps PBKDF2 at 100,000 iterations. Use the OWASP 16 MiB
-// scrypt profile with a separate server pepper and a fresh salt per credential.
+// Keep the established scrypt work factor and verify older p=1 hashes for upgrade.
+// A separate server HMAC pepper and per-credential salt remain in use.
 const SCRYPT_OPTIONS = { N: 16_384, r: 8, p: 5 } as const;
+const LEGACY_SCRYPT_OPTIONS = { N: 16_384, r: 8, p: 1 } as const;
 const PASSWORD_FORMAT = `scrypt:${SCRYPT_OPTIONS.N}:${SCRYPT_OPTIONS.r}:${SCRYPT_OPTIONS.p}:`;
+const LEGACY_SCRYPT_FORMAT = `scrypt:${LEGACY_SCRYPT_OPTIONS.N}:${LEGACY_SCRYPT_OPTIONS.r}:${LEGACY_SCRYPT_OPTIONS.p}:`;
 const TEMPORARY = "enroll:";
 
-async function derivePassword(pin: string, secret: string, salt: Uint8Array): Promise<Uint8Array> {
+function isStrongPasswordHash(hash: string): boolean {
+	return hash.startsWith(PASSWORD_FORMAT) || hash.startsWith(LEGACY_SCRYPT_FORMAT);
+}
+
+async function derivePassword(
+	pin: string,
+	secret: string,
+	salt: Uint8Array,
+	options: { N: number; r: number; p: number } = SCRYPT_OPTIONS
+): Promise<Uint8Array> {
 	const peppered = await crypto.subtle.sign("HMAC", await importHmacKey(secret), new TextEncoder().encode(pin));
-	return new Uint8Array(scryptSync(new Uint8Array(peppered), salt, 32, SCRYPT_OPTIONS));
+	return new Uint8Array(scryptSync(new Uint8Array(peppered), salt, 32, options));
 }
 
 async function hashPin(pin: string, secret: string): Promise<string> {
@@ -276,10 +317,18 @@ async function hashPin(pin: string, secret: string): Promise<string> {
 }
 
 async function verifyPin(pin: string, storedHash: string, secret: string): Promise<boolean> {
-	if (storedHash.startsWith(PASSWORD_FORMAT)) {
-		const [salt, digest] = storedHash.slice(PASSWORD_FORMAT.length).split(":");
+	const scryptMatch = storedHash.startsWith(PASSWORD_FORMAT)
+		? { prefix: PASSWORD_FORMAT, options: SCRYPT_OPTIONS }
+		: storedHash.startsWith(LEGACY_SCRYPT_FORMAT)
+		? { prefix: LEGACY_SCRYPT_FORMAT, options: LEGACY_SCRYPT_OPTIONS }
+		: null;
+	if (scryptMatch) {
+		const [salt, digest] = storedHash.slice(scryptMatch.prefix.length).split(":");
 		if (salt?.length !== 32 || digest?.length !== 64) return false;
-		return crypto.subtle.timingSafeEqual(await derivePassword(pin, secret, hexToBytes(salt)), hexToBytes(digest));
+		return crypto.subtle.timingSafeEqual(
+			await derivePassword(pin, secret, hexToBytes(salt), scryptMatch.options),
+			hexToBytes(digest)
+		);
 	}
 	// Legacy records are upgraded on successful authentication.
 	const idx = storedHash.indexOf(":");
@@ -578,6 +627,7 @@ async function ensureSchemaAndAdmin(db: D1Database, secret: string): Promise<voi
 		}
 	}
 
+	await db.prepare(VERSION_TABLE_SQL).run();
 	const userCols = await db.prepare("PRAGMA table_info(rota_users)").all<{ name: string }>();
 	if (!(userCols.results ?? []).some((c) => c.name === "token_version")) {
 		await db
@@ -610,8 +660,10 @@ async function ensureSchemaAndAdmin(db: D1Database, secret: string): Promise<voi
 	// Only a private deployment binding can enroll a new administrator. During migration,
 	// supplying the binding explicitly rotates a legacy privileged password once.
 	const initial = env.INITIAL_ADMIN_PASSWORD?.trim();
-	if (initial && meetsPasswordMinimum(initial) && !existingSuper?.pin_hash.startsWith(PASSWORD_FORMAT)
-		&& !existingSuper?.pin_hash.startsWith(TEMPORARY)) {
+	const existingSuperProtected = existingSuper
+		? isStrongPasswordHash(existingSuper.pin_hash) || existingSuper.pin_hash.startsWith(TEMPORARY)
+		: false;
+	if (initial && meetsPasswordMinimum(initial) && !existingSuperProtected) {
 		const hash = await hashPin(initial, secret);
 		if (existingSuper) {
 			await db.prepare("UPDATE rota_users SET pin_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ? AND pin_hash = ?")
@@ -682,7 +734,7 @@ async function getAuthenticatedUser(
 		)
 		.bind(payload.sub)
 		.first<StoredUserRow>();
-	if (!row || row.pin_hash === "!inactive" || (row.role === "super_admin" && !row.pin_hash.startsWith(PASSWORD_FORMAT))) return null;
+	if (!row || row.pin_hash === "!inactive" || (row.role === "super_admin" && !isStrongPasswordHash(row.pin_hash))) return null;
 	const tokenVer = payload.ver ?? 1;
 	const currentVer = row.token_version ?? 1;
 	if (tokenVer !== currentVer) return null;
@@ -905,6 +957,24 @@ async function buildStatePayload(
 	};
 }
 
+export function handleEdgeRequest(request: Request): Response | null {
+	const url = new URL(request.url);
+	const allowedOrigin = env?.ALLOWED_ORIGIN || "https://imdceo1512-lgtm.github.io";
+	if (request.method === "OPTIONS") {
+		return new Response(null, {
+			status: 204,
+			headers: buildCorsHeaders(request, allowedOrigin),
+		});
+	}
+	if (url.pathname === "/api/health" && request.method === "GET") {
+		return jsonResponse(request, allowedOrigin, {
+			ok: true,
+			time: new Date().toISOString(),
+		});
+	}
+	return null;
+}
+
 export default {
 	async fetch(request: Request): Promise<Response> {
 		const url = new URL(request.url);
@@ -1064,15 +1134,20 @@ export default {
 				}
 				const temporary = user.role === "super_admin" && user.pin_hash.startsWith(TEMPORARY);
 				const stored = temporary ? user.pin_hash.slice(TEMPORARY.length) : user.pin_hash;
-				if (!meetsPasswordMinimum(pin) || !await verifyPin(pin, stored, secret)) {
+				const strongHash = isStrongPasswordHash(stored);
+				if ((temporary || strongHash) && !meetsPasswordMinimum(pin)) {
+					return errorResponse(request, allowedOrigin, "Incorrect password / PIN.", 401);
+				}
+				if (!await verifyPin(pin, stored, secret)) {
 					return errorResponse(request, allowedOrigin, "Incorrect password / PIN.", 401);
 				}
 
-				if (temporary) {
+				const requiresUpgrade = temporary || !meetsPasswordMinimum(pin);
+				if (requiresUpgrade) {
 					const next = typeof body.nextPin === "string" ? body.nextPin.trim() : "";
 					if (!next) return errorResponse(request, allowedOrigin, "Choose a private password to finish setup.", 428);
-					if (!meetsPasswordMinimum(next) || next === pin || next.includes(pin)) {
-						return errorResponse(request, allowedOrigin, "Use at least 8 characters without the temporary password.", 400);
+					if (!meetsPasswordMinimum(next) || next === pin || (temporary && next.includes(pin))) {
+						return errorResponse(request, allowedOrigin, "Use at least 8 characters without repeating your temporary or current password.", 400);
 					}
 					// One conditional write consumes the temporary credential. Only the
 					// winning request can issue a session, even during simultaneous setup.
@@ -1622,6 +1697,7 @@ export default {
 				await env.DB.batch([
 					env.DB.prepare("DELETE FROM rota_roster WHERE team_id = ?").bind(targetTeam.id),
 					env.DB.prepare("DELETE FROM rota_months WHERE team_id = ?").bind(targetTeam.id),
+					env.DB.prepare("DELETE FROM rota_month_versions WHERE team_id = ?").bind(targetTeam.id),
 					env.DB.prepare("DELETE FROM rota_users WHERE team_id = ?").bind(targetTeam.id),
 					env.DB.prepare("DELETE FROM rota_access_requests WHERE team_id = ?").bind(targetTeam.id),
 					env.DB.prepare("DELETE FROM rota_audit_log WHERE team_id = ?").bind(targetTeam.id),
@@ -2000,7 +2076,8 @@ export default {
 					existing.published_by || existing.published_at
 						? ` [prev publish: ${existing.published_by ?? "Editor"}${existing.published_at ? ` @ ${existing.published_at}` : ""}]`
 						: "";
-				const [unpublished] = await env.DB.batch([
+				const [, unpublished] = await env.DB.batch([
+					snapshotMonth(env.DB, teamId, monthKey, existing.updated_at, null),
 					env.DB
 						.prepare(
 							"UPDATE rota_months SET is_published = 0, published_at = NULL, published_by = NULL, updated_at = ?, payload = ? WHERE team_id = ? AND month_key = ? AND updated_at = ?"
@@ -2015,11 +2092,30 @@ export default {
 						category: "unpublish",
 						isPostPublish: true, onlyAfterChange: true,
 					}),
+					snapshotMonth(env.DB, teamId, monthKey, nowIso, sessionUser.name),
+					pruneVersions(env.DB, new Date(), teamId, { monthKey, updatedAt: nowIso }),
 				]);
 				if (!unpublished.meta.changes) throw new ClientError("Concurrent change. Review the latest rota.",409);
 				return jsonResponse(request, allowedOrigin, { ok: true, updatedAt: nowIso });
 			}
 
+			const versionMatch = /^\/api\/months\/(\d{4}-(?:0[1-9]|1[0-2]))\/versions(?:\/([^/]+))?$/.exec(path);
+			if (versionMatch && request.method === "GET") {
+				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team"));
+				if (!canWriteTeam(sessionUser, targetTeam.id)) return errorResponse(request, allowedOrigin, "Team edit permission required.", 403);
+				const monthKey = versionMatch[1];
+				const source = `SELECT updated_at, saved_by, payload FROM rota_month_versions WHERE team_id = ? AND month_key = ?
+					UNION ALL SELECT updated_at, NULL AS saved_by, payload FROM rota_months m WHERE team_id = ? AND month_key = ?
+					AND NOT EXISTS (SELECT 1 FROM rota_month_versions v WHERE v.team_id = m.team_id AND v.month_key = m.month_key AND v.updated_at = m.updated_at)`;
+				const params = [targetTeam.id, monthKey, targetTeam.id, monthKey];
+				if (versionMatch[2]) {
+					const row = await env.DB.prepare(`SELECT * FROM (${source}) WHERE updated_at = ?`).bind(...params, decodeURIComponent(versionMatch[2])).first<{ payload: string }>();
+					if (!row) return errorResponse(request, allowedOrigin, "Version not found.", 404);
+					return jsonResponse(request, allowedOrigin, { record: JSON.parse(row.payload) });
+				}
+				const rows = await env.DB.prepare(`SELECT updated_at, saved_by FROM (${source}) ORDER BY updated_at DESC`).bind(...params).all();
+				return jsonResponse(request, allowedOrigin, { versions: rows.results });
+			}
 			const monthMatch = /^\/api\/months\/(\d{4}-\d{2})$/.exec(path);
 			if (monthMatch && request.method === "PUT") {
 				const monthKey = monthMatch[1];
@@ -2111,10 +2207,13 @@ export default {
 				const action = publishing ? (existing?.first_published_at ? "RE-PUBLISHED " : "FIRST PUBLISH ") + monthKey :
 					publishedEdit ? "Manual edit to published rota " + monthKey :
 					category === "generate" ? "Generated draft " + monthKey : "Saved draft " + monthKey;
-				const [result] = await env.DB.batch([write, buildAuditInsert(env.DB, {
+				const [, result] = await env.DB.batch([
+					snapshotMonth(env.DB, teamId, monthKey, body.expectedUpdatedAt ?? "", null), write, buildAuditInsert(env.DB, {
 					teamId, actor: sessionUser.name, actorRole: sessionUser.role, monthKey, action, category,
 					isPostPublish: !!existing?.first_published_at || publishedEdit, details, onlyAfterChange: true,
-				})]);
+				}), snapshotMonth(env.DB, teamId, monthKey, nowIso, sessionUser.name),
+					pruneVersions(env.DB, new Date(), teamId, { monthKey, updatedAt: nowIso }),
+				]);
 				if (!result.meta.changes) throw new ClientError("Concurrent change. Review the latest rota.", 409);
 				return jsonResponse(request, allowedOrigin, { ok: true, updatedAt: nowIso });
 			}
@@ -2173,6 +2272,7 @@ export default {
 				}
 				const nowIso = new Date().toISOString();
 				const stmts: D1PreparedStatement[] = [
+					env.DB.prepare("INSERT OR IGNORE INTO rota_month_versions (team_id, month_key, updated_at, saved_by, payload) SELECT team_id, month_key, updated_at, NULL, payload FROM rota_months WHERE team_id = ?").bind(teamId),
 					env.DB.prepare("DELETE FROM rota_roster WHERE team_id = ?").bind(teamId),
 					env.DB.prepare("DELETE FROM rota_months WHERE team_id = ?").bind(teamId),
 				];
@@ -2207,6 +2307,8 @@ export default {
 					);
 				}
 				stmts.push(
+					env.DB.prepare("INSERT OR IGNORE INTO rota_month_versions (team_id, month_key, updated_at, saved_by, payload) SELECT team_id, month_key, updated_at, ?, payload FROM rota_months WHERE team_id = ? AND updated_at = ?").bind(sessionUser.name, teamId, nowIso),
+					pruneVersions(env.DB, new Date(), teamId),
 					buildAuditInsert(env.DB, {
 						teamId,
 						actor: sessionUser.name,

@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ShieldAlert, Unlock, X } from 'lucide-react';
 import { AdminUser } from '../types';
+import { handleDialogKeyDown, useDialogFocus } from '../utils/dialogA11y';
 
 interface EmergencyUnpublishModalProps {
   isOpen: boolean;
@@ -26,6 +27,9 @@ export const EmergencyUnpublishModal: React.FC<EmergencyUnpublishModalProps> = (
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useDialogFocus(isOpen && Boolean(currentAdmin), dialogRef, '#emergency-unpublish-reason');
 
   useEffect(() => {
     if (!isOpen) {
@@ -59,12 +63,20 @@ export const EmergencyUnpublishModal: React.FC<EmergencyUnpublishModalProps> = (
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-md overflow-hidden rounded-xl border border-rose-200 bg-white shadow-xl">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="emergency-unpublish-title"
+        tabIndex={-1}
+        onKeyDown={(e) => handleDialogKeyDown(e, busy, onClose)}
+        className="w-full max-w-md overflow-hidden rounded-xl border border-rose-200 bg-white shadow-xl"
+      >
         <div className="flex items-center justify-between border-b border-rose-200 bg-rose-50 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <ShieldAlert className="h-5 w-5 text-rose-700" />
             <div>
-              <h2 className="text-sm font-bold text-rose-950">
+              <h2 id="emergency-unpublish-title" className="text-sm font-bold text-rose-950">
                 Return to draft
               </h2>
               <p className="text-[11px] text-rose-700">{monthLabel}</p>
