@@ -27,6 +27,7 @@ import {
   TeamMember,
 } from '../types';
 import { formatShortDate, getTodayLocalIso } from '../utils/dateUtils';
+import { rotaCellKey, type RotaCellAddress } from '../utils/rotaCellSelection';
 
 interface DayCardViewProps {
   locations?: string[];
@@ -38,6 +39,9 @@ interface DayCardViewProps {
   redeemedCOCells?: Record<string, Record<string, boolean>>;
   holidayRefCells?: Record<string, Record<string, string>>;
   readOnly?: boolean;
+  selectionMode?: boolean;
+  selectedCells?: ReadonlyMap<string, RotaCellAddress>;
+  onSelectCell?: (memberId: string, dateIso: string) => void;
   showAuditColumns?: boolean;
   onCellChange: (
     memberId: string,
@@ -59,6 +63,9 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
   redeemedCOCells,
   holidayRefCells,
   readOnly = false,
+  selectionMode = false,
+  selectedCells,
+  onSelectCell,
   showAuditColumns = true,
   onCellChange,
   onLockedCellClick,
@@ -71,6 +78,7 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
 
   const [selectedIso, setSelectedIso] = useState<string>(() => resolveDefaultIso(days));
   const [editingMember, setEditingMember] = useState<TeamMember | null>(null);
+  useEffect(() => { if (selectionMode) setEditingMember(null); }, [selectionMode]);
   const pillRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   // Sync selected day whenever the viewed month changes (pick today if in month, else 1st day)
@@ -138,6 +146,7 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
       onLockedCellClick?.();
       return;
     }
+    if (selectionMode) { onSelectCell?.(member.id, activeDay.iso); return; }
     setEditingMember(member);
   };
 
@@ -164,14 +173,18 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
         ) : (
           items.map(({ member, code, holRef, isPCO }) => {
             const st = getShiftStyle(code, activeDay.isWeekend);
+            const cellSelected = Boolean(selectedCells?.has(rotaCellKey(member.id, activeDay.iso)));
             return (
               <button
                 key={member.id}
                 type="button"
                 onClick={() => handleMemberTap(member)}
+                data-rota-member={selectionMode && !readOnly ? member.id : undefined}
+                data-rota-date={selectionMode && !readOnly ? activeDay.iso : undefined}
+                aria-pressed={selectionMode && !readOnly ? cellSelected : undefined}
                 className={`flex min-h-[48px] w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left transition ${
                   readOnly ? 'cursor-default' : 'active:scale-[0.99] hover:bg-slate-50'
-                }`}
+                } ${cellSelected && selectionMode ? 'ring-2 ring-inset ring-emerald-500 bg-emerald-50' : ''}`}
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -188,6 +201,7 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
                     </span>
                   </div>
                 </div>
+                {cellSelected && selectionMode && <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0 text-emerald-700" />}
                 <span
                   className={`inline-flex min-w-[3.4rem] flex-col items-center justify-center rounded-md px-2.5 py-1.5 text-xs leading-tight shrink-0 ${st.badgeClass}`}
                 >
@@ -382,7 +396,7 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
           'bg-slate-100 text-slate-900',
           'No Afternoon shift assigned'
         )}
-        {activeDay.isWeekend &&
+        {(activeDay.isWeekend || general.length > 0) &&
           renderGroupCard(
             'General Shift (Gen)',
             <Clock className="h-4 w-4 text-violet-700" />,
@@ -390,7 +404,7 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
             'bg-violet-50 text-violet-950',
             'No Gen shift on this weekend'
           )}
-        {activeDay.isWeekend &&
+        {(activeDay.isWeekend || standby.length > 0) &&
           renderGroupCard(
             'STANDBY Backup',
             <Shield className="h-4 w-4 text-red-600" />,
@@ -398,7 +412,7 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
             'bg-rose-50 text-rose-950',
             'No STANDBY assigned'
           )}
-        {!activeDay.isWeekend &&
+        {(!activeDay.isWeekend || weekendMarkers.length > 0) &&
           renderGroupCard(
             'Weekend Duty Team (Weekday Marker)',
             <Users className="h-4 w-4 text-blue-700" />,

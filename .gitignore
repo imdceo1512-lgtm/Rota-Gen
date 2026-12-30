@@ -52,3 +52,4 @@ __pycache__/
 /tests/render-audit.py
 /AGENT_SYNC.md
 /FEATURE_VALIDATION_2026-12-30.md
+/HANDOFF_NEXT_MODEL.md

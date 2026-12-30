@@ -23,7 +23,8 @@ import {
 import { AccessModal } from './components/AccessModal';
 import { DeferredSection } from './components/DeferredSection';
 import { DayCardView } from './components/DayCardView';
-import { BulkShiftEditor } from './components/BulkShiftEditor';
+import { CellSelectionToolbar } from './components/CellSelectionToolbar';
+import { toggleRotaCell, type RotaCellAddress } from './utils/rotaCellSelection';
 import { EmergencyUnpublishModal } from './components/EmergencyUnpublishModal';
 import { ExtremeOverrideModal } from './components/ExtremeOverrideModal';
 import { RotaGridTable } from './components/RotaGridTable';
@@ -362,6 +363,12 @@ export function App() {
   const [draftRedeemedCO, setDraftRedeemedCO] = useState<Record<string, Record<string, boolean>>>({});
   const [draftHolidayRef, setDraftHolidayRef] = useState<Record<string, Record<string, string>>>({});
   const [bufferedEdits, setBufferedEdits] = useState<BufferedEdit[]>([]);
+  const [cellSelectionMode, setCellSelectionMode] = useState(false);
+  const [selectedCells, setSelectedCells] = useState<Map<string, RotaCellAddress>>(() => new Map());
+  useEffect(() => {
+    setCellSelectionMode(false);
+    setSelectedCells(new Map());
+  }, [isEditMode, currentMonthKey, activeTeam.id]);
 
   const allRecordsRef = useRef(allRecords);
   allRecordsRef.current = allRecords;
@@ -2381,7 +2388,14 @@ export function App() {
                     </div>
                   </div>
                 )}
-                {isEditMode && draftGrid && <BulkShiftEditor key={currentMonthKey} roster={displayedRoster} days={days} grid={draftGrid} leaveRequests={activeRecord.leaveRequests} holidays={activeRecord.holidays} onApply={changes => { for (const change of changes) handleCellChange(change.memberId, change.dateIso, change.code); }} />}
+                {isEditMode && draftGrid && <CellSelectionToolbar active={cellSelectionMode} count={selectedCells.size}
+                  onStart={() => { setSelectedCells(new Map()); setCellSelectionMode(true); }}
+                  onExit={() => { setSelectedCells(new Map()); setCellSelectionMode(false); }}
+                  onClear={() => setSelectedCells(new Map())}
+                  onApply={(code, redeemPCO) => {
+                    for (const cell of selectedCells.values()) handleCellChange(cell.memberId, cell.dateIso, code, redeemPCO);
+                    setSelectedCells(new Map());
+                  }} />}
                 {!isEditMode && editLockedNotice && activeRecord.hasGenerated && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-950">
                     <span>
@@ -2417,6 +2431,9 @@ export function App() {
                     redeemedCOCells={displayedMetadata?.redeemedCOCells}
                     holidayRefCells={displayedMetadata?.holidayRefCells}
                     readOnly={!isEditMode}
+                    selectionMode={isEditMode && cellSelectionMode}
+                    selectedCells={selectedCells}
+                    onSelectCell={(memberId, dateIso) => setSelectedCells(prev => toggleRotaCell(prev, memberId, dateIso))}
                     onCellChange={handleCellChange}
                     onLockedCellClick={() => {
                       if (activeRecord.hasGenerated) setEditLockedNotice(true);
@@ -2435,6 +2452,9 @@ export function App() {
                     holidayRefCells={displayedMetadata?.holidayRefCells}
                     onCellChange={handleCellChange}
                     readOnly={!isEditMode}
+                    selectionMode={isEditMode && cellSelectionMode}
+                    selectedCells={selectedCells}
+                    onSelectCell={(memberId, dateIso) => setSelectedCells(prev => toggleRotaCell(prev, memberId, dateIso))}
                     onLockedCellClick={() => {
                       if (activeRecord.hasGenerated) setEditLockedNotice(true);
                     }}

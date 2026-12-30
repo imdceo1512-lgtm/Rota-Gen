@@ -19,6 +19,7 @@ import {
   TeamMember,
 } from '../types';
 import { formatShortDate, getTodayLocalIso } from '../utils/dateUtils';
+import { rotaCellKey, type RotaCellAddress } from '../utils/rotaCellSelection';
 
 interface RotaGridTableProps {
   locations?: string[];
@@ -38,6 +39,9 @@ interface RotaGridTableProps {
     holidayRefDate?: string
   ) => void;
   readOnly?: boolean;
+  selectionMode?: boolean;
+  selectedCells?: ReadonlyMap<string, RotaCellAddress>;
+  onSelectCell?: (memberId: string, dateIso: string) => void;
   showAuditColumns?: boolean;
   onLockedCellClick?: () => void;
 }
@@ -61,11 +65,15 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
   holidayRefCells,
   onCellChange,
   readOnly = false,
+  selectionMode = false,
+  selectedCells,
+  onSelectCell,
   showAuditColumns = true,
   onLockedCellClick,
 }) => {
   const todayIso = getTodayLocalIso();
   const [activeEditor, setActiveEditor] = useState<ActiveEditor | null>(null);
+  useEffect(() => { if (selectionMode) setActiveEditor(null); }, [selectionMode]);
   const [customHolRef, setCustomHolRef] = useState<string>('');
   const [redeemHolPCO, setRedeemHolPCO] = useState<boolean>(true);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -356,6 +364,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                     const hasAltHolidayRef = Boolean(holRefIso && holRefIso !== day.iso);
                     const isRedeemedPCO =
                       code === 'CO' && Boolean(redeemedCOCells?.[member.id]?.[day.iso]);
+                    const cellSelected = Boolean(selectedCells?.has(rotaCellKey(member.id, day.iso)));
                     const isEditing =
                       activeEditor?.memberId === member.id &&
                       activeEditor?.dateIso === day.iso;
@@ -363,11 +372,23 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                     return (
                       <td
                         key={day.iso}
+                        data-rota-member={selectionMode && !readOnly ? member.id : undefined}
+                        data-rota-date={selectionMode && !readOnly ? day.iso : undefined}
+                        role={selectionMode && !readOnly ? 'button' : undefined}
+                        tabIndex={selectionMode && !readOnly ? 0 : undefined}
+                        aria-pressed={selectionMode && !readOnly ? cellSelected : undefined}
+                        aria-label={selectionMode && !readOnly ? `${member.name}, ${day.iso}, ${code || 'Blank'}` : undefined}
+                        onKeyDown={event => {
+                          if (selectionMode && !readOnly && (event.key === 'Enter' || event.key === ' ')) {
+                            event.preventDefault(); onSelectCell?.(member.id, day.iso);
+                          }
+                        }}
                         onClick={() => {
                           if (readOnly) {
                             onLockedCellClick?.();
                             return;
                           }
+                          if (selectionMode) { onSelectCell?.(member.id, day.iso); return; }
                           setCustomHolRef(
                             holidayRefCells?.[member.id]?.[day.iso] ?? ''
                           );
@@ -402,7 +423,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                             : day.isWeekend
                             ? 'bg-blue-50/90 text-slate-300'
                             : 'bg-white text-slate-300'
-                        } ${isEditing ? 'ring-2 ring-inset ring-slate-900 z-10' : ''}`}
+                        } ${cellSelected && selectionMode ? 'ring-2 ring-inset ring-emerald-500 z-10' : ''} ${isEditing ? 'ring-2 ring-inset ring-slate-900 z-10' : ''}`}
                       >
                         <div className="flex min-h-[38px] sm:min-h-[26px] items-center justify-center relative">
                           {hasAltHolidayRef && holRefIso ? (
@@ -415,6 +436,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                           ) : (
                             <span>{code || ''}</span>
                           )}
+                          {cellSelected && selectionMode && <CheckCircle2 aria-hidden="true" className="absolute right-0 top-0 h-3 w-3 text-emerald-600 bg-white rounded-full" />}
                           {isRedeemedPCO && (
                             <span
                               className="ml-0.5 text-[9px] font-bold text-rose-900"

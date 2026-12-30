@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { build } from 'esbuild';
 
 const bundled = await build({
-  stdin: { contents: "export * from './worker/src/versions'; export * from './src/utils/bulkShift'; export * from './src/engine/scheduler'; export * from './src/engine/carryOver'; export * from './src/utils/dateUtils';", resolveDir: process.cwd(), loader: 'ts' },
+  stdin: { contents: "export * from './worker/src/versions'; export * from './src/utils/rotaCellSelection'; export * from './src/engine/scheduler'; export * from './src/engine/carryOver'; export * from './src/utils/dateUtils';", resolveDir: process.cwd(), loader: 'ts' },
   bundle: true, platform: 'node', format: 'esm', write: false,
 });
 const api = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].contents).toString('base64'));
@@ -35,19 +35,6 @@ sql.close();
 
 const days = api.getExtendedMonthDays(2027, 0);
 const roster = [{id:'s',name:'SME',role:'SME',location:'X'}, {id:'j',name:'Junior',role:'Junior',location:'Y'}];
-const grid = {s:{'2027-01-04':'CL','2027-01-11':'IM'},j:{}};
-const plan = api.planBulkShift({ roster, days, grid, holidays:{X:['2027-01-18']},
-  leaveRequests:[{id:'l',memberId:'s',dates:['2027-01-25'],type:'CL'}], memberIds:['s','j'], weekdays:[1], code:'SLM' });
-assert.deepEqual(plan.changes.map(c => c.dateIso), ['2027-01-11']);
-assert.equal(plan.skipped, 7);
-assert.equal(grid.s['2027-01-11'], 'IM');
-const swapRoster = [{id:'a',name:'A',role:'SME',location:'X'},{id:'b',name:'B',role:'SME',location:'Y'}];
-const swapInput = {roster:swapRoster,days,grid:{a:{'2027-01-04':'IM'},b:{'2027-01-04':'SLM'}},holidays:{},leaveRequests:[],memberIds:['a'],weekdays:[1],code:'SLM'};
-assert.equal(api.planBulkShift(swapInput).skipped, 1);
-const swapped = api.planBulkShift({...swapInput,swapExisting:true});
-assert.equal(swapped.swaps, 1);
-assert.deepEqual(swapped.changes.slice(0,2), [{memberId:'b',dateIso:'2027-01-04',code:'IM'},{memberId:'a',dateIso:'2027-01-04',code:'SLM'}]);
-assert.ok(api.planBulkShift({...swapInput,memberIds:['a','b']}).issue);
 const carry = api.emptyCarryOver();
 carry.prevBoundaryCells = { '2027-01-01': 'CL' };
 const input = { roster, days, holidays: {}, leaveRequests: [], weekends: api.buildWeekendsForMonth(2027, 0), carryOver:{s:carry} };
@@ -56,4 +43,10 @@ const regenerated = api.generateRota({...input, preserveBoundaryCells:false});
 assert.equal(initial.grid.s['2027-01-01'], 'CL');
 assert.notEqual(regenerated.grid.s['2027-01-01'], 'CL');
 for (const member of roster) for (const day of days) assert.ok(day.iso in regenerated.grid[member.id]);
-console.log('Version retention, rollover, scope, bulk editing and full-month regeneration passed.');
+
+const selected = api.toggleRotaCell(api.toggleRotaCell(new Map(), 'member|1', '2027-01-04'), 'member|1', '2027-01-05');
+assert.equal(selected.size, 2);
+assert.equal(api.toggleRotaCell(selected, 'member|1', '2027-01-04').size, 1);
+assert.notEqual(api.rotaCellKey('a|b', 'c'), api.rotaCellKey('a', 'b|c'));
+
+console.log('Version retention, rollover, scope, direct cell selection and full-month regeneration passed.');
