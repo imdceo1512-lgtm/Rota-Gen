@@ -38,7 +38,7 @@ import {
   MONTH_NAMES,
   createEmptyHolidayMap,
 } from './constants';
-import { validateCredits, requestedCredits } from './utils/validateBackup';
+import { validateCredits, validateMonth, requestedCredits } from './utils/validateBackup';
 import { computeCarryOver } from './engine/carryOver';
 import { generateRota } from './engine/scheduler';
 import {
@@ -660,6 +660,14 @@ export function App() {
           );
           if (res?.updatedAt) {
             serverUpdatedAtRef.current[key] = res.updatedAt;
+            setAllRecords((prev) => {
+              const cur = prev[targetMonthKey];
+              if (!cur || cur.updatedAt === res.updatedAt) return prev;
+              return {
+                ...prev,
+                [targetMonthKey]: { ...cur, updatedAt: res.updatedAt },
+              };
+            });
           }
           pendingRetryRef.current = null;
           setCanRetrySync(false);
@@ -1123,6 +1131,26 @@ export function App() {
               if (!touchesMonthEnd) {
                 nextDeferred[p.memberId] = (nextDeferred[p.memberId] ?? 0) + 2;
               }
+              // Guard against duplicate plain IA/IM if a fallback non-SME held the same weekend side
+              const wkMode = rec.weekends.find((w) => w.satDate === sat)?.mode ?? 'reduced';
+              if (p.memberRole === 'SME' && (p.role === 'IA' || p.role === 'IM')) {
+                const alertCode: ShiftCode = p.role === 'IA' ? 'IAL' : 'IML';
+                for (const m of roster) {
+                  if (m.id === p.memberId || m.role === 'SME') continue;
+                  const mRow = { ...(nextGrid[m.id] ?? {}) };
+                  const satHit = mRow[sat] === p.role;
+                  const sunHit = mRow[sun] === p.role;
+                  if (!satHit && !sunHit) continue;
+                  if (wkMode === 'normal') {
+                    if (satHit) mRow[sat] = alertCode;
+                    if (sunHit) mRow[sun] = alertCode;
+                  } else {
+                    if (satHit) mRow[sat] = '';
+                    if (sunHit) mRow[sun] = '';
+                  }
+                  nextGrid[m.id] = mRow;
+                }
+              }
             }
             nextGrid[p.memberId] = row;
             resolvedKeys.add(`${sat}|${p.role}`);
@@ -1552,10 +1580,178 @@ export function App() {
     appendAudit('Exported JSON backup');
   };
 
+  const handleRestoreVersion = async (
+    targetMonthKey: string,
+    versionRecord: MonthRecord,
+    revisionLabel: string
+  ): Promise<boolean> => {
+    if (!canEditCurrentTeam || !loadSessionToken()) {
+      window.alert('Sign in with edit permission to restore a saved version.');
+      return false;
+    }
+    if (unsavedRef.current || inFlightWritesRef.current > 0) {
+      window.alert('Wait for pending cloud sync to finish before restoring a version.');
+      return false;
+    }
+    if (isEditMode && targetMonthKey === currentMonthKey && bufferedEdits.length > 0) {
+      window.alert('Save or cancel your pending Manual Edits before restoring a version.');
+      return false;
+    }
+    const keyMatch = /^([1-9]\d{3})-(0[1-9]|1[0-2])$/.exec(targetMonthKey);
+    if (!keyMatch) {
+      window.alert('Invalid month key for version restore.');
+      return false;
+    }
+    const rYear = Number(keyMatch[1]);
+    const rMonthIndex = Number(keyMatch[2]) - 1;
+    const existing = allRecordsRef.current[targetMonthKey];
+    const keepPublished = Boolean(existing?.isPublished);
+
+    const restoredRec: MonthRecord = {
+      ...versionRecord,
+      monthKey: targetMonthKey,
+      year: rYear,
+      monthIndex: rMonthIndex,
+      isPublished: keepPublished,
+      firstPublishedAt: keepPublished
+        ? existing?.firstPublishedAt ?? versionRecord.firstPublishedAt
+        : existing?.firstPublishedAt,
+      firstPublishedBy: keepPublished
+        ? existing?.firstPublishedBy ?? versionRecord.firstPublishedBy
+        : existing?.firstPublishedBy,
+      publishedAt: keepPublished ? existing?.publishedAt ?? versionRecord.publishedAt : undefined,
+      publishedBy: keepPublished ? existing?.publishedBy ?? versionRecord.publishedBy : undefined,
+      updatedAt: new Date().toISOString(),
+    };
+
+    try {
+      validateMonth(targetMonthKey, restoredRec, rosterRef.current);
+      validateCredits(
+        rosterRef.current,
+        { ...allRecordsRef.current, [targetMonthKey]: restoredRec },
+        targetMonthKey
+      );
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Saved version is not valid for current roster/credits.');
+      return false;
+    }
+
+    const displayDate = Number.isFinite(Date.parse(revisionLabel))
+      ? new Date(revisionLabel).toLocaleString()
+      : revisionLabel;
+    const promptMsg = keepPublished
+      ? `${targetMonthKey} is currently Published.\n\nRestore schedule & inputs from ${displayDate} onto the published rota (staying Published)?`
+      : `Restore ${targetMonthKey} draft to saved version from ${displayDate}?`;
+    if (!window.confirm(promptMsg)) return false;
+
+    const teamId = activeTeamRef.current.id;
+    const key = `${teamId}|${targetMonthKey}`;
+    const audit: CloudAuditInput = {
+      action: `Restored ${targetMonthKey} from saved version (${displayDate})`,
+      monthKey: targetMonthKey,
+      category: keepPublished ? 'manual_edit' : 'other',
+      isPostPublish: Boolean(existing?.firstPublishedAt || keepPublished),
+    };
+
+    let restoredOk = false;
+    inFlightWritesRef.current += 1;
+    setSyncState('syncing');
+    writeQueueRef.current = writeQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        try {
+          const expectedUpdatedAt = serverUpdatedAtRef.current[key];
+          const res = await cloudSaveMonth(
+            targetMonthKey,
+            restoredRec,
+            audit,
+            teamId,
+            expectedUpdatedAt,
+            false
+          );
+          const nextUpdatedAt = res?.updatedAt ?? restoredRec.updatedAt;
+          if (res?.updatedAt) {
+            serverUpdatedAtRef.current[key] = res.updatedAt;
+            setAllRecords((prev) => {
+              const cur = prev[targetMonthKey];
+              if (!cur || cur.updatedAt === res.updatedAt) return prev;
+              return {
+                ...prev,
+                [targetMonthKey]: { ...cur, updatedAt: res.updatedAt },
+              };
+            });
+          }
+          const finalRec: MonthRecord = { ...restoredRec, updatedAt: nextUpdatedAt };
+          setAllRecords((prev) => ({
+            ...prev,
+            [targetMonthKey]: finalRec,
+          }));
+          if (targetMonthKey === currentMonthKey) {
+            setIsEditMode(false);
+            setDraftGrid(null);
+            setBufferedEdits([]);
+            setPendingOverrides([]);
+          }
+          pendingRetryRef.current = null;
+          setCanRetrySync(false);
+          setSyncState('synced');
+          setLastSync(new Date().toLocaleTimeString());
+          setSyncNotice(`Restored ${targetMonthKey} from saved version (${displayDate}).`);
+          restoredOk = true;
+          await syncFromCloud(true);
+        } catch (err) {
+          const status = (err as { status?: number })?.status;
+          if (status === 401) {
+            handleAuthRevoked();
+            return;
+          }
+          setSyncState(!status || status >= 500 ? 'offline' : 'synced');
+          if (status === 409) {
+            void syncFromCloud(false);
+            window.alert('Another session changed this rota. Latest version synced — please try restoring again.');
+          } else {
+            window.alert(err instanceof Error ? err.message : 'Failed to restore saved version.');
+          }
+        } finally {
+          inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
+        }
+      });
+
+    await writeQueueRef.current;
+    return restoredOk;
+  };
+
   const handleImportBackup = async (file: File) => {
     try {
       const text = await file.text();
-      const parsed = parseBackupJson(text);
+      let parsed: { roster: TeamMember[]; months: Record<string, MonthRecord>; teamId?: string };
+      try {
+        parsed = parseBackupJson(text);
+      } catch (fullErr) {
+        let singleRaw: unknown = null;
+        try {
+          singleRaw = JSON.parse(text);
+        } catch {
+          throw fullErr;
+        }
+        const maybeMonth = singleRaw as Partial<MonthRecord> | null;
+        if (
+          maybeMonth &&
+          typeof maybeMonth === 'object' &&
+          !Array.isArray(maybeMonth) &&
+          typeof maybeMonth.monthKey === 'string' &&
+          maybeMonth.grid &&
+          Array.isArray(maybeMonth.weekends)
+        ) {
+          await handleRestoreVersion(
+            maybeMonth.monthKey,
+            maybeMonth as MonthRecord,
+            file.name
+          );
+          return;
+        }
+        throw fullErr;
+      }
       if (!loadSessionToken()) throw new Error('Sign in as a team administrator to restore a backup.');
       if (unsavedRef.current || inFlightWritesRef.current) throw new Error('Resolve outstanding changes before restoring.');
       if (parsed.teamId && parsed.teamId !== activeTeam.id) throw new Error('This backup belongs to another team.');
@@ -2619,6 +2815,7 @@ export function App() {
                   setActiveTab('grid');
                 }}
                 onDeleteMonth={handleDeleteMonth}
+                onRestoreVersion={handleRestoreVersion}
                 onExportBackup={handleExportBackup}
                 onImportBackup={handleImportBackup}
               />

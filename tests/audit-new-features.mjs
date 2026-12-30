@@ -49,4 +49,51 @@ assert.equal(selected.size, 2);
 assert.equal(api.toggleRotaCell(selected, 'member|1', '2027-01-04').size, 1);
 assert.notEqual(api.rotaCellKey('a|b', 'c'), api.rotaCellKey('a', 'b|c'));
 
-console.log('Version retention, rollover, scope, direct cell selection and full-month regeneration passed.');
+// Weekend ExtremeOverride must never assign duplicate IA alongside a Junior/Mid placeholder
+const tightRoster = [
+  { id: 's0', name: 'SME One', role: 'SME', location: 'Chennai' },
+  { id: 's1', name: 'SME Two', role: 'SME', location: 'Pune' },
+  { id: 'j0', name: 'Junior One', role: 'Junior', location: 'Chennai' },
+  { id: 'j1', name: 'Junior Two', role: 'Junior', location: 'Bangalore' },
+];
+const tightWeekends = api.buildWeekendsForMonth(2027, 2); // Mar 2027
+const wk1 = tightWeekends[0]; // Mar 6-7, Mon Mar 1
+const tightMon = wk1.weekMonDate;
+const tightLeaves = [{ id: 'lv1', memberId: 's1', type: 'CL', dates: [tightMon] }];
+
+const redOut = api.generateRota({ roster: tightRoster, days: api.getExtendedMonthDays(2027, 2), holidays: {}, leaveRequests: tightLeaves, weekends: tightWeekends });
+const redSatCodes = tightRoster.map(m => redOut.grid[m.id][wk1.satDate]);
+assert.equal(redSatCodes.filter(c => c === 'IA').length, 0, 'Reduced mode leaves IA slot for SME ExtremeOverride instead of assigning Junior placeholder IA');
+assert.ok(redOut.extremeOverrides.some(o => o.satDate === wk1.satDate && o.role === 'IA' && o.memberId === 's1'));
+
+const normOut = api.generateRota({ roster: tightRoster, days: api.getExtendedMonthDays(2027, 2), holidays: {}, leaveRequests: tightLeaves, weekends: tightWeekends.map(w => ({ ...w, mode: 'normal' })) });
+const normSatCodes = tightRoster.map(m => normOut.grid[m.id][wk1.satDate]);
+assert.equal(normSatCodes.filter(c => c === 'IA').length, 0, 'Normal mode assigns IAL to partner and reserves IA for SME ExtremeOverride');
+assert.ok(normSatCodes.includes('IAL'));
+assert.ok(normOut.extremeOverrides.some(o => o.satDate === wk1.satDate && o.role === 'IA' && o.memberId === 's1'));
+
+// Mid must not steal SLA when an SME with high cumulative slmSla carryOver is on IA
+const slaRoster = [
+  { id: 's0', name: 'SME A', role: 'SME', location: 'Chennai' },
+  { id: 's1', name: 'SME B', role: 'SME', location: 'Pune' },
+  { id: 's2', name: 'SME C', role: 'SME', location: 'Bangalore' },
+  { id: 's3', name: 'SME D', role: 'SME', location: 'Chennai' },
+  { id: 's4', name: 'SME E', role: 'SME', location: 'Pune' },
+  { id: 'm0', name: 'Mid A', role: 'Mid', location: 'Pune' },
+  { id: 'j0', name: 'Jun A', role: 'Junior', location: 'Chennai' },
+  { id: 'j1', name: 'Jun B', role: 'Junior', location: 'Bangalore' },
+  { id: 'j2', name: 'Jun C', role: 'Junior', location: 'Chennai' },
+  { id: 'j3', name: 'Jun D', role: 'Junior', location: 'Pune' },
+];
+const slaCarry = Object.fromEntries(slaRoster.map(m => [m.id, { ...api.emptyCarryOver(), slmSla: m.role === 'SME' ? 14 : 0 }]));
+const slaDays = api.getExtendedMonthDays(2027, 0);
+const slaOut = api.generateRota({ roster: slaRoster, days: slaDays, holidays: {}, leaveRequests: [], weekends: api.buildWeekendsForMonth(2027, 0), carryOver: slaCarry });
+for (const d of slaDays) {
+  if (d.isWeekend) continue;
+  if (slaOut.grid.m0[d.iso] === 'SLA') {
+    const idleSmeOnIa = ['s0','s1','s2','s3','s4'].some(id => slaOut.grid[id][d.iso] === 'IA');
+    assert.equal(idleSmeOnIa, false, 'Mid took SLA while an SME sat on plain IA on ' + d.iso);
+  }
+}
+
+console.log('Version retention, rollover, scope, direct cell selection, full-month regeneration and scheduler rules passed.');

@@ -23,6 +23,11 @@ interface HistoryViewProps {
   auditLog: AuditEntry[];
   onSelectMonth: (year: number, monthIndex: number) => void;
   onDeleteMonth: (monthKey: string) => void;
+  onRestoreVersion?: (
+    monthKey: string,
+    record: MonthRecord,
+    revision: string
+  ) => Promise<boolean> | boolean | void;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
 }
@@ -37,6 +42,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   auditLog,
   onSelectMonth,
   onDeleteMonth,
+  onRestoreVersion,
   onExportBackup,
   onImportBackup,
 }) => {
@@ -207,8 +213,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     <td className="px-4 py-2.5 text-xs text-slate-500 whitespace-nowrap">
                       {new Date(rec.updatedAt).toLocaleString()}
                     </td>
-                    <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap align-top">
+                      <div className="inline-flex items-start gap-1.5">
                         <button
                           type="button"
                           onClick={() => onSelectMonth(rec.year, rec.monthIndex)}
@@ -216,7 +222,15 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         >
                           Open <ArrowRight className="h-3 w-3" />
                         </button>
-                        {versionTeamId && <VersionHistory key={versionTeamId + rec.monthKey} teamId={versionTeamId} monthKey={rec.monthKey} />}
+                        {versionTeamId && (
+                          <VersionHistory
+                            key={versionTeamId + rec.monthKey}
+                            teamId={versionTeamId}
+                            monthKey={rec.monthKey}
+                            currentUpdatedAt={rec.updatedAt}
+                            onRestoreVersion={onRestoreVersion}
+                          />
+                        )}
                         {!isCurrent && !rec.isPublished && (
                           <button
                             type="button"

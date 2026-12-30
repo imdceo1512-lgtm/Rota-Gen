@@ -610,6 +610,40 @@ async function browserRun(label, exe) {
         throw Error(stage+': '+String(error));
       } finally { simulateConflict=false; }
     });
+    await check(label+' version history restore reverts saved draft',async()=>{
+      if (!await page.eval("!!document.querySelector('#rota-inputs')")) {
+        await page.eval("[...document.querySelectorAll('button')].find(b=>b.innerText.includes('Show Inputs'))?.click()");
+        await sleep(250);
+      }
+      if (!await page.eval("!!document.querySelector('select[aria-label=\"Weekday Morning Headcount\"]:enabled')")) {
+        await click('Edit Inputs');
+      }
+      const beforeChange = await readMonth();
+      const targetHeadcount = beforeChange.morningHeadcount === 6 ? 5 : beforeChange.morningHeadcount + 1;
+      await setFormValue('select[aria-label="Weekday Morning Headcount"]', String(targetHeadcount));
+      await sleep(1000);
+      const afterEdit = await readMonth();
+      if (afterEdit.morningHeadcount !== targetHeadcount) throw Error('Draft edit before restore check failed');
+      await click('History & Audit');
+      const rowOpened = await page.eval("(()=>{const row=[...document.querySelectorAll('tbody tr')].find(tr=>tr.innerText.includes('Active'));const btn=[...row?.querySelectorAll('button')||[]].find(b=>b.innerText.trim()==='Versions');if(!btn)return false;btn.click();return true;})()");
+      if(!rowOpened)throw Error('Versions button missing for active month');
+      for(let i=0;i<20;i++){
+        if(await page.eval("[...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Restore'&&!b.disabled)"))break;
+        await sleep(200);
+      }
+      const hasRestore = await page.eval("[...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Restore'&&!b.disabled)");
+      if(!hasRestore)throw Error('No enabled Restore button for older saved version');
+      await page.eval("[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='Restore'&&!b.disabled).click()");
+      for(let i=0;i<25;i++){
+        if(await page.eval("document.body.innerText.includes('Restored "+key+" from saved version')"))break;
+        await sleep(250);
+      }
+      const afterRestore = await readMonth();
+      const latestAudit = await db.prepare("SELECT timestamp, action, details FROM rota_audit_log WHERE month_key=? ORDER BY timestamp DESC LIMIT 1").bind(key).first();
+      await click('Rota View');
+      if(afterRestore.morningHeadcount!==beforeChange.morningHeadcount || afterRestore.updatedAt===afterEdit.updatedAt || !latestAudit?.details?.includes('Morning staffing'))throw Error(JSON.stringify({expected:beforeChange.morningHeadcount,got:afterRestore.morningHeadcount,latestAudit}));
+      return {restored:true,revertedMorningHeadcount:afterRestore.morningHeadcount,action:latestAudit.action};
+    });
     results.push({ name: label + ' runtime exceptions', status: 'INFO', evidence: page.events.filter(e => e.method === 'Runtime.exceptionThrown').map(e => e.params.exceptionDetails.text) });
     if(process.argv.includes('--live-viewer')) await check(label+' live viewer read only',async()=>{
       await page.call('Fetch.enable',{patterns:[{urlPattern:'*'}]});

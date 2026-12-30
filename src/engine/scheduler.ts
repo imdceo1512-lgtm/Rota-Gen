@@ -85,6 +85,16 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
   const holidayRefCells: Record<string, Record<string, string>> = {};
   const deferredWeekendPendingCO: Record<string, number> = {};
   const counters: Record<string, MemberCounter> = {};
+  const monthCounters: Record<
+    string,
+    {
+      slmSla: number;
+      imlIal: number;
+      imShifts: number;
+      iaShifts: number;
+      totalShifts: number;
+    }
+  > = {};
 
   for (const m of roster) {
     grid[m.id] = {};
@@ -92,6 +102,13 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     redeemedCOCells[m.id] = {};
     holidayRefCells[m.id] = {};
     deferredWeekendPendingCO[m.id] = 0;
+    monthCounters[m.id] = {
+      slmSla: 0,
+      imlIal: 0,
+      imShifts: 0,
+      iaShifts: 0,
+      totalShifts: 0,
+    };
     const prev = carryOver?.[m.id];
     counters[m.id] = {
       weekendDays: prev?.weekendShifts ?? (prev?.weekendBlocks ?? 0) * 2,
@@ -335,17 +352,32 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     return true;
   };
 
-  // Pre-compute members reserved for an upcoming weekend because of Mixed (Auto) leave right after it
+  // Pre-compute members reserved for an upcoming weekend because of Mixed (Auto) leave right after it,
+  // plus SMEs with 0 planned weekday/weekend leaves in that upcoming week (lookahead for heavy-leave weeks).
   const sortedWeekendsPre = [...weekends].sort((a, b) => a.satDate.localeCompare(b.satDate));
   const reservedMixedBySat = new Map<string, Set<string>>();
+  const strictRequestFreeSmesBySat = new Map<string, Set<string>>();
   for (const wk of sortedWeekendsPre) {
     const set = new Set<string>();
+    const smeFree = new Set<string>();
     for (const m of weekendRoster) {
       if (hasMixedLeaveRightAfter(m.id, wk.sunDate)) {
         set.add(m.id);
       }
+      if (
+        m.role === 'SME' &&
+        !isOnRequestedLeave(m.id, wk.satDate) &&
+        !isOnRequestedLeave(m.id, wk.sunDate)
+      ) {
+        const monIso = wk.weekMonDate;
+        const hasWdOff = [0, 1, 2, 3, 4].some((off) =>
+          isOnRequestedLeave(m.id, addDaysIso(monIso, off))
+        );
+        if (!hasWdOff) smeFree.add(m.id);
+      }
     }
     reservedMixedBySat.set(wk.satDate, set);
+    strictRequestFreeSmesBySat.set(wk.satDate, smeFree);
   }
 
   const weekendGapWeeks = (prevSatIso: string | null, targetSatIso: string): number => {
@@ -366,6 +398,9 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
   ) => {
     const thuOfSameWeek = addDaysIso(satIso, -2);
     const nextWkndReserved = nextWeekendSatIso ? reservedMixedBySat.get(nextWeekendSatIso) : undefined;
+    const nextStrictSmes = nextWeekendSatIso
+      ? strictRequestFreeSmesBySat.get(nextWeekendSatIso)
+      : undefined;
 
     const isTier0WeekendEligible = (m: TeamMember) =>
       getWeekdayOffCountInWeek(m.id, satIso) < 2 && isAvailableWedThuInWeek(m, satIso);
@@ -401,6 +436,13 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       const aCO = hasCORequestInNextWeek(a.id, sunIso) ? 1 : 0;
       const bCO = hasCORequestInNextWeek(b.id, sunIso) ? 1 : 0;
       if (aCO !== bCO) return bCO - aCO;
+
+      // 5b. If NEXT weekend has tight SME supply (<=3 request-free SMEs), avoid burning an SME needed for next week
+      if (nextStrictSmes && nextStrictSmes.size <= 3 && a.role === 'SME' && b.role === 'SME') {
+        const aNeededNext = nextStrictSmes.has(a.id) ? 1 : 0;
+        const bNeededNext = nextStrictSmes.has(b.id) ? 1 : 0;
+        if (aNeededNext !== bNeededNext) return aNeededNext - bNeededNext;
+      }
 
       // 6. On a boundary spillover Week-1 weekend, keep those already marked 'Weekend' on prev month's Mon–Thu
       if (preferPrevOverflowWeek) {
@@ -947,23 +989,34 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       if (iaSme) chosenIA.push(iaSme);
     }
 
+    // Reserve missing SME slot for explicit ExtremeOverride approval when a weekday-off SME exists,
+    // preventing a Junior/Mid placeholder from duplicating plain IA/IM alongside an approved SME override.
+    const availableOverrideSmeCount = weekdayOffPool.filter(
+      (m) => !usedIds.has(m.id) && m.role === 'SME'
+    ).length;
+    const needImSmeSlot = !chosenIM.some((m) => m.role === 'SME');
+    const needIaSmeSlot = !chosenIA.some((m) => m.role === 'SME');
+    const reserveImSmeForOverride = needImSmeSlot && availableOverrideSmeCount >= 1;
+    const reserveIaSmeForOverride =
+      needIaSmeSlot && availableOverrideSmeCount >= (reserveImSmeForOverride ? 2 : 1);
+
     if (wk.mode === 'minimal') {
       // Minimal 2 people (small teams): IM, IA
-      if (chosenIM.length === 0) {
+      if (chosenIM.length === 0 && !reserveImSmeForOverride) {
         const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME);
         if (fb) chosenIM.push(fb);
       }
-      if (chosenIA.length === 0) {
+      if (chosenIA.length === 0 && !reserveIaSmeForOverride) {
         const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME);
         if (fb) chosenIA.push(fb);
       }
     } else if (wk.mode === 'reduced') {
       // Default 3 people: IM, IA, Gen
-      if (chosenIM.length === 0) {
+      if (chosenIM.length === 0 && !reserveImSmeForOverride) {
         const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME);
         if (fb) chosenIM.push(fb);
       }
-      if (chosenIA.length === 0) {
+      if (chosenIA.length === 0 && !reserveIaSmeForOverride) {
         const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME);
         if (fb) chosenIA.push(fb);
       }
@@ -974,23 +1027,48 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       }
     } else {
       // 4 people: IM, IML, IA, IAL — rotate evenly across Mid & Junior
-      if (chosenIM.length === 0) {
+      if (chosenIM.length === 0 && !reserveImSmeForOverride) {
         const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME);
         if (fb) chosenIM.push(fb);
       }
-      if (chosenIA.length === 0) {
+      if (chosenIA.length === 0 && !reserveIaSmeForOverride) {
         const fb = pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME);
         if (fb) chosenIA.push(fb);
       }
-      if (chosenIM.length < 2) {
+      if (chosenIM.length < (reserveImSmeForOverride ? 1 : 2)) {
         const imPartner =
           pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME) ?? pickOne(eligibleSMEs);
         if (imPartner) chosenIM.push(imPartner);
       }
-      if (chosenIA.length < 2) {
+      if (chosenIA.length < (reserveIaSmeForOverride ? 1 : 2)) {
         const iaPartner =
           pickOne(eligibleMidOrJunior) ?? pickOne(eligibleNonSME) ?? pickOne(eligibleSMEs);
         if (iaPartner) chosenIA.push(iaPartner);
+      }
+    }
+
+    // Balance fresh weekend IM vs IA SME assignments so nobody ends the month with 0 Morning shifts
+    if (
+      chosenIM.length === 1 &&
+      chosenIA.length === 1 &&
+      chosenIM[0].role === 'SME' &&
+      chosenIA[0].role === 'SME' &&
+      !preservedSideCodes.has(chosenIM[0].id) &&
+      !preservedSideCodes.has(chosenIA[0].id)
+    ) {
+      const mIm = chosenIM[0];
+      const mIa = chosenIA[0];
+      const biasIm =
+        (monthCounters[mIm.id].imShifts === 0 && monthCounters[mIm.id].iaShifts >= 3 ? -100 : 0) +
+        (monthCounters[mIm.id].imShifts - monthCounters[mIm.id].iaShifts) +
+        0.35 * ((carryOver?.[mIm.id]?.imShifts ?? 0) - (carryOver?.[mIm.id]?.iaShifts ?? 0));
+      const biasIa =
+        (monthCounters[mIa.id].imShifts === 0 && monthCounters[mIa.id].iaShifts >= 3 ? -100 : 0) +
+        (monthCounters[mIa.id].imShifts - monthCounters[mIa.id].iaShifts) +
+        0.35 * ((carryOver?.[mIa.id]?.imShifts ?? 0) - (carryOver?.[mIa.id]?.iaShifts ?? 0));
+      if (biasIa < biasIm) {
+        chosenIM[0] = mIa;
+        chosenIA[0] = mIm;
       }
     }
 
@@ -1048,10 +1126,10 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       proposeWeekdayOffWeekendSlot('Gen', false, 'Missing Gen slot (3-person mode)');
     }
     if (wk.mode === 'normal') {
-      if (chosenIM.length < 2) {
+      if (chosenIM.length < (reserveImSmeForOverride ? 1 : 2)) {
         proposeWeekdayOffWeekendSlot('IML', false, 'Missing 2nd IM/IML slot (4-person mode)');
       }
-      if (chosenIA.length < 2) {
+      if (chosenIA.length < (reserveIaSmeForOverride ? 1 : 2)) {
         proposeWeekdayOffWeekendSlot('IAL', false, 'Missing 2nd IA/IAL slot (4-person mode)');
       }
     }
@@ -1064,8 +1142,13 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     const assignWeekendSide = (members: TeamMember[], side: 'IM' | 'IA' | 'Gen') => {
       if (members.length === 0) return;
 
+      const singleNormalReserved =
+        wk.mode === 'normal' &&
+        members.length === 1 &&
+        ((side === 'IM' && reserveImSmeForOverride) || (side === 'IA' && reserveIaSmeForOverride));
+
       const alertCandidate =
-        side === 'Gen' || wk.mode !== 'normal' || members.length < 2
+        side === 'Gen' || (!singleNormalReserved && members.length < 2)
           ? null
           : [...members]
               .filter(
@@ -1102,9 +1185,19 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
           grid[m.id][item.dt] = item.code;
           counters[m.id].weekendDays++;
           counters[m.id].totalShifts++;
-          if (item.code === 'IML' || item.code === 'IAL') counters[m.id].imlIal++;
-          if (isMorningShift(item.code)) counters[m.id].imShifts++;
-          if (isAfternoonShift(item.code)) counters[m.id].iaShifts++;
+          monthCounters[m.id].totalShifts++;
+          if (item.code === 'IML' || item.code === 'IAL') {
+            counters[m.id].imlIal++;
+            monthCounters[m.id].imlIal++;
+          }
+          if (isMorningShift(item.code)) {
+            counters[m.id].imShifts++;
+            monthCounters[m.id].imShifts++;
+          }
+          if (isAfternoonShift(item.code)) {
+            counters[m.id].iaShifts++;
+            monthCounters[m.id].iaShifts++;
+          }
           if (isHolidayForMember(item.dt, m, holidays)) {
             holidayWorkedCells[m.id][item.dt] = true;
             counters[m.id].holidayShifts++;
@@ -1296,6 +1389,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         if (grid[m.id][wdIso] !== '' && grid[m.id][wdIso] !== 'H') continue;
         grid[m.id][wdIso] = 'Weekend';
         counters[m.id].totalShifts++;
+        monthCounters[m.id].totalShifts++;
         if (isHolidayForMember(wdIso, m, holidays)) {
           holidayWorkedCells[m.id][wdIso] = true;
           counters[m.id].holidayShifts++;
@@ -1376,10 +1470,23 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         const c = grid[m.id][day.iso];
         if (!isActiveWorkingShift(c)) continue;
         counters[m.id].totalShifts++;
-        if (c === 'SLM' || c === 'SLA') counters[m.id].slmSla++;
-        if (c === 'IML' || c === 'IAL') counters[m.id].imlIal++;
-        if (isMorningShift(c)) counters[m.id].imShifts++;
-        if (isAfternoonShift(c)) counters[m.id].iaShifts++;
+        monthCounters[m.id].totalShifts++;
+        if (c === 'SLM' || c === 'SLA') {
+          counters[m.id].slmSla++;
+          monthCounters[m.id].slmSla++;
+        }
+        if (c === 'IML' || c === 'IAL') {
+          counters[m.id].imlIal++;
+          monthCounters[m.id].imlIal++;
+        }
+        if (isMorningShift(c)) {
+          counters[m.id].imShifts++;
+          monthCounters[m.id].imShifts++;
+        }
+        if (isAfternoonShift(c)) {
+          counters[m.id].iaShifts++;
+          monthCounters[m.id].iaShifts++;
+        }
         if (c === 'SLM') holders.SLM = m.id;
         if (c === 'SLA') holders.SLA = m.id;
         if (c === 'IML') holders.IML = m.id;
@@ -1416,6 +1523,17 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     const imAssigned: TeamMember[] = [];
     const iaAssigned: TeamMember[] = [];
 
+    const blendedBias = (m: TeamMember, side: 'IM' | 'IA') => {
+      const mc = monthCounters[m.id];
+      const cc = carryOver?.[m.id];
+      const mDiff = side === 'IM' ? mc.imShifts - mc.iaShifts : mc.iaShifts - mc.imShifts;
+      const cDiff =
+        side === 'IM'
+          ? (cc?.imShifts ?? 0) - (cc?.iaShifts ?? 0)
+          : (cc?.iaShifts ?? 0) - (cc?.imShifts ?? 0);
+      return mDiff + 0.35 * cDiff;
+    };
+
     const sortForShift = (
       pool: TeamMember[],
       side: 'IM' | 'IA',
@@ -1428,11 +1546,18 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
             const diff = extraSort(a, b);
             if (diff !== 0) return diff;
           }
+          const mca = monthCounters[a.id];
+          const mcb = monthCounters[b.id];
+          if (side === 'IM') {
+            const aNeedIm = mca.imShifts === 0 && mca.iaShifts >= 3 ? 1 : 0;
+            const bNeedIm = mcb.imShifts === 0 && mcb.iaShifts >= 3 ? 1 : 0;
+            if (aNeedIm !== bNeedIm) return bNeedIm - aNeedIm;
+          }
+          const sideDiff = blendedBias(a, side) - blendedBias(b, side);
+          if (Math.abs(sideDiff) > 0.001) return sideDiff;
+          if (mca.totalShifts !== mcb.totalShifts) return mca.totalShifts - mcb.totalShifts;
           const ca = counters[a.id];
           const cb = counters[b.id];
-          const aSideDiff = side === 'IM' ? ca.imShifts - ca.iaShifts : ca.iaShifts - ca.imShifts;
-          const bSideDiff = side === 'IM' ? cb.imShifts - cb.iaShifts : cb.iaShifts - cb.imShifts;
-          if (aSideDiff !== bSideDiff) return aSideDiff - bSideDiff;
           if (ca.totalShifts !== cb.totalShifts) return ca.totalShifts - cb.totalShifts;
           return a.name.localeCompare(b.name);
         });
@@ -1518,45 +1643,48 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     };
 
     const byFewestSL = (targetSide: 'IM' | 'IA') => (a: TeamMember, b: TeamMember) => {
-      const tierDiff = availTier(b) - availTier(a);
-      if (tierDiff !== 0) return tierDiff;
-      const ca = counters[a.id];
-      const cb = counters[b.id];
-      // On IA (SLA), SMEs carry priority (Mid eligible once SMEs lead by 8+ SL shifts, keeping SLA mostly SME)
-      const aEffSL = a.role === 'SME' ? ca.slmSla : ca.slmSla + 8;
-      const bEffSL = b.role === 'SME' ? cb.slmSla : cb.slmSla + 8;
-      if (aEffSL !== bEffSL) return aEffSL - bEffSL;
+      // Strictly prefer SME over Mid before carryover/continuity so Mid never steals SLA from available SMEs
       const ra = a.role === 'SME' ? 0 : 1;
       const rb = b.role === 'SME' ? 0 : 1;
       if (ra !== rb) return ra - rb;
-      const aSideBias = targetSide === 'IM' ? ca.imShifts - ca.iaShifts : ca.iaShifts - ca.imShifts;
-      const bSideBias = targetSide === 'IM' ? cb.imShifts - cb.iaShifts : cb.iaShifts - cb.imShifts;
-      if (aSideBias !== bSideBias) return aSideBias - bSideBias;
+      const tierDiff = availTier(b) - availTier(a);
+      if (tierDiff !== 0) return tierDiff;
+      const mca = monthCounters[a.id];
+      const mcb = monthCounters[b.id];
+      if (targetSide === 'IM') {
+        const aNeedIm = mca.imShifts === 0 && mca.iaShifts >= 3 ? 1 : 0;
+        const bNeedIm = mcb.imShifts === 0 && mcb.iaShifts >= 3 ? 1 : 0;
+        if (aNeedIm !== bNeedIm) return bNeedIm - aNeedIm;
+      }
+      const aEffSL = mca.slmSla + (carryOver?.[a.id]?.slmSla ?? 0) * 0.35;
+      const bEffSL = mcb.slmSla + (carryOver?.[b.id]?.slmSla ?? 0) * 0.35;
+      if (Math.abs(aEffSL - bEffSL) > 0.001) return aEffSL - bEffSL;
+      const sideBias = blendedBias(a, targetSide) - blendedBias(b, targetSide);
+      if (Math.abs(sideBias) > 0.001) return sideBias;
       return remainingFreeDaysInWeek(b) - remainingFreeDaysInWeek(a);
     };
     const byFewestAlerts = (targetSide: 'IM' | 'IA') => (a: TeamMember, b: TeamMember) => {
-      // Strictly prefer Mid / Junior / Sub Junior; SME is rare fallback only (+8 effective alert offset)
+      // Strictly prefer Mid / Junior / Sub Junior; SME is rare fallback only
       const aPrimaryRank = isPrimaryAlertRole(a.role) ? 0 : 1;
       const bPrimaryRank = isPrimaryAlertRole(b.role) ? 0 : 1;
       if (aPrimaryRank !== bPrimaryRank) return aPrimaryRank - bPrimaryRank;
       const tierDiff = availTier(b) - availTier(a);
       if (tierDiff !== 0) return tierDiff;
-      const ca = counters[a.id];
-      const cb = counters[b.id];
-      const aEffAl = a.role === 'SME' ? ca.imlIal + 8 : ca.imlIal;
-      const bEffAl = b.role === 'SME' ? cb.imlIal + 8 : cb.imlIal;
+      const mca = monthCounters[a.id];
+      const mcb = monthCounters[b.id];
       // Ensure nobody eligible ends the month with 0 Morning shifts while peers already hold Morning shifts
       if (targetSide === 'IM') {
-        const aNeedIm = ca.imShifts === 0 && ca.iaShifts >= 4 ? 1 : 0;
-        const bNeedIm = cb.imShifts === 0 && cb.iaShifts >= 4 ? 1 : 0;
-        if (aNeedIm !== bNeedIm && Math.abs(aEffAl - bEffAl) <= 5) {
+        const aNeedIm = mca.imShifts === 0 && mca.iaShifts >= 3 ? 1 : 0;
+        const bNeedIm = mcb.imShifts === 0 && mcb.iaShifts >= 3 ? 1 : 0;
+        if (aNeedIm !== bNeedIm) {
           return bNeedIm - aNeedIm;
         }
       }
-      if (aEffAl !== bEffAl) return aEffAl - bEffAl;
-      const aSideBias = targetSide === 'IM' ? ca.imShifts - ca.iaShifts : ca.iaShifts - ca.imShifts;
-      const bSideBias = targetSide === 'IM' ? cb.imShifts - cb.iaShifts : cb.iaShifts - cb.imShifts;
-      if (aSideBias !== bSideBias) return aSideBias - bSideBias;
+      const aEffAl = mca.imlIal + (carryOver?.[a.id]?.imlIal ?? 0) * 0.35;
+      const bEffAl = mcb.imlIal + (carryOver?.[b.id]?.imlIal ?? 0) * 0.35;
+      if (Math.abs(aEffAl - bEffAl) > 0.001) return aEffAl - bEffAl;
+      const sideBias = blendedBias(a, targetSide) - blendedBias(b, targetSide);
+      if (Math.abs(sideBias) > 0.001) return sideBias;
       return remainingFreeDaysInWeek(b) - remainingFreeDaysInWeek(a);
     };
 
@@ -1567,7 +1695,15 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         ? reuseHolderIfAvailable(holders.SLM, 'IM') ?? undefined
         : undefined;
     const prevSlaRole = holders.SLA ? memberById.get(holders.SLA)?.role : undefined;
-    // If previous weekly SLA holder was Mid, only reuse if other Primary Alerts remain sufficient and another SME can cover IA
+    // Never reuse a Mid holder for SLA if a non-weekend SME is free to take SLA cleanly
+    const anyFreeSmeForSla = nonHolidayAvailable.some(
+      (x) =>
+        canHoldWeekdaySpecialRole(x) &&
+        !assignedIds.has(x.id) &&
+        x.id !== holders.SLM &&
+        x.role === 'SME' &&
+        remainingFreeDaysInWeek(x) >= 2
+    );
     const otherAlertsIfReusingMid = nonHolidayAvailable.filter(
       (x) =>
         canHoldWeekdaySpecialRole(x) &&
@@ -1583,7 +1719,10 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         x.role === 'SME'
     );
     const allowReuseSlaMid =
-      nonHolidayAvailable.length > 0 && otherSmeIfReusingMid && otherAlertsIfReusingMid >= 2;
+      !anyFreeSmeForSla &&
+      nonHolidayAvailable.length > 0 &&
+      otherSmeIfReusingMid &&
+      otherAlertsIfReusingMid >= 2;
     let slaCandidate: TeamMember | undefined =
       !(prevSlaRole === 'Mid' && !allowReuseSlaMid)
         ? reuseHolderIfAvailable(holders.SLA, 'IA') ?? undefined
@@ -1798,8 +1937,18 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       isHolidayForMember(day.iso, slmCandidate, holidays) ===
         isHolidayForMember(day.iso, slaCandidate, holidays)
     ) {
-      const slmBias = counters[slmCandidate.id].imShifts - counters[slmCandidate.id].iaShifts;
-      const slaBias = counters[slaCandidate.id].imShifts - counters[slaCandidate.id].iaShifts;
+      const slmNeedIm =
+        monthCounters[slmCandidate.id].imShifts === 0 &&
+        monthCounters[slmCandidate.id].iaShifts >= 3
+          ? -100
+          : 0;
+      const slaNeedIm =
+        monthCounters[slaCandidate.id].imShifts === 0 &&
+        monthCounters[slaCandidate.id].iaShifts >= 3
+          ? -100
+          : 0;
+      const slmBias = slmNeedIm + blendedBias(slmCandidate, 'IM');
+      const slaBias = slaNeedIm + blendedBias(slaCandidate, 'IM');
       if (slaBias < slmBias && swapShiftPair(slmCandidate, slaCandidate, imAssigned, iaAssigned)) {
         const tmp = slmCandidate;
         slmCandidate = slaCandidate;
@@ -1817,8 +1966,18 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       isHolidayForMember(day.iso, imlCandidate, holidays) ===
         isHolidayForMember(day.iso, ialCandidate, holidays)
     ) {
-      const imlBias = counters[imlCandidate.id].imShifts - counters[imlCandidate.id].iaShifts;
-      const ialBias = counters[ialCandidate.id].imShifts - counters[ialCandidate.id].iaShifts;
+      const imlNeedIm =
+        monthCounters[imlCandidate.id].imShifts === 0 &&
+        monthCounters[imlCandidate.id].iaShifts >= 3
+          ? -100
+          : 0;
+      const ialNeedIm =
+        monthCounters[ialCandidate.id].imShifts === 0 &&
+        monthCounters[ialCandidate.id].iaShifts >= 3
+          ? -100
+          : 0;
+      const imlBias = imlNeedIm + blendedBias(imlCandidate, 'IM');
+      const ialBias = ialNeedIm + blendedBias(ialCandidate, 'IM');
       if (ialBias < imlBias && swapShiftPair(imlCandidate, ialCandidate, imAssigned, iaAssigned)) {
         const tmp = imlCandidate;
         imlCandidate = ialCandidate;
@@ -2008,15 +2167,23 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         if (sl && m.id === sl.id) {
           code = side === 'IM' ? 'SLM' : 'SLA';
           counters[m.id].slmSla++;
+          monthCounters[m.id].slmSla++;
         } else if (alert && m.id === alert.id) {
           code = side === 'IM' ? 'IML' : 'IAL';
           counters[m.id].imlIal++;
+          monthCounters[m.id].imlIal++;
         }
 
         grid[m.id][day.iso] = code;
         counters[m.id].totalShifts++;
-        if (side === 'IM') counters[m.id].imShifts++;
-        else counters[m.id].iaShifts++;
+        monthCounters[m.id].totalShifts++;
+        if (side === 'IM') {
+          counters[m.id].imShifts++;
+          monthCounters[m.id].imShifts++;
+        } else {
+          counters[m.id].iaShifts++;
+          monthCounters[m.id].iaShifts++;
+        }
 
         if (isHolidayForMember(day.iso, m, holidays)) {
           holidayWorkedCells[m.id][day.iso] = true;
