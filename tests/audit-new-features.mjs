@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { build } from 'esbuild';
 
 const bundled = await build({
-  stdin: { contents: "export * from './worker/src/versions'; export * from './src/utils/rotaCellSelection'; export * from './src/engine/scheduler'; export * from './src/engine/carryOver'; export * from './src/utils/dateUtils';", resolveDir: process.cwd(), loader: 'ts' },
+  stdin: { contents: "export * from './worker/src/versions'; export * from './src/utils/rotaCellSelection'; export * from './src/utils/versionRestore'; export * from './src/utils/weekendOverride'; export * from './src/engine/scheduler'; export * from './src/engine/carryOver'; export * from './src/utils/dateUtils';", resolveDir: process.cwd(), loader: 'ts' },
   bundle: true, platform: 'node', format: 'esm', write: false,
 });
 const api = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].contents).toString('base64'));
@@ -49,6 +49,47 @@ assert.equal(selected.size, 2);
 assert.equal(api.toggleRotaCell(selected, 'member|1', '2027-01-04').size, 1);
 assert.notEqual(api.rotaCellKey('a|b', 'c'), api.rotaCellKey('a', 'b|c'));
 
+api.assertRestoreTeam('a', 'a', 'alpha', 'alpha');
+api.assertRestoreTeam('a', 'a', 'A', 'alpha');
+assert.throws(() => api.assertRestoreTeam('a', 'b', 'beta', 'beta'), /team changed/);
+assert.throws(() => api.assertRestoreTeam('a', 'a', 'beta', 'alpha'), /team changed/);
+assert.throws(() => api.assertRestoreTeam('', '', '', ''), /team changed/);
+
+const overrideRoster = [
+  { id: 's', name: 'SME', role: 'SME', location: 'X' },
+  { id: 'j1', name: 'Junior 1', role: 'Junior', location: 'X' },
+  { id: 'j2', name: 'Junior 2', role: 'Junior', location: 'X' },
+  { id: 'j3', name: 'Junior 3', role: 'Junior', location: 'X' },
+];
+const sat = '2027-03-06', sun = '2027-03-07';
+const overrideGrid = { s: { [sat]: '', [sun]: '' }, j1: { [sat]: 'IA', [sun]: 'IA' },
+  j2: { [sat]: '', [sun]: '' }, j3: { [sat]: 'IAL', [sun]: 'IAL' } };
+const reducedOverride = api.applyWeekendSideOverride(overrideGrid, overrideRoster, 'j2', [sat, sun], 'IA', 'reduced');
+assert.equal(reducedOverride.j2[sat], 'IA');
+assert.equal(reducedOverride.j1[sat], '');
+assert.equal(reducedOverride.j1[sun], '');
+assert.equal(overrideGrid.j1[sat], 'IA', 'Original grid must remain unchanged');
+const normalOverride = api.applyWeekendSideOverride(overrideGrid, overrideRoster, 's', [sat, sun], 'IA', 'normal');
+assert.equal(normalOverride.s[sat], 'IA');
+assert.equal(normalOverride.j1[sat], '', 'Existing IAL means redundant plain slot is removed');
+assert.equal(normalOverride.j3[sat], 'IAL');
+const noAlertGrid = { ...overrideGrid, j3: { [sat]: '', [sun]: '' } };
+const withAlert = api.applyWeekendSideOverride(noAlertGrid, overrideRoster, 's', [sat, sun], 'IA', 'normal');
+assert.equal(withAlert.j1[sat], 'IAL');
+assert.equal(withAlert.j1[sun], 'IAL');
+assert.equal(api.applyWeekendSideOverride(normalOverride, overrideRoster, 'j2', [sat, sun], 'IA', 'normal'), null,
+  'An existing SME must not be displaced');
+assert.equal(api.applyWeekendSideOverride(overrideGrid, overrideRoster, 'j2', ['2030-01-01'], 'IM', 'minimal'), null);
+const creditBefore = { j1: { [sat]: 'IA', [sun]: 'H' }, j2: { [sat]: '', [sun]: '' } };
+const creditAfter = { j1: { [sat]: '', [sun]: 'Weekend' }, j2: { [sat]: 'IA', [sun]: '' } };
+const credits = api.reconcileOverrideCredits(creditBefore, creditAfter, overrideRoster,
+  { X: [sat] }, { holidayWorkedCells: { j1: { [sat]: true } }, redeemedCOCells: { j1: { [sun]: true } },
+    holidayRefCells: { j1: { [sun]: sat } }, warnings: [], generatedAt: '2027-03-01T00:00:00Z' });
+assert.equal(credits.holidayWorkedCells.j1[sat], undefined);
+assert.equal(credits.holidayWorkedCells.j2[sat], true);
+assert.equal(credits.redeemedCOCells.j1[sun], undefined);
+assert.equal(credits.holidayRefCells.j1[sun], undefined);
+
 // Weekend ExtremeOverride must never assign duplicate IA alongside a Junior/Mid placeholder
 const tightRoster = [
   { id: 's0', name: 'SME One', role: 'SME', location: 'Chennai' },
@@ -71,6 +112,17 @@ const normSatCodes = tightRoster.map(m => normOut.grid[m.id][wk1.satDate]);
 assert.equal(normSatCodes.filter(c => c === 'IA').length, 0, 'Normal mode assigns IAL to partner and reserves IA for SME ExtremeOverride');
 assert.ok(normSatCodes.includes('IAL'));
 assert.ok(normOut.extremeOverrides.some(o => o.satDate === wk1.satDate && o.role === 'IA' && o.memberId === 's1'));
+
+const fallbackRoster = [overrideRoster[0], ...['j1','j2','j3','j4'].map(id => ({
+  id, name: id, role: 'Junior', location: 'X'
+}))];
+const fallbackOut = api.generateRota({
+  roster: fallbackRoster, days: api.getExtendedMonthDays(2027, 2), holidays: {},
+  weekends: tightWeekends.map(w => ({ ...w, mode: 'reduced' })),
+  leaveRequests: ['s','j4'].map(id => ({ id: 'lv-' + id, memberId: id, type: 'CL', dates: [tightMon] })),
+});
+assert.equal(fallbackOut.extremeOverrides.some(o => o.satDate === wk1.satDate && o.role === 'IA'), false,
+  'A non-SME must not be offered to fill an SME warning when IA already has coverage');
 
 // Mid must not steal SLA when an SME with high cumulative slmSla carryOver is on IA
 const slaRoster = [

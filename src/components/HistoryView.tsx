@@ -26,7 +26,8 @@ interface HistoryViewProps {
   onRestoreVersion?: (
     monthKey: string,
     record: MonthRecord,
-    revision: string
+    revision: string,
+    sourceTeamId: string
   ) => Promise<boolean> | boolean | void;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;

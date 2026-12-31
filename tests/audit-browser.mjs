@@ -644,6 +644,51 @@ async function browserRun(label, exe) {
       if(afterRestore.morningHeadcount!==beforeChange.morningHeadcount || afterRestore.updatedAt===afterEdit.updatedAt || !latestAudit?.details?.includes('Morning staffing'))throw Error(JSON.stringify({expected:beforeChange.morningHeadcount,got:afterRestore.morningHeadcount,latestAudit}));
       return {restored:true,revertedMorningHeadcount:afterRestore.morningHeadcount,action:latestAudit.action};
     });
+    await check(label+' version restore rejects a team switch during download', async () => {
+      await click('History & Audit');
+      const opened = await page.eval("(()=>{const row=[...document.querySelectorAll('tbody tr')].find(tr=>tr.innerText.includes('Active'));const b=[...row?.querySelectorAll('button')||[]].find(x=>x.innerText.trim()==='Versions');if(!b)return false;b.click();return true})()");
+      if (!opened) throw Error('Versions button missing');
+      for (let i=0;i<30;i++) {
+        if (await page.eval("[...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Restore'&&!b.disabled)")) break;
+        await sleep(200);
+      }
+      await page.eval(`(() => {
+        window.__originalFetch = window.fetch;
+        window.fetch = (...args) => {
+          if (String(args[0]).includes('/versions/')) return new Promise(resolve => {
+            window.__releaseVersionFetch = () => resolve(window.__originalFetch.apply(window, args));
+          });
+          return window.__originalFetch.apply(window, args);
+        };
+      })()`);
+      try {
+        const clicked = await page.eval("(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='Restore'&&!b.disabled);if(!b)return false;b.click();return true})()");
+        if (!clicked) throw Error('Restore button missing');
+        for (let i=0;i<30;i++) {
+          if (await page.eval("typeof window.__releaseVersionFetch==='function'")) break;
+          await sleep(100);
+        }
+        if (!await page.eval("typeof window.__releaseVersionFetch==='function'")) throw Error('Version request was not held');
+        await page.eval("document.querySelector('button[title=\"Switch Team Rota\"]').click()");
+        await sleep(300);
+        const switched = await page.eval("(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.innerText.includes('Sybase Operations'));if(!b)return false;b.click();return true})()");
+        if (!switched) throw Error('Second team not found');
+        await sleep(600);
+        const writes = requests.filter(r=>r.method==='PUT'&&r.path.startsWith('/api/months/')).length;
+        const marker = page.events.length;
+        await page.eval("window.__releaseVersionFetch();window.fetch=window.__originalFetch");
+        for (let i=0;i<40;i++) {
+          if (page.events.slice(marker).some(e=>e.method==='Page.javascriptDialogOpening'&&e.params.message.includes('team changed'))) break;
+          await sleep(150);
+        }
+        const blocked = page.events.slice(marker).some(e=>e.method==='Page.javascriptDialogOpening'&&e.params.message.includes('team changed'));
+        const after = requests.filter(r=>r.method==='PUT'&&r.path.startsWith('/api/months/')).length;
+        if (!blocked || after!==writes) throw Error(JSON.stringify({blocked,writes,after}));
+        return {blocked,additionalWrites:after-writes};
+      } finally {
+        await page.eval("if(window.__releaseVersionFetch)window.__releaseVersionFetch();if(window.__originalFetch)window.fetch=window.__originalFetch;delete window.__releaseVersionFetch;delete window.__originalFetch");
+      }
+    });
     results.push({ name: label + ' runtime exceptions', status: 'INFO', evidence: page.events.filter(e => e.method === 'Runtime.exceptionThrown').map(e => e.params.exceptionDetails.text) });
     if(process.argv.includes('--live-viewer')) await check(label+' live viewer read only',async()=>{
       await page.call('Fetch.enable',{patterns:[{urlPattern:'*'}]});

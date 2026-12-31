@@ -25,6 +25,8 @@ import { DeferredSection } from './components/DeferredSection';
 import { DayCardView } from './components/DayCardView';
 import { CellSelectionToolbar } from './components/CellSelectionToolbar';
 import { toggleRotaCell, type RotaCellAddress } from './utils/rotaCellSelection';
+import { assertRestoreTeam } from './utils/versionRestore';
+import { applyWeekendSideOverride, reconcileOverrideCredits } from './utils/weekendOverride';
 import { EmergencyUnpublishModal } from './components/EmergencyUnpublishModal';
 import { ExtremeOverrideModal } from './components/ExtremeOverrideModal';
 import { RotaGridTable } from './components/RotaGridTable';
@@ -1082,7 +1084,20 @@ export function App() {
     }
   };
 
-  const handleAcceptExtremeOverrides = (selected: ExtremeOverrideProposal[]) => {
+  const handleAcceptExtremeOverrides = (requested: ExtremeOverrideProposal[]) => {
+    const selected: ExtremeOverrideProposal[] = [];
+    let previewGrid = activeRecord.grid;
+    for (const proposal of requested) {
+      if (proposal.kind === 'weekend-shift' && (proposal.role === 'IM' || proposal.role === 'IA')) {
+        const sat = proposal.satDate ?? proposal.dateIso;
+        const sun = proposal.sunDate ?? addDaysIso(sat, 1);
+        const mode = activeRecord.weekends.find(w => w.satDate === sat)?.mode ?? 'reduced';
+        const adjusted = applyWeekendSideOverride(previewGrid, roster, proposal.memberId, [sat, sun], proposal.role, mode);
+        if (!adjusted) continue;
+        previewGrid = adjusted;
+      }
+      selected.push(proposal);
+    }
     const selectedIds = new Set(selected.map((s) => s.id));
     const rejected = pendingOverrides.filter((p) => !selectedIds.has(p.id));
 
@@ -1097,7 +1112,7 @@ export function App() {
 
     updateActiveRecord(
       (rec) => {
-        const nextGrid: RotaGrid = { ...rec.grid };
+        let nextGrid: RotaGrid = { ...rec.grid };
         const nextDeferred = { ...(rec.metadata?.deferredWeekendPendingCO ?? {}) };
         const resolvedKeys = new Set<string>();
         const resolvedSmeSides = new Set<string>();
@@ -1111,6 +1126,15 @@ export function App() {
           if (p.kind === 'weekend-shift' || p.kind === 'weekend-standby') {
             const sat = p.satDate ?? p.dateIso;
             const sun = p.sunDate ?? addDaysIso(sat, 1);
+            if (p.kind === 'weekend-shift' && (p.role === 'IM' || p.role === 'IA')) {
+              const mode = rec.weekends.find(w => w.satDate === sat)?.mode ?? 'reduced';
+              const adjusted = applyWeekendSideOverride(nextGrid, roster, p.memberId, [sat, sun], p.role, mode);
+              if (!adjusted) {
+                rejected.push(p);
+                continue;
+              }
+              nextGrid = adjusted;
+            }
             const row = { ...(nextGrid[p.memberId] ?? {}) };
             if (sat in row) row[sat] = p.role;
             if (sun in row) row[sun] = p.role;
@@ -1131,26 +1155,6 @@ export function App() {
               if (!touchesMonthEnd) {
                 nextDeferred[p.memberId] = (nextDeferred[p.memberId] ?? 0) + 2;
               }
-              // Guard against duplicate plain IA/IM if a fallback non-SME held the same weekend side
-              const wkMode = rec.weekends.find((w) => w.satDate === sat)?.mode ?? 'reduced';
-              if (p.memberRole === 'SME' && (p.role === 'IA' || p.role === 'IM')) {
-                const alertCode: ShiftCode = p.role === 'IA' ? 'IAL' : 'IML';
-                for (const m of roster) {
-                  if (m.id === p.memberId || m.role === 'SME') continue;
-                  const mRow = { ...(nextGrid[m.id] ?? {}) };
-                  const satHit = mRow[sat] === p.role;
-                  const sunHit = mRow[sun] === p.role;
-                  if (!satHit && !sunHit) continue;
-                  if (wkMode === 'normal') {
-                    if (satHit) mRow[sat] = alertCode;
-                    if (sunHit) mRow[sun] = alertCode;
-                  } else {
-                    if (satHit) mRow[sat] = '';
-                    if (sunHit) mRow[sun] = '';
-                  }
-                  nextGrid[m.id] = mRow;
-                }
-              }
             }
             nextGrid[p.memberId] = row;
             resolvedKeys.add(`${sat}|${p.role}`);
@@ -1169,6 +1173,8 @@ export function App() {
         let nextWarnings = (rec.metadata?.warnings ?? []).filter((w) => {
           for (const rk of resolvedKeys) {
             const [dIso, role] = rk.split('|');
+            if (w.dateIso === dIso && w.message.includes('missing an SME') &&
+                !roster.some(m => m.role === 'SME' && nextGrid[m.id]?.[dIso] === role)) continue;
             if (w.dateIso === dIso && w.message.includes(role)) return false;
             if (w.dateIso === dIso && role === 'STANDBY' && w.message.includes('STANDBY')) return false;
           }
@@ -1198,7 +1204,7 @@ export function App() {
           grid: nextGrid,
           metadata: rec.metadata
             ? {
-                ...rec.metadata,
+                ...reconcileOverrideCredits(rec.grid, nextGrid, roster, rec.holidays, rec.metadata),
                 deferredWeekendPendingCO: nextDeferred,
                 warnings: nextWarnings,
               }
@@ -1583,8 +1589,15 @@ export function App() {
   const handleRestoreVersion = async (
     targetMonthKey: string,
     versionRecord: MonthRecord,
-    revisionLabel: string
+    revisionLabel: string,
+    sourceTeamId: string
   ): Promise<boolean> => {
+    try {
+      assertRestoreTeam(sourceTeamId, activeTeamRef.current.id, selectedTeamKeyRef.current, activeTeamRef.current.slug);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'The active team changed.');
+      return false;
+    }
     if (!canEditCurrentTeam || !loadSessionToken()) {
       window.alert('Sign in with edit permission to restore a saved version.');
       return false;
@@ -1644,7 +1657,7 @@ export function App() {
       : `Restore ${targetMonthKey} draft to saved version from ${displayDate}?`;
     if (!window.confirm(promptMsg)) return false;
 
-    const teamId = activeTeamRef.current.id;
+    const teamId = sourceTeamId;
     const key = `${teamId}|${targetMonthKey}`;
     const audit: CloudAuditInput = {
       action: `Restored ${targetMonthKey} from saved version (${displayDate})`,
@@ -1722,8 +1735,10 @@ export function App() {
   };
 
   const handleImportBackup = async (file: File) => {
+    const importTeamId = activeTeamRef.current.id;
     try {
       const text = await file.text();
+      assertRestoreTeam(importTeamId, activeTeamRef.current.id, selectedTeamKeyRef.current, activeTeamRef.current.slug);
       let parsed: { roster: TeamMember[]; months: Record<string, MonthRecord>; teamId?: string };
       try {
         parsed = parseBackupJson(text);
@@ -1746,7 +1761,8 @@ export function App() {
           await handleRestoreVersion(
             maybeMonth.monthKey,
             maybeMonth as MonthRecord,
-            file.name
+            file.name,
+            importTeamId
           );
           return;
         }

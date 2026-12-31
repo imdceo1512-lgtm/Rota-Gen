@@ -9,7 +9,8 @@ export interface VersionHistoryProps {
   onRestoreVersion?: (
     monthKey: string,
     record: MonthRecord,
-    revision: string
+    revision: string,
+    sourceTeamId: string
   ) => Promise<boolean> | boolean | void;
 }
 
@@ -81,7 +82,7 @@ export function VersionHistory({
     setError('');
     try {
       const record = await cloudDownloadVersion(monthKey, teamId, revision);
-      const ok = await onRestoreVersion(monthKey, record, revision);
+      const ok = await onRestoreVersion(monthKey, record, revision, teamId);
       if (ok !== false) {
         await loadVersions();
       }

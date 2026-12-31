@@ -1074,24 +1074,25 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
 
     // Propose explicit approval popup overrides ONLY when zero-weekday-off coverage could not fill slots
     const proposedWeekendIds = new Set<string>();
+    const proposedWeekendRoles = new Set<string>();
     const proposeWeekdayOffWeekendSlot = (
       missingRole: 'IM' | 'IA' | 'Gen' | 'IML' | 'IAL',
       requireSME: boolean,
       desc: string
     ) => {
+      if (proposedWeekendRoles.has(missingRole)) return;
       const pool = weekdayOffPool.filter(
         (m) =>
           !usedIds.has(m.id) &&
           !proposedWeekendIds.has(m.id) &&
           (!requireSME || m.role === 'SME')
       );
-      const fallbackPool =
-        pool.length > 0
-          ? pool
-          : weekdayOffPool.filter((m) => !usedIds.has(m.id) && !proposedWeekendIds.has(m.id));
-      const cand = fallbackPool[0];
+      // A non-SME cannot resolve a missing-SME warning. A later generic
+      // slot proposal may still offer non-SME coverage when the slot is empty.
+      const cand = pool[0];
       if (!cand) return;
       proposedWeekendIds.add(cand.id);
+      proposedWeekendRoles.add(missingRole);
       const offDetails = getWeekdayOffDetailsInWeek(cand.id, wk.satDate).join(', ');
       extremeOverrides.push({
         id: `eo-wknd-${wk.satDate}-${missingRole}-${cand.id}`,
