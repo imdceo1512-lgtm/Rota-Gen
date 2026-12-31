@@ -194,7 +194,16 @@ export interface RotaMetadata {
 }
 
 /** Key format: "YYYY-MM" e.g. "2026-12" */
+export interface ManualSaveOverride {
+  reason: string;
+  acknowledgedAt: string;
+  acknowledgedBy: string;
+  creditIssueKeys: string[];
+  coverageDates: string[];
+}
+
 export interface MonthRecord {
+  manualSaveOverride?: ManualSaveOverride;
   monthKey: string;
   year: number;
   monthIndex: number;
@@ -220,6 +229,8 @@ export interface MonthRecord {
 
 export interface MemberCarryOver {
   pendingCO: number;
+  /** Unrepaid CO from earlier months. Only positive credits are spendable. */
+  pendingCODeficit?: number;
   weekendBlocks: number;
   weekendShifts?: number;
   holidayShifts: number;

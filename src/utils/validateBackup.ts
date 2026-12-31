@@ -3,6 +3,7 @@ import { buildWeekendsForMonth, getExtendedMonthDays, getMonthDays } from './dat
 import { computeMemberStats } from '../engine/stats';
 
 export class RotaValidationError extends Error {}
+export class RotaCreditError extends RotaValidationError {}
 
 function ensure(ok: unknown, message: string): asserts ok {
   if (!ok) throw new RotaValidationError(message);
@@ -56,6 +57,12 @@ export function validateMonth(key: string, r: MonthRecord, roster: TeamMember[])
   }
   for (const t of [r.updatedAt,r.publishedAt,r.firstPublishedAt]) ensure(t === undefined || timestamp(t), bad+'Check timestamps.');
   for (const v of [r.publishedBy,r.firstPublishedBy,r.seedSource]) ensure(v === undefined || typeof v === 'string', bad+'Check attribution.');
+  const override = r.manualSaveOverride;
+  if (override !== undefined) ensure(object(override) && typeof override.reason === 'string' &&
+    override.reason.trim().length >= 3 && override.reason.length <= 500 && timestamp(override.acknowledgedAt) &&
+    name(override.acknowledgedBy) && Array.isArray(override.creditIssueKeys) && override.creditIssueKeys.length <= 1000 &&
+    override.creditIssueKeys.every(k => typeof k === 'string' && k.length <= 2000) &&
+    Array.isArray(override.coverageDates) && override.coverageDates.every(date), bad+'Invalid manual save acknowledgement.');
   const ids = rosterIds(r.rosterSnapshot ?? roster);
   const days = new Set(getExtendedMonthDays(r.year,r.monthIndex).map(d => d.iso));
   for (const [id,row] of Object.entries(r.grid)) {
@@ -107,24 +114,42 @@ export function validateMonth(key: string, r: MonthRecord, roster: TeamMember[])
   }
 }
 
-export function validateCredits(roster: TeamMember[], months: Record<string, MonthRecord>, from = '') {
-  const balances = new Map<string,number>();
+export interface CreditIssue { key: string; message: string }
+
+/** Find new credit deficits, including effects on later saved months. */
+export function findCreditIssues(roster: TeamMember[], months: Record<string, MonthRecord>, from = ''): CreditIssue[] {
+  const acknowledged = new Set(Object.values(months).flatMap(r => r.manualSaveOverride?.creditIssueKeys ?? []));
+  const issues: CreditIssue[] = [];
+  const add = (parts: unknown[], message: string) => {
+    const key = JSON.stringify(parts);
+    if (!acknowledged.has(key)) issues.push({ key, message });
+  };
+  const balances = new Map<string, number>();
   for (const key of Object.keys(months).sort()) {
     const r = months[key];
     const members = r.rosterSnapshot ?? roster;
     if (key >= from) for (const m of members) {
       const dates = requestedCredits(r.leaveRequests ?? [], m, r.holidays ?? {});
-      const available = balances.get(m.id) ?? 0;
-      ensure(dates.length <= available, m.name+' has '+available+' opening CO credits for '+dates.join(', ')+'.');
+      const available = Math.max(0, balances.get(m.id) ?? 0);
+      if (dates.length > available) add([key, m.id, 'requests', dates, available],
+        m.name + ' has ' + available + ' opening CO credits for ' + dates.join(', ') + '.');
     }
     if (!r.hasGenerated) continue;
-    const stats = computeMemberStats(members,getMonthDays(r.year,r.monthIndex),r.grid,r.holidays ?? {},r.metadata);
+    const stats = computeMemberStats(members, getMonthDays(r.year, r.monthIndex), r.grid, r.holidays ?? {}, r.metadata);
     for (const stat of stats) {
-      const balance = (balances.get(stat.memberId) ?? 0) + stat.monthNetPendingCO;
-      if (key >= from) ensure(balance >= 0, stat.name+' has insufficient CO credit in '+key+'.');
-      balances.set(stat.memberId, Math.max(0,balance));
+      const opening = balances.get(stat.memberId) ?? 0;
+      const balance = opening + stat.monthNetPendingCO;
+      if (key >= from && balance < Math.min(0, opening)) add([key, stat.memberId, 'balance', balance],
+        stat.name + ' has insufficient CO credit in ' + key + '.');
+      balances.set(stat.memberId, balance);
     }
   }
+  return issues;
+}
+
+export function validateCredits(roster: TeamMember[], months: Record<string, MonthRecord>, from = '') {
+  const issue = findCreditIssues(roster, months, from)[0];
+  if (issue) throw new RotaCreditError(issue.message);
 }
 
 type Schedule = { roster: TeamMember[]; months: Record<string,MonthRecord> };

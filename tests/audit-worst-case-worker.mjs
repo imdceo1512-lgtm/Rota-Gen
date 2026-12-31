@@ -1,0 +1,145 @@
+// This test has no production client. Every request goes to the disposable local Worker.
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { build } from 'esbuild';
+import { createTestWorker } from '../worker/test/create-test-worker.mjs';
+
+const bundle=await build({entryPoints:['worker/src/edge.ts'],bundle:true,write:false,
+  format:'esm',target:'es2024',external:['cloudflare:*','node:*']});
+const pass=crypto.randomUUID();
+const worker=createTestWorker({modules:true,script:bundle.outputFiles[0].text,compatibilityDate:'2026-12-17',
+  compatibilityFlags:['nodejs_compat'],d1Databases:{DB:'test-manual-edits'},bindings:{
+    INITIAL_ADMIN_PASSWORD:pass,SESSION_SECRET:crypto.randomUUID(),ALLOWED_ORIGIN:'http://127.0.0.1'}});
+const results=[];
+async function check(name,run) {
+  try {
+    const evidence=await run();
+    results.push({name,status:'PASS',evidence});
+    console.log('PASS',name,JSON.stringify(evidence));
+  } catch(e) {
+    const error=e.message.slice(0,400);
+    results.push({name,status:'FAIL',error});
+    console.error('FAIL',name,error);
+    process.exitCode=1;
+  }
+}
+let token;
+async function request(path,method='GET',body,auth=true) {
+  const response=await worker.dispatchFetch('http://localhost/api/'+path,{
+    method,headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+token}:{})},
+    body:body?JSON.stringify(body):undefined,
+  });
+  return {status:response.status,body:await response.json()};
+}
+async function state(auth=true) {
+  const reply=await request('state','GET',undefined,auth);
+  assert.equal(reply.status,200);
+  return reply.body;
+}
+const roster=['SME','Mid','SME','Junior','Junior','SME','Lead','New Joinee'].map((role,i)=>({
+  role,id:'m'+i,name:'Member '+i,location:'City'
+}));
+const audit={category:'manual_edit',action:'Synthetic manual edit'};
+const reason='Emergency coverage under test';
+const put=(record,extra={})=>request('months/'+record.monthKey,'PUT',{
+  record, expectedUpdatedAt:record.updatedAt, audit, ...extra
+});
+function fixture(index) {
+  const monthKey='2027-'+String(index+1).padStart(2,'0');
+  const grid=Object.fromEntries(roster.map(m=>[m.id,{}]));
+  const count=new Date(Date.UTC(2027,index+1,0)).getUTCDate();
+  for(let day=1;day<=count;day++){
+    const iso=monthKey+'-'+String(day).padStart(2,'0'), dow=new Date(iso).getUTCDay();
+    const codes=[0,6].includes(dow)?['','','','','IM','IA','','']:['SLM','IML','SLA','IAL','Weekend','Weekend','IA','IA'];
+    for(const [i,m] of roster.entries()) grid[m.id][iso]=codes[i];
+  }
+  return {monthKey,year:2027,monthIndex:index,grid,rosterSnapshot:roster,holidays:{},leaveRequests:[],
+    weekends:[],metadata:null,hasGenerated:true,isPublished:true,morningHeadcount:2,afternoonHeadcount:2};
+}
+try {
+  const login=await request('auth/login','POST',{name:'Sandeep',pin:pass},false);
+  assert.equal(login.status,200);
+  token=login.body.token;
+  const initial=Array.from({length:5},(_,i)=>fixture(i+2));
+  const seed=await request('bootstrap','POST',{roster,months:Object.fromEntries(initial.map(r=>[r.monthKey,r]))});
+  assert.equal(seed.status,200);
+  const date='2027-03-01';
+  const march='2027-03';
+  const snapshot=async()=>{const s=await state();return {record:s.months[march],auditRows:s.auditLog.length}};
+  await check('Hard scheduling rules survive force save and failed requests leave no writes',async()=>{
+    const before=await snapshot();
+    const cases=[
+      ['m5',{[date]:'SLM'}],['m5',{[date]:'IML'}],['m5',{[date]:'IM'}],['m5',{[date]:'Gen'}],
+      ['m4',{'2027-03-04':'IA'}],['m4',{[date]:'SLA','2027-03-02':'IAL','2027-03-03':'IA'}],
+      ['m6',{[date]:'IML'}],['m7',{[date]:'SLM'}],['m1',{[date]:'SLM'}],
+    ];
+    for(const [id,patch] of cases){
+      const r=structuredClone(before.record);
+      Object.assign(r.grid[id],patch);
+      const response=await put(r,{manualSaveReason:reason});
+      assert.equal(response.status,400,id+' '+JSON.stringify(patch));
+    }
+    assert.deepEqual(await snapshot(),before);
+    return {blocked:cases.length};
+  });
+  await check('A two-person Morning losing one person requires a valid, bounded reason',async()=>{
+    const before=await snapshot(),r=structuredClone(before.record);
+    r.grid.m1[date]='SL';
+    for(const value of [undefined,'   ','ab','x'.repeat(501)]) {
+      assert.equal((await put(r,{manualSaveReason:value})).status,400);
+    }
+    assert.deepEqual(await snapshot(),before);
+    return {rejections:4};
+  });
+  await check('Simultaneous force saves commit one revision and one audit entry',async()=>{
+    const before=await snapshot(),r=structuredClone(before.record);
+    r.grid.m1[date]='SL';
+    const replies=await Promise.all(Array.from({length:8},(_,i)=>put(r,{manualSaveReason:reason+' '+i})));
+    assert.deepEqual(replies.map(x=>x.status).sort(),[200,409,409,409,409,409,409,409]);
+    const after=await snapshot();
+    assert.equal(after.auditRows,before.auditRows+1);
+    assert.equal(after.record.manualSaveOverride.reason,reason+' '+replies.findIndex(x=>x.status===200));
+    assert.deepEqual(after.record.manualSaveOverride.coverageDates,[date]);
+    const publicView=await state(false);
+    assert.equal(publicView.months[march].manualSaveOverride,undefined);
+    assert.equal(JSON.stringify(publicView).includes(reason),false);
+    assert.equal((await put(r,{manualSaveReason:reason})).status,409);
+    assert.deepEqual(await snapshot(),after);
+    return {attempts:8,committed:1,conflicts:7};
+  });
+  for (const [key,label,change,extra] of [
+    ['2027-04','Clearing a weekday by removing its SLM cell', (r,d)=>delete r.grid.m0[d],{}],
+    ['2027-05','Dropping an entire IML row', r=>delete r.grid.m1,{}],
+    ['2027-06','Published edits from an older client with no audit category', (r,d)=>{r.grid.m1[d]='SL'}, {audit:undefined}],
+    ['2027-07','Replacing a published grid with an empty grid', r=>{r.grid={}},{}],
+  ]){
+    await check(label+' requires review',async()=>{
+      const before=await state();
+      const r=structuredClone(before.months[key]);
+      const d=Object.keys(r.grid.m0).find(iso=>r.grid.m0[iso]==='SLM');
+      change(r,d);
+      const response=await put(r,extra);
+      assert.equal(response.status,400,'Expected a coverage warning, got HTTP '+response.status);
+      const after=await state();
+      assert.deepEqual(after.months[key],before.months[key]);
+      assert.equal(after.auditLog.length,before.auditLog.length);
+      return {rejected:true};
+    });
+  }
+  await check('A later valid manual correction preserves the previous audit event',async()=>{
+    const before=await snapshot(),r=structuredClone(before.record);
+    r.grid.m1[date]='IML';
+    const reply=await put(r);
+    assert.equal(reply.status,200);
+    const after=await state();
+    assert.equal(after.months[march].grid.m1[date],'IML');
+    assert.ok(after.auditLog.some(row=>row.details?.some(line=>line.includes(reason))));
+    return {saved:true,priorAudit:true};
+  });
+  const db=await worker.getD1Database('DB');
+  assert.equal((await db.prepare('PRAGMA quick_check').first()).quick_check,'ok');
+  await mkdir('audit-results',{recursive:true});
+  await writeFile('audit-results/worst-case-worker.json',JSON.stringify({generatedAt:new Date().toISOString(),results},null,2));
+} finally {
+  await worker.dispose();
+}

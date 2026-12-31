@@ -291,6 +291,48 @@ try {
 	});
 	assert.equal(threeRoles.status, 400);
 
+  // A forged client roster snapshot cannot grant Morning leadership eligibility.
+  for (const code of ['SLM', 'IML']) {
+    const forged = structuredClone(ruleRecord);
+    forged.grid['m-6'] = { '2027-03-01': code };
+    forged.rosterSnapshot = [
+      { id: 'm-3', name: 'Sandeep', location: 'Chennai', role: 'SME' },
+      { id: 'm-6', name: 'Hari', location: 'Chennai', role: 'SME' },
+    ];
+    const rejected = await api(mf, '/api/months/2027-03?team=db2-oracle', {
+      method: 'PUT', token: sandeepToken,
+      body: { record: forged, expectedUpdatedAt: twoRoles.data.updatedAt,
+        audit: { action: 'Manual edit', category: 'manual_edit' }, manualSaveReason: 'Emergency test' },
+    });
+    assert.equal(rejected.status, 400, code + ' must use the stored roster role');
+  }
+
+
+	// Manual credit and coverage exceptions require an explicit, audited acknowledgement.
+	const publishedState = await api(mf, "/api/state?team=db2-oracle", { token: sandeepToken });
+	const publishedRecord = structuredClone(publishedState.data.months["2026-12"]);
+	publishedRecord.leaveRequests = [{ id: "credit-test", memberId: "m-3", dates: ["2026-12-01"], type: "Redeem Pending CO" }];
+	const manualAudit = { action: "Manual edit", monthKey: "2026-12", category: "manual_edit" };
+	const manualPut = body => api(mf, "/api/months/2026-12?team=db2-oracle", {
+		method: "PUT", token: sandeepToken, body: { record: publishedRecord, expectedUpdatedAt: publishedRecord.updatedAt, audit: manualAudit, ...body },
+	});
+	publishedRecord.manualSaveOverride = { reason: "forged", acknowledgedAt: new Date().toISOString(),
+		acknowledgedBy: "forged", creditIssueKeys: ["forged"], coverageDates: [] };
+	assert.equal((await manualPut({})).status, 400);
+	assert.equal((await manualPut({ manualSaveReason: "no" })).status, 400);
+	const forced = await manualPut({ manualSaveReason: "Approved emergency credit adjustment" });
+	assert.equal(forced.status, 200);
+	const forcedState = await api(mf, "/api/state?team=db2-oracle", { token: sandeepToken });
+	assert.equal(forcedState.data.months["2026-12"].manualSaveOverride.acknowledgedBy, "Sandeep");
+	assert.ok(forcedState.data.months["2026-12"].manualSaveOverride.creditIssueKeys.length);
+	assert.ok(forcedState.data.auditLog.some(a => a.details?.some(d => d.includes("Approved emergency credit adjustment"))));
+	const publicAfterForce = await api(mf, "/api/state?team=db2-oracle");
+	assert.equal(publicAfterForce.data.months["2026-12"].manualSaveOverride, undefined);
+	assert.equal((await api(mf, "/api/months/2026-12?team=db2-oracle", {
+		method: "PUT", token: sandeepToken, body: { record: publishedRecord, expectedUpdatedAt: "stale", audit: manualAudit,
+			manualSaveReason: "Approved emergency credit adjustment" },
+	})).status, 409);
+
 	// 10. Revoke Hari -> Hari token immediately gets 401
 	const revokeRes = await api(mf, "/api/access/revoke", {
 		method: "POST",

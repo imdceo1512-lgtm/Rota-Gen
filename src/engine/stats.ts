@@ -14,6 +14,7 @@ import type {
   WeekendConfig,
 } from '../types';
 import { addDaysIso } from '../utils/dateUtils';
+import { validMorningRole } from './morningRoleRules';
 
 export function isMorningShift(code: ShiftCode): boolean {
   return code === 'IM' || code === 'SLM' || code === 'IML';
@@ -33,6 +34,36 @@ export function isActiveWorkingShift(code: ShiftCode): boolean {
     code === 'IAL' ||
     code === 'Gen'
   );
+}
+
+/** Include Saturday duty carried from the previous month when the month starts on Sunday. */
+function weekendWorkersForWeek(roster: TeamMember[], days: DayInfo[], grid: RotaGrid, carryOver?: CarryOverMap | null) {
+  const workers = new Map<string, TeamMember[]>();
+  const firstWeek = days[0]?.weekMonIso;
+  if (firstWeek) workers.set(firstWeek, roster.filter(m => carryOver?.[m.id]?.prevBoundaryWeekendWorked));
+  for (const day of days) {
+    if (!day.isWeekend) continue;
+    const list = workers.get(day.weekMonIso) ?? [];
+    for (const member of roster) {
+      if (isActiveWorkingShift(grid[member.id]?.[day.iso] ?? '') && !list.some(m => m.id === member.id)) list.push(member);
+    }
+    workers.set(day.weekMonIso, list);
+  }
+  return workers;
+}
+
+function weekendWeekdayStatus(grid: RotaGrid, memberId: string, day: DayInfo, carryOver?: CarryOverMap | null) {
+  const code = grid[memberId]?.[day.iso] ?? '';
+  if (!isActiveWorkingShift(code)) return null;
+  const prior = carryOver?.[memberId]?.prevBoundaryWeekdayRoles;
+  const assignments = Array.from({ length: 5 }, (_, i) => addDaysIso(day.weekMonIso, i))
+    .filter(date => isActiveWorkingShift(grid[memberId]?.[date] ?? prior?.[date] ?? ''));
+  if (isMorningShift(code)) return { severity: 'error' as const, detail: 'weekday Morning ' + code + ' is blocked' };
+  if (day.iso === addDaysIso(day.weekMonIso, 3) || !isAfternoonShift(code))
+    return { severity: 'error' as const, detail: 'weekday ' + code + ' is outside the allowed afternoon roles' };
+  if (assignments.indexOf(day.iso) >= 2)
+    return { severity: 'error' as const, detail: 'more than two weekday roles in this week' };
+  return { severity: 'warning' as const, detail: 'weekday ' + code + ' is a rare exception requiring approval' };
 }
 
 export function isHolidayForMember(
@@ -112,7 +143,8 @@ export function computeMemberStats(
     }
 
     const totalShifts = weekdayShifts + weekendShifts;
-    const carryOverPendingCO = carryOver?.[member.id]?.pendingCO ?? 0;
+    const carryOverPendingCO = (carryOver?.[member.id]?.pendingCO ?? 0) -
+      (carryOver?.[member.id]?.pendingCODeficit ?? 0);
     const deferredWeekendCO = metadata?.deferredWeekendPendingCO?.[member.id] ?? 0;
     const monthNetPendingCO = earnedPendingCO + deferredWeekendCO - redeemedCO;
     const pendingCO = Math.max(0, carryOverPendingCO + monthNetPendingCO);
@@ -144,26 +176,28 @@ export function computeMemberStats(
   });
 }
 
+/** A removed cell or omitted row changes coverage just like a cell set to blank. */
+export function changedShiftDates(before: RotaGrid, after: RotaGrid): Set<string> {
+  const changed = new Set<string>();
+  for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const oldRow = before[id] ?? {};
+    const newRow = after[id] ?? {};
+    for (const date of new Set([...Object.keys(oldRow), ...Object.keys(newRow)])) {
+      if ((oldRow[date] ?? '') !== (newRow[date] ?? '')) changed.add(date);
+    }
+  }
+  return changed;
+}
+
 export function computeDayCoverage(
   roster: TeamMember[],
   days: DayInfo[],
   grid: RotaGrid,
   morningHeadcount: number = 2,
-  afternoonHeadcount: number = 4
+  afternoonHeadcount: number = 4,
+  carryOver?: CarryOverMap | null
 ): DayCoverage[] {
-  // Build active Weekend DBA set per week (Mon-Sun) to flag weekday offs/leaves/holidays for Weekend DBAs
-  const weekendWorkersByWeek = new Map<string, TeamMember[]>();
-  for (const day of days) {
-    if (!day.isWeekend) continue;
-    const list = weekendWorkersByWeek.get(day.weekMonIso) ?? [];
-    for (const member of roster) {
-      const code = grid[member.id]?.[day.iso] ?? '';
-      if (isActiveWorkingShift(code) && !list.some((x) => x.id === member.id)) {
-        list.push(member);
-      }
-    }
-    weekendWorkersByWeek.set(day.weekMonIso, list);
-  }
+  const weekendWorkersByWeek = weekendWorkersForWeek(roster, days, grid, carryOver);
 
   return days.map((day) => {
     let imCount = 0;
@@ -173,6 +207,8 @@ export function computeDayCoverage(
     let imHasSME = false;
     let iaHasSME = false;
     let hasSLM = false;
+    let slmCount = 0;
+    let imlCount = 0;
     let hasSLA = false;
     let hasIML = false;
     let hasIAL = false;
@@ -193,9 +229,13 @@ export function computeDayCoverage(
       if (isMorningShift(code)) {
         imCount++;
         if (member.role === 'SME') imHasSME = true;
-        if (code === 'SLM') hasSLM = true;
+        if (code === 'SLM') {
+          slmCount++;
+          if (validMorningRole(code, member)) hasSLM = true;
+        }
         if (code === 'IML') {
-          hasIML = true;
+          imlCount++;
+          if (validMorningRole(code, member)) hasIML = true;
           if (member.role === 'SME') smeAlertDetails.push(`IML:${member.name}`);
         }
       } else if (isAfternoonShift(code)) {
@@ -233,7 +273,7 @@ export function computeDayCoverage(
     }
 
     const warnings: string[] = [];
-    const minIM = day.isWeekend ? 1 : morningHeadcount;
+    const minIM = day.isWeekend ? 1 : Math.max(2, morningHeadcount);
     const minIA = day.isWeekend ? 1 : afternoonHeadcount;
     const critIA = day.isWeekend ? 1 : Math.min(2, minIA);
 
@@ -252,7 +292,10 @@ export function computeDayCoverage(
     }
     if (!day.isWeekend) {
       if (!hasSLM) warnings.push('IM missing SLM');
-      if (morningHeadcount >= 2 && !hasIML) warnings.push('IM missing IML');
+      if (!hasIML) warnings.push('IM missing IML');
+      if (slmCount > 1) warnings.push('Multiple SLM assignments');
+      if (imlCount > 1) warnings.push('Multiple IML assignments');
+      if (imCount > Math.max(2, morningHeadcount)) warnings.push('Morning exceeds configured headcount');
     } else if (imCount >= 2 && !hasIML) {
       warnings.push('IM missing IML');
     }
@@ -272,25 +315,13 @@ export function computeDayCoverage(
       if (smeAlertDetails.length > 0) {
         warnings.push(`Alerts assigned to SME (${smeAlertDetails.join(', ')})`);
       }
-      // Flag any Weekend DBA who has an off/leave/holiday OR normal weekday working shift instead of Weekend
-      const wkWorkers = weekendWorkersByWeek.get(day.weekMonIso) ?? [];
-      for (const wkMember of wkWorkers) {
-        const wCode = grid[wkMember.id]?.[day.iso] ?? '';
-        if (
-          wCode === '' ||
-          wCode === 'CO' ||
-          wCode === 'CL' ||
-          wCode === 'FL' ||
-          wCode === 'SL' ||
-          wCode === 'H'
-        ) {
-          warnings.push(
-            `Weekend DBA ${wkMember.name} on ${wCode || 'Blank'} (missing Weekend)`
-          );
-        } else if (isActiveWorkingShift(wCode)) {
-          warnings.push(
-            `Weekend DBA ${wkMember.name} working weekday ${wCode}`
-          );
+      for (const wkMember of weekendWorkersByWeek.get(day.weekMonIso) ?? []) {
+        const code = grid[wkMember.id]?.[day.iso] ?? '';
+        if (code === '' || ['CO', 'CL', 'FL', 'SL', 'H'].includes(code)) {
+          warnings.push('Weekend DBA ' + wkMember.name + ' on ' + (code || 'Blank') + ' (missing Weekend status)');
+        } else {
+          const status = weekendWeekdayStatus(grid, wkMember.id, day, carryOver);
+          if (status) warnings.push('Weekend DBA ' + wkMember.name + ': ' + status.detail);
         }
       }
     } else {
@@ -310,7 +341,8 @@ export function computeDayCoverage(
       iaCount === 0 ||
       !imHasSME ||
       !iaHasSME ||
-      (!day.isWeekend && iaCount < Math.min(2, afternoonHeadcount));
+      (!day.isWeekend && (!hasSLM || !hasIML || slmCount > 1 || imlCount > 1 ||
+        imCount > Math.max(2, morningHeadcount) || iaCount < Math.min(2, afternoonHeadcount)));
 
     return {
       iso: day.iso,
@@ -432,10 +464,8 @@ export function computeFairnessAlerts(
   }
 
   // 5. Morning (IM) & Afternoon (IA) shift balance across active workable DBAs
-  // Note: If Morning=1, weekday Morning is strictly SLM (SME only), so check SMEs only unless others worked weekend IM.
   const activeWorkable = workable.filter((s) => s.totalShifts >= 8);
-  const imEligiblePool =
-    morningHeadcount >= 2 ? activeWorkable : activeWorkable.filter((s) => s.role === 'SME');
+  const imEligiblePool = activeWorkable;
   const totalIMAll = imEligiblePool.reduce((acc, s) => acc + s.imCount, 0);
   if (imEligiblePool.length >= 2 && totalIMAll > 0) {
     const zeroIM = imEligiblePool.filter((s) => s.imCount === 0);
@@ -653,6 +683,7 @@ export function computeFlagSummary(input: {
   afternoonHeadcount?: number;
   generationWarnings?: GenerationWarning[];
   coverage?: DayCoverage[];
+  carryOver?: CarryOverMap | null;
 }): FlagSummaryItem[] {
   const {
     roster,
@@ -662,25 +693,15 @@ export function computeFlagSummary(input: {
     morningHeadcount = 2,
     afternoonHeadcount = 4,
     generationWarnings = [],
+    carryOver,
   } = input;
   const coverage =
     input.coverage ??
-    computeDayCoverage(roster, days, grid, morningHeadcount, afternoonHeadcount);
+    computeDayCoverage(roster, days, grid, morningHeadcount, afternoonHeadcount, carryOver);
   const covByIso = new Map(coverage.map((c) => [c.iso, c]));
   const weekendBySat = new Map(weekends.map((w) => [w.satDate, w]));
 
-  const weekendWorkersByWeek = new Map<string, TeamMember[]>();
-  for (const day of days) {
-    if (!day.isWeekend) continue;
-    const list = weekendWorkersByWeek.get(day.weekMonIso) ?? [];
-    for (const member of roster) {
-      const code = grid[member.id]?.[day.iso] ?? '';
-      if (isActiveWorkingShift(code) && !list.some((x) => x.id === member.id)) {
-        list.push(member);
-      }
-    }
-    weekendWorkersByWeek.set(day.weekMonIso, list);
-  }
+  const weekendWorkersByWeek = weekendWorkersForWeek(roster, days, grid, carryOver);
 
   const items: FlagSummaryItem[] = [];
   const seenKeys = new Set<string>();
@@ -726,17 +747,17 @@ export function computeFlagSummary(input: {
             dateIso: day.iso,
             dateLabel: day.shortLabel,
             message: `${day.shortLabel}: Missed SLM`,
-            severity: 'warning',
+            severity: 'error',
           });
         }
-        if (morningHeadcount >= 2 && !c.hasIML) {
+        if (!c.hasIML) {
           pushFlag({
             id: `flag-iml-${day.iso}`,
             category: 'missing_role',
             dateIso: day.iso,
             dateLabel: day.shortLabel,
             message: `${day.shortLabel}: Missed IML`,
-            severity: 'warning',
+            severity: 'error',
           });
         }
       }
@@ -781,6 +802,12 @@ export function computeFlagSummary(input: {
             severity: 'warning',
           });
         }
+      }
+
+      for (const warning of c.warnings.filter(w => w === 'Multiple SLM assignments' ||
+        w === 'Multiple IML assignments' || w === 'Morning exceeds configured headcount')) {
+        pushFlag({ id: 'flag-morning-overlap-' + day.iso + '-' + warning, category: 'missing_role',
+          dateIso: day.iso, dateLabel: day.shortLabel, message: day.shortLabel + ': ' + warning, severity: 'error' });
       }
 
       // 2. Low IM / Bargained IA headcount
@@ -841,34 +868,22 @@ export function computeFlagSummary(input: {
         }
       }
 
-      // 4 & 5. Weekend DBA working weekday normal shift OR having weekday off/blank
-      const wkWorkers = weekendWorkersByWeek.get(day.weekMonIso) ?? [];
-      for (const wkMember of wkWorkers) {
-        const wCode = grid[wkMember.id]?.[day.iso] ?? '';
-        if (
-          wCode === '' ||
-          wCode === 'CO' ||
-          wCode === 'CL' ||
-          wCode === 'FL' ||
-          wCode === 'SL' ||
-          wCode === 'H'
-        ) {
+      for (const wkMember of weekendWorkersByWeek.get(day.weekMonIso) ?? []) {
+        const code = grid[wkMember.id]?.[day.iso] ?? '';
+        if (code === '' || ['CO', 'CL', 'FL', 'SL', 'H'].includes(code)) {
           pushFlag({
-            id: `flag-wknd-off-${day.iso}-${wkMember.id}`,
-            category: 'weekend_weekday_off',
-            dateIso: day.iso,
-            dateLabel: day.shortLabel,
-            message: `${day.shortLabel}: Weekend DBA ${wkMember.name} off (${wCode || 'Blank'})`,
+            id: 'flag-wknd-off-' + day.iso + '-' + wkMember.id,
+            category: 'weekend_weekday_off', dateIso: day.iso, dateLabel: day.shortLabel,
+            message: day.shortLabel + ': Weekend DBA ' + wkMember.name + ' on ' + (code || 'Blank'),
             severity: 'warning',
           });
-        } else if (isActiveWorkingShift(wCode)) {
-          pushFlag({
-            id: `flag-wknd-work-${day.iso}-${wkMember.id}`,
-            category: 'weekend_weekday_work',
-            dateIso: day.iso,
-            dateLabel: day.shortLabel,
-            message: `${day.shortLabel}: Weekend DBA ${wkMember.name} on weekday ${wCode}`,
-            severity: 'warning',
+        } else {
+          const status = weekendWeekdayStatus(grid, wkMember.id, day, carryOver);
+          if (status) pushFlag({
+            id: 'flag-wknd-work-' + day.iso + '-' + wkMember.id,
+            category: 'weekend_weekday_work', dateIso: day.iso, dateLabel: day.shortLabel,
+            message: day.shortLabel + ': Weekend DBA ' + wkMember.name + ' — ' + status.detail,
+            severity: status.severity,
           });
         }
       }

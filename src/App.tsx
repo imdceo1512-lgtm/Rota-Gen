@@ -28,6 +28,7 @@ import { toggleRotaCell, type RotaCellAddress } from './utils/rotaCellSelection'
 import { assertRestoreTeam } from './utils/versionRestore';
 import { applyWeekendSideOverride, reconcileOverrideCredits } from './utils/weekendOverride';
 import { EmergencyUnpublishModal } from './components/EmergencyUnpublishModal';
+import { ManualSaveWarningModal } from './components/ManualSaveWarningModal';
 import { ExtremeOverrideModal } from './components/ExtremeOverrideModal';
 import { RotaGridTable } from './components/RotaGridTable';
 import { RotaRulesPanel } from './components/RotaRulesPanel';
@@ -40,11 +41,13 @@ import {
   MONTH_NAMES,
   createEmptyHolidayMap,
 } from './constants';
-import { validateCredits, validateMonth, requestedCredits } from './utils/validateBackup';
+import { validateCredits, validateMonth, requestedCredits, findCreditIssues } from './utils/validateBackup';
 import { computeCarryOver } from './engine/carryOver';
 import { generateRota } from './engine/scheduler';
+import { changedMorningRoleViolations } from './engine/morningRoleRules';
 import { canUseWeekendWeekdayRole, canWorkWeekend, protectedEndBoundary, weekendWeekViolations } from './engine/weekendWeekRules';
 import {
+  changedShiftDates,
   computeDayCoverage,
   computeFairnessAlerts,
   computeFlagSummary,
@@ -331,6 +334,7 @@ export function App() {
     monthKey: string;
     record: MonthRecord;
     audit?: CloudAuditInput;
+    manualSaveReason?: string;
   } | null>(null);
   const retainChanges = (reason: string) => {
     unsavedRef.current = true;
@@ -367,6 +371,7 @@ export function App() {
   const [draftRedeemedCO, setDraftRedeemedCO] = useState<Record<string, Record<string, boolean>>>({});
   const [draftHolidayRef, setDraftHolidayRef] = useState<Record<string, Record<string, string>>>({});
   const [bufferedEdits, setBufferedEdits] = useState<BufferedEdit[]>([]);
+  const [manualSaveWarning, setManualSaveWarning] = useState<{ issues: string[]; blocked: boolean } | null>(null);
   const [cellSelectionMode, setCellSelectionMode] = useState(false);
   const [selectedCells, setSelectedCells] = useState<Map<string, RotaCellAddress>>(() => new Map());
   useEffect(() => {
@@ -636,7 +641,8 @@ export function App() {
   const persistMonthToCloud = (
     targetMonthKey: string,
     record: MonthRecord,
-    audit?: CloudAuditInput
+    audit?: CloudAuditInput,
+    manualSaveReason?: string
   ) => {
     if (!loadSessionToken()) {
       handleAuthRevoked();
@@ -660,7 +666,8 @@ export function App() {
             audit,
             teamId,
             expectedUpdatedAt,
-            audit?.category === 'publish' && criticalDaysCount > 0
+            audit?.category === 'publish' && criticalDaysCount > 0,
+            manualSaveReason
           );
           if (res?.updatedAt) {
             serverUpdatedAtRef.current[key] = res.updatedAt;
@@ -689,7 +696,7 @@ export function App() {
             handleAuthRevoked();
             return;
           }
-          pendingRetryRef.current = status === 409 ? null : { monthKey: targetMonthKey, record, audit };
+          pendingRetryRef.current = status === 409 ? null : { monthKey: targetMonthKey, record, audit, manualSaveReason };
           setCanRetrySync(status !== 409);
           retainChanges(status === 409 ? 'Another session changed this rota.' :
             err instanceof Error ? err.message : 'Cloud save failed.');
@@ -706,7 +713,7 @@ export function App() {
     setCanRetrySync(false);
     pendingRetryRef.current = null;
     if (pending) {
-      void persistMonthToCloud(pending.monthKey, pending.record, pending.audit);
+      void persistMonthToCloud(pending.monthKey, pending.record, pending.audit, pending.manualSaveReason);
     } else {
       void syncFromCloud(false);
     }
@@ -719,7 +726,8 @@ export function App() {
       category?: AuditCategory;
       isPostPublish?: boolean;
       details?: string[];
-    }
+    },
+    manualSaveReason?: string
   ) => {
     const prevMap = allRecordsRef.current;
     const prevMonthDt = new Date(year, monthIndex - 1, 1);
@@ -760,7 +768,7 @@ export function App() {
         details: auditOpts.details,
       });
     }
-    void persistMonthToCloud(currentMonthKey, updatedRec, cloudAudit);
+    void persistMonthToCloud(currentMonthKey, updatedRec, cloudAudit, manualSaveReason);
   };
 
   const days = useMemo(() => getExtendedMonthDays(year, monthIndex), [year, monthIndex]);
@@ -819,7 +827,7 @@ export function App() {
   );
 
   const activeMorningHeadcount =
-    activeRecord.morningHeadcount ?? activeTeam.defaultMorningHeadcount ?? 2;
+    Math.max(2, activeRecord.morningHeadcount ?? activeTeam.defaultMorningHeadcount ?? 2);
   const activeAfternoonHeadcount =
     activeRecord.afternoonHeadcount ?? activeTeam.defaultAfternoonHeadcount ?? 4;
 
@@ -830,9 +838,10 @@ export function App() {
         days,
         displayedGrid,
         activeMorningHeadcount,
-        activeAfternoonHeadcount
+        activeAfternoonHeadcount,
+        carryOver
       ),
-    [displayedRoster, days, displayedGrid, activeMorningHeadcount, activeAfternoonHeadcount]
+    [displayedRoster, days, displayedGrid, activeMorningHeadcount, activeAfternoonHeadcount, carryOver]
   );
 
   const flagSummary = useMemo(
@@ -846,6 +855,7 @@ export function App() {
         afternoonHeadcount: activeAfternoonHeadcount,
         generationWarnings: displayedMetadata?.warnings ?? [],
         coverage,
+        carryOver,
       }),
     [
       displayedRoster,
@@ -856,6 +866,7 @@ export function App() {
       activeAfternoonHeadcount,
       displayedMetadata?.warnings,
       coverage,
+      carryOver,
     ]
   );
 
@@ -879,6 +890,7 @@ export function App() {
   );
 
   const handleChangeMonthYear = (nextYear: number, nextMonth: number) => {
+    setManualSaveWarning(null);
     if (isEditMode && bufferedEdits.length > 0) {
       const ok = window.confirm(
         `You have ${bufferedEdits.length} unsaved manual edit(s). Discard them and switch months?`
@@ -1329,7 +1341,7 @@ export function App() {
     updateActiveRecord(
       (rec) => ({
         ...rec,
-        morningHeadcount: count,
+        morningHeadcount: Math.max(2, count),
       }),
       {
         action: `Set weekday morning size to ${count}`,
@@ -1386,26 +1398,53 @@ export function App() {
     setIsEditMode(true);
   };
 
-  const handleSaveManualEdits = () => {
+  const handleSaveManualEdits = (reason?: string) => {
     if (!canEditCurrentTeam || !draftGrid) return;
+    const invalidMorningRoles = changedMorningRoleViolations(draftGrid, displayedRoster, activeRecord.grid);
+    if (invalidMorningRoles.length) {
+      setManualSaveWarning({ blocked: true, issues: invalidMorningRoles.map(v =>
+        (displayedRoster.find(m => m.id === v.memberId)?.name ?? v.memberId) + ' · ' + v.date + ' — ' + v.code + ' requires an eligible role.') });
+      return;
+    }
     const conflicts = weekendWeekViolations(draftGrid, days, carryOver).filter(({ memberId, weekMon }) =>
       days.some(d => d.weekMonIso === weekMon &&
         (draftGrid[memberId]?.[d.iso] ?? '') !== (activeRecord.grid[memberId]?.[d.iso] ?? ''))
     );
     if (conflicts.length) {
-      const names = conflicts.map(c => `${displayedRoster.find(m => m.id === c.memberId)?.name ?? c.memberId} (${c.weekMon})`);
-      window.alert(`Weekend staff cannot work weekday mornings or more than two weekday roles in the same week. Review ${names.join(', ')}.`);
+      setManualSaveWarning({
+        blocked: true,
+        issues: conflicts.map(c => (displayedRoster.find(m => m.id === c.memberId)?.name ?? c.memberId) +
+          ' · week of ' + c.weekMon + ' — weekend staff may take at most two non-Thursday afternoon roles and no weekday Morning roles.'),
+      });
       return;
     }
-    const memberById = new Map(displayedRoster.map((m) => [m.id, m.name]));
-    try {
-      validateCredits(roster, {...allRecords, [currentMonthKey]: {
-        ...activeRecord, grid:draftGrid, metadata:displayedMetadata, rosterSnapshot:displayedRoster,
-      }},currentMonthKey);
-    } catch (error) {
-      window.alert(error instanceof Error ? error.message : 'Check CO credits.');
+    const candidate: MonthRecord = {
+      ...activeRecord, grid: draftGrid, metadata: displayedMetadata,
+      rosterSnapshot: displayedRoster, hasGenerated: true,
+    };
+    const creditIssues = findCreditIssues(roster, { ...allRecords, [currentMonthKey]: candidate }, currentMonthKey);
+    const changedDates = changedShiftDates(activeRecord.grid, draftGrid);
+    const gaps = computeDayCoverage(displayedRoster, days, draftGrid,
+      activeMorningHeadcount, activeAfternoonHeadcount, carryOver)
+      .filter(d => d.isCritical && changedDates.has(d.iso));
+    const coverageDates = gaps.map(d => d.iso);
+    const issues = [
+      ...creditIssues.map(i => i.message),
+      ...gaps.map(day => day.iso + ' — ' + day.warnings.join(', ')),
+    ];
+    if (issues.length && !reason) {
+      setManualSaveWarning({ issues, blocked: false });
       return;
     }
+    const manualReason = issues.length && reason ? reason : undefined;
+    const manualSaveOverride = manualReason ? {
+      reason: manualReason, acknowledgedAt: new Date().toISOString(),
+      acknowledgedBy: currentAdmin?.name ?? 'Editor',
+      creditIssueKeys: [...new Set([...(activeRecord.manualSaveOverride?.creditIssueKeys ?? []), ...creditIssues.map(i => i.key)])],
+      coverageDates,
+    } : activeRecord.manualSaveOverride;
+    setManualSaveWarning(null);
+    const memberById = new Map(displayedRoster.map(m => [m.id, m.name]));
     const origGrid = activeRecord.grid;
     const origRedeemed = activeRecord.metadata?.redeemedCOCells ?? {};
     const origHolRef = activeRecord.metadata?.holidayRefCells ?? {};
@@ -1450,6 +1489,7 @@ export function App() {
       (rec) => ({
         ...rec,
         grid: draftGrid,
+        manualSaveOverride,
         hasGenerated: true,
         metadata: rec.metadata
           ? {
@@ -1474,7 +1514,7 @@ export function App() {
               generatedAt: new Date().toISOString(),
             },
       }),
-      netDetails.length > 0
+      netDetails.length > 0 || manualReason
         ? {
             action: `Manual edits (${
               activeRecord.isPublished
@@ -1487,7 +1527,8 @@ export function App() {
             isPostPublish: postPublish,
             details: netDetails,
           }
-        : undefined
+        : undefined,
+      manualReason
     );
     setIsEditMode(false);
     setDraftGrid(null);
@@ -1495,6 +1536,7 @@ export function App() {
   };
 
   const handleCancelManualEdits = () => {
+    setManualSaveWarning(null);
     setIsEditMode(false);
     setDraftGrid(null);
     setBufferedEdits([]);
@@ -2497,7 +2539,7 @@ export function App() {
               isEditMode={isEditMode}
               unsavedEditCount={bufferedEdits.length}
               onToggleEditMode={handleToggleEditMode}
-              onSaveManualEdits={handleSaveManualEdits}
+              onSaveManualEdits={() => handleSaveManualEdits()}
               onCancelManualEdits={handleCancelManualEdits}
             />
             </DeferredSection>
@@ -2601,6 +2643,11 @@ export function App() {
 
             {activeTab === 'grid' && (
               <>
+                {canEditCurrentTeam && activeRecord.manualSaveOverride && (
+                  <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                    Manual save exception acknowledged by {activeRecord.manualSaveOverride.acknowledgedBy}. Review History &amp; Audit for details.
+                  </div>
+                )}
                 {isEditMode && (
                   <div
                     style={{ top: `calc(var(--rota-sticky-height, ${headerHeight}px) + 4px)` }}
@@ -2615,7 +2662,7 @@ export function App() {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={handleSaveManualEdits}
+                        onClick={() => handleSaveManualEdits()}
                         className="rounded-md bg-emerald-700 px-3 py-1 font-semibold text-white hover:bg-emerald-800"
                       >
                         Save Changes
@@ -2941,6 +2988,9 @@ export function App() {
         onAcceptSelected={handleAcceptExtremeOverrides}
         onReject={handleRejectExtremeOverrides}
       />
+
+      {manualSaveWarning && <ManualSaveWarningModal issues={manualSaveWarning.issues} blocked={manualSaveWarning.blocked}
+        onReview={() => setManualSaveWarning(null)} onForceSave={(reason) => handleSaveManualEdits(reason)} />}
 
       <EmergencyUnpublishModal
         isOpen={isForceUnpublishOpen && canEditCurrentTeam && Boolean(activeRecord.isPublished)}

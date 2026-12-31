@@ -74,9 +74,9 @@ export const RotaRulesPanel: React.FC = () => {
           <ul className="list-disc pl-4 space-y-1.5 leading-relaxed">
             <li>
               <strong>Morning (<code>IM</code>):</strong> Mandatory <code>SLM</code> (SME only) +{' '}
-              <code>IML</code> (Mid / Junior / Sub Junior; rare SME fallback when size ≥ 2).
-              Default headcount is <strong>2</strong>; teams &amp; months can configure{' '}
-              <code>1–6</code> as needed.
+              <code>IML</code> (Mid / Junior / Sub Junior, with an SME as a fallback).
+              Both roles take priority over afternoon assignments. Morning staffing defaults to{' '}
+              <strong>2</strong> and can be set from <code>2–6</code> per team or month.
             </li>
             <li>
               <strong>Afternoon (<code>IA</code>):</strong> Mandatory <code>SLA</code> (SME, or
@@ -165,9 +165,8 @@ export const RotaRulesPanel: React.FC = () => {
               <code>CO</code>) on a city holiday defaults to <code>H</code>.
             </li>
             <li>
-              <strong>Holiday Credits &amp; Auto Alternate H Tagging:</strong> Working any active
-              shift—or working the <code>Weekend</code> role on a weekday city holiday without an
-              off—counts as a worked Holiday shift. When coverage safely permits, the scheduler
+              <strong>Holiday Credits &amp; Auto Alternate H Tagging:</strong> An active shift or a <code>Weekend</code> role on a weekday city holiday without an
+              off counts as a worked Holiday shift. When coverage safely permits, the scheduler
               auto-grants a compensatory <code>H</code> off (preferring clubbing near weekend
               recovery <code>CO</code>, then the next week, then elsewhere in the month, avoiding
               Thursdays) tagged with the worked holiday&apos;s date (e.g. <code>20-Jan</code>{' '}

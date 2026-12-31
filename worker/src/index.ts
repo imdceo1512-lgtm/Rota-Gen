@@ -3,9 +3,10 @@ import { VERSION_TABLE_SQL, snapshotMonth, pruneVersions } from "./versions";
 import { meetsPasswordMinimum } from '../../src/utils/passwordPolicy';
 import { env } from "cloudflare:workers";
 import { scryptSync } from "node:crypto";
-import { validateMonth, validateCredits, validateBackup, RotaValidationError } from "../../src/utils/validateBackup";
+import { validateMonth, validateCredits, findCreditIssues, validateBackup, RotaValidationError } from "../../src/utils/validateBackup";
 import type { MonthRecord, TeamMember } from "../../src/types";
-import { computeDayCoverage } from "../../src/engine/stats";
+import { changedMorningRoleViolations } from "../../src/engine/morningRoleRules";
+import { changedShiftDates, computeDayCoverage } from "../../src/engine/stats";
 import { getExtendedMonthDays } from "../../src/utils/dateUtils";
 import { weekendWriteConflict } from './weekendValidation';
 
@@ -443,7 +444,7 @@ function parseTeamSettings(raw: string): TeamSettings {
 		return {
 			defaultMorningHeadcount: clampHeadcount(
 				parsed.defaultMorningHeadcount,
-				1,
+				2,
 				6,
 				DEFAULT_SETTINGS.defaultMorningHeadcount
 			),
@@ -901,6 +902,7 @@ async function buildStatePayload(
 			const parsed = JSON.parse(row.payload) as MonthPayload;
 			months[row.month_key] = {
 				...parsed,
+				manualSaveOverride: isEditorOrAdminForTeam ? parsed.manualSaveOverride : undefined,
 				monthKey: row.month_key,
 				year: row.year,
 				monthIndex: row.month_index,
@@ -1395,7 +1397,7 @@ export default {
 				const settings: TeamSettings = {
 					defaultMorningHeadcount: clampHeadcount(
 						body.defaultMorningHeadcount,
-						1,
+						2,
 						6,
 						DEFAULT_SETTINGS.defaultMorningHeadcount
 					),
@@ -1620,7 +1622,7 @@ export default {
 				const nextSettings: TeamSettings = {
 					defaultMorningHeadcount: clampHeadcount(
 						body.defaultMorningHeadcount,
-						1,
+						2,
 						6,
 						prevSettings.defaultMorningHeadcount
 					),
@@ -2128,6 +2130,7 @@ export default {
 					audit?: AuditInput;
 					expectedUpdatedAt?: string;
 					acknowledgeCoverage?: boolean;
+					manualSaveReason?: string;
 				};
 				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team") ?? body.teamId);
 				const teamId = targetTeam.id;
@@ -2171,19 +2174,52 @@ export default {
 					env.DB.prepare("SELECT id, name, role, location FROM rota_roster WHERE team_id = ?").bind(teamId).all<TeamMember>(),
 					env.DB.prepare("SELECT month_key, payload FROM rota_months WHERE team_id = ?").bind(teamId).all<{month_key:string; payload:string}>(),
 				]);
-				const month = rec as unknown as MonthRecord;
+				const month = { ...rec, manualSaveOverride: undefined } as unknown as MonthRecord;
 				validateMonth(monthKey, month, members.results);
 				const history = Object.fromEntries(saved.results.map(r => [r.month_key, JSON.parse(r.payload) as MonthRecord]));
 				const savedHistory = { ...history };
+				const previousMonth = history[monthKey];
+				month.manualSaveOverride = previousMonth?.manualSaveOverride;
 				history[monthKey] = month;
+				const currentMemberIds = new Set(members.results.map(m => m.id));
+				const eligibilityRoster = [...members.results, ...(previousMonth?.rosterSnapshot ?? []).filter(m => !currentMemberIds.has(m.id))];
+				const invalidMorningRoles = changedMorningRoleViolations(month.grid, eligibilityRoster, previousMonth?.grid);
+				if (invalidMorningRoles.length) throw new ClientError("SLM requires an SME and IML requires an eligible DBA.");
 				const weekendConflict = weekendWriteConflict(history, savedHistory, [monthKey]);
-				if (weekendConflict) throw new ClientError(`Weekend staff cannot work weekday mornings or more than two weekday roles in ${weekendConflict}.`);
-				validateCredits(members.results, history, monthKey);
+				if (weekendConflict) throw new ClientError(`Weekend weekday roles conflict in ${weekendConflict}. Morning and Thursday roles are blocked; the limit is two afternoon roles.`);
+				const reason = typeof body.manualSaveReason === "string" ? body.manualSaveReason.trim() : "";
+				const isManualReviewSave = Boolean(
+					existing && (existing.is_published === 1 || body.audit?.category === "manual_edit")
+				);
+				if (body.manualSaveReason !== undefined && (!isManualReviewSave ||
+					!!rec.isPublished !== !!existing?.is_published || reason.length < 3 || reason.length > 500))
+					throw new ClientError("A manual save acknowledgement requires an existing rota and a reason of 3 to 500 characters.");
+				const creditIssues = findCreditIssues(members.results, history, monthKey);
+				if (creditIssues.length && !reason) validateCredits(members.results, history, monthKey);
+				const changedDates = isManualReviewSave
+					? changedShiftDates(previousMonth?.grid ?? {}, month.grid)
+					: new Set<string>();
+				const coverageDates = changedDates.size ? computeDayCoverage(month.rosterSnapshot ?? members.results,
+					getExtendedMonthDays(month.year, month.monthIndex), month.grid, month.morningHeadcount, month.afternoonHeadcount)
+					.filter(d => d.isCritical && changedDates.has(d.iso)).map(d => d.iso) : [];
+				if (coverageDates.length && !reason) throw new ClientError("Review critical coverage on " + coverageDates.join(", ") + " before saving.");
+				if (reason && (creditIssues.length || coverageDates.length)) {
+					month.manualSaveOverride = {
+						reason, acknowledgedAt: new Date().toISOString(), acknowledgedBy: sessionUser.name,
+						creditIssueKeys: [...new Set([...(month.manualSaveOverride?.creditIssueKeys ?? []), ...creditIssues.map(i => i.key)])],
+						coverageDates,
+					};
+				}
 				const publishing = !!rec.isPublished && !existing?.is_published;
 				const publishedEdit = !!existing?.is_published;
 				const nowIso = new Date(Math.max(Date.now(), existing?.updated_at ? Date.parse(existing.updated_at)+1 : 0)).toISOString();
 				const previous = JSON.parse(saved.results.find(r => r.month_key === monthKey)?.payload ?? "{}") as MonthPayload;
 				const details = monthChanges(existing ? previous as unknown as MonthRecord : undefined, month, members.results);
+				if (reason && (creditIssues.length || coverageDates.length)) {
+					details.push("Manual save acknowledged: " + reason);
+					for (const issue of creditIssues) details.push(issue.message);
+					if (coverageDates.length) details.push("Critical coverage: " + coverageDates.join(", "));
+				}
 				if (publishing) {
 					const critical = computeDayCoverage(month.rosterSnapshot ?? members.results,
 						getExtendedMonthDays(month.year,month.monthIndex), month.grid, month.morningHeadcount,month.afternoonHeadcount)
@@ -2194,7 +2230,7 @@ export default {
 					}
 				}
 				const stored = {
-					...rec, updatedAt: nowIso,
+					...rec, manualSaveOverride: month.manualSaveOverride, updatedAt: nowIso,
 					firstPublishedAt: existing?.first_published_at ?? (publishing ? nowIso : undefined),
 					firstPublishedBy: existing?.first_published_by ?? (publishing ? sessionUser.name : undefined),
 					publishedAt: publishing ? nowIso : publishedEdit ? previous.publishedAt : undefined,
@@ -2208,7 +2244,7 @@ export default {
 						.bind(...values, body.expectedUpdatedAt)
 					: env.DB.prepare("INSERT INTO rota_months (year,month_index,is_published,first_published_at,first_published_by,published_at,published_by,updated_at,payload,team_id,month_key) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(team_id,month_key) DO NOTHING")
 						.bind(...values);
-				const category = publishing ? "publish" : publishedEdit ? "manual_edit" :
+				const category = publishing ? "publish" : publishedEdit || body.audit?.category === "manual_edit" ? "manual_edit" :
 					!previous.hasGenerated && month.hasGenerated ? "generate" : "other";
 				const action = publishing ? (existing?.first_published_at ? "RE-PUBLISHED " : "FIRST PUBLISH ") + monthKey :
 					publishedEdit ? "Manual edit to published rota " + monthKey :

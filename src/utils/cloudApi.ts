@@ -226,11 +226,12 @@ export async function cloudSaveMonth(
   audit?: CloudAuditInput,
   teamId?: string,
   expectedUpdatedAt?: string,
-  acknowledgeCoverage = false
+  acknowledgeCoverage = false,
+  manualSaveReason?: string
 ): Promise<{ ok: boolean; updatedAt: string }> {
   return apiRequest<{ ok: boolean; updatedAt: string }>(`/api/months/${encodeURIComponent(monthKey)}${teamQuery(teamId)}`, {
     method: 'PUT',
-    body: { teamId, record, audit, expectedUpdatedAt, acknowledgeCoverage },
+    body: { teamId, record, audit, expectedUpdatedAt, acknowledgeCoverage, manualSaveReason },
   });
 }
 

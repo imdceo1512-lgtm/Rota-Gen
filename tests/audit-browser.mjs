@@ -6,6 +6,28 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, dirname, basename } from 'node:path';
 
+// Run browsers in separate processes so each gets its own Worker and Vite server.
+const selectedBrowser = process.argv.find(a => a.startsWith('--browser='))?.split('=')[1];
+if (process.platform === 'win32' && !selectedBrowser) {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  let failed = false;
+  for (const label of ['Chrome', 'Edge']) {
+    const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...process.argv.slice(2), '--browser=' + label], { stdio: 'inherit' });
+    if (run.status !== 0) failed = true;
+  }
+  const reports = [];
+  for (const label of ['Chrome', 'Edge']) {
+    try { reports.push(JSON.parse(await readFile('audit-results/browser-' + label + '.json', 'utf8'))); } catch { failed = true; }
+  }
+  await writeFile('audit-results/browser.json', JSON.stringify({
+    generatedAt: new Date().toISOString(),
+    requests: reports.flatMap(r => r.requests),
+    results: reports.flatMap(r => r.results),
+  }, null, 2));
+  process.exit(failed ? 1 : 0);
+}
+
 const require = createRequire(import.meta.url);
 const api = require(resolve('audit-results/engine-bundle.cjs'));
 const roster = api.SEED_ROSTER.map((m, i) => ({ ...m, name: 'Test Member ' + (i + 1) }));
@@ -24,7 +46,7 @@ import { createTestWorker } from '../worker/test/create-test-worker.mjs';
 const { build } = workerRequire('esbuild');
 const workerScript = (await build({ entryPoints: ['worker/src/edge.ts'], bundle: true, write: false,
   format: 'esm', external: ['cloudflare:*','node:*'], target: 'es2024' })).outputFiles[0].text;
-let mf, db;
+let mf, db, activeRequests = 0, fixtureClosing = false;
 const next = new Date(year, monthIndex+1,1);
 const key = next.getFullYear() + '-' + String(next.getMonth()+1).padStart(2,'0');
 const fixturePassword = crypto.randomUUID();
@@ -55,6 +77,8 @@ async function startFixture(label) {
 const requests = [];
 let simulateConflict = false;
 const mock = createHttpServer(async (req, res) => {
+  if (fixtureClosing) { res.writeHead(503); res.end(); return; }
+  activeRequests++;
   try {
     const headers = {};
     for (const name of ['origin','content-type','authorization']) if (req.headers[name]) headers[name]=req.headers[name];
@@ -70,7 +94,8 @@ const mock = createHttpServer(async (req, res) => {
     requests.push({method:req.method,path:req.url.split('?')[0],status:out.status});
     res.writeHead(out.status,Object.fromEntries([...out.headers].filter(([h])=>/^(access-|content-type|cache-control)/.test(h))));
     res.end(await out.text());
-  } catch(e) { res.writeHead(502); res.end(); console.error(String(e)); }
+  } catch(e) { if (!res.headersSent) res.writeHead(502); res.end(); if (!fixtureClosing) console.error(String(e)); }
+  finally { activeRequests--; }
 });
 await new Promise(r => mock.listen(0, '127.0.0.1', r));
 const apiUrl = 'http://127.0.0.1:' + mock.address().port;
@@ -142,7 +167,7 @@ async function browserRun(label, exe) {
     await page.call('Page.enable'); await page.call('Runtime.enable'); await page.call('Log.enable');
     await page.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await page.call('Page.navigate', { url: site });
-    for (let i = 0; i < 60; i++) { await sleep(500); if (await page.eval("document.readyState === 'complete' && document.body.innerText.length > 100")) break; }
+    for (let i = 0; i < 60; i++) { await sleep(500); if (await page.eval("document.readyState === 'complete' && document.body.innerText.includes('Test Member')")) break; }
     await sleep(1500);
     await check(label + ' desktop render', async () => {
       const info = await page.eval("({title:document.title,text:document.body.innerText.slice(0,2500),buttons:[...document.querySelectorAll('button')].filter(e=>e.getClientRects().length).slice(0,80).map(e=>({text:e.innerText.trim(),title:e.title,aria:e.getAttribute('aria-label')}))})");
@@ -182,6 +207,10 @@ async function browserRun(label, exe) {
     });
     await page.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await sleep(500);
+    const waitFor = async (predicate, description) => {
+      for (let i=0; i<120; i++) { const result=await predicate(); if (result) return result; await sleep(250); }
+      throw Error('Timed out waiting for '+description);
+    };
     const click = async label => {
       const found = await page.eval("(()=>{const b=[...document.querySelectorAll('button')].find(e=>e.getClientRects().length && !e.disabled && e.innerText.trim()===" + JSON.stringify(label) + ");if(!b)return false;b.focus();b.click();return true})()");
       if (!found) throw Error('Button not found: ' + label);
@@ -305,8 +334,8 @@ async function browserRun(label, exe) {
         await page.eval("(()=>{const e=document.querySelector('input[placeholder=\"Enter password / PIN\"]');e.focus();e.select();return true})()");
         await page.call('Input.insertText', { text: value });
       };
-      await enter('wrong-test'); await click('Sign In'); await sleep(500);
-      const rejected = await page.eval("document.body.innerText.includes('Incorrect password')");
+      await enter('wrong-test'); await click('Sign In');
+      const rejected = await waitFor(() => page.eval("document.body.innerText.includes('Incorrect password')"), 'rejected login');
       await enter(fixturePassword); await click('Sign In');
       for(let i=0;i<60;i++){await sleep(150);if(await page.eval("document.body.innerText.includes('Team Manager') && document.body.innerText.includes('Export .xlsx')"))break}
       const signedIn = await page.eval("!document.querySelector('input[placeholder=\"Enter password / PIN\"]') && document.body.innerText.includes('Team Manager')");
@@ -380,9 +409,9 @@ async function browserRun(label, exe) {
     await check(label+' published inputs are a plain list',()=>checkInputList(true));
     await check(label+' approve pending request',async()=>{
       await page.eval("[...document.querySelectorAll('button')].find(b=>b.innerText.includes('Super Admin')).click()");
-      await sleep(400); await click('Approve');await sleep(400);
-      const row=await db.prepare("SELECT status FROM rota_access_requests LIMIT 1").first();
-      const n=await db.prepare("SELECT COUNT(*) AS n FROM rota_users WHERE role='editor'").first();
+      await sleep(400); await click('Approve');
+      const row=await waitFor(async () => { const r=await db.prepare("SELECT status FROM rota_access_requests LIMIT 1").first(); return r?.status==='approved' ? r : false; }, 'access approval');
+      const n=await waitFor(async () => { const r=await db.prepare("SELECT COUNT(*) AS n FROM rota_users WHERE role='editor'").first(); return r?.n===1 ? r : false; }, 'approved editor account');
       await page.eval("document.querySelector('[aria-label=Close]').click()");
       if(row?.status!=='approved'||n.n!==1)throw Error(JSON.stringify({row,n}));return {status:row.status,editors:n.n};
     });
@@ -451,6 +480,13 @@ async function browserRun(label, exe) {
       await page.eval("(()=>{const e=document.querySelector("+JSON.stringify(selector)+");Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value').set.call(e,"+JSON.stringify(value)+");e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))})()");
       await sleep(200);
     };
+    const saveManual = async () => {
+      await click('Save Changes');
+      if (await page.eval("!!document.querySelector('#manual-save-reason')")) {
+        await setFormValue('#manual-save-reason','Automated test of acknowledged coverage exception');
+        await click('Force save');
+      }
+    };
     await check(label+' draft opens as a list until Edit Inputs',async()=>{
       const state=await checkInputList(false);
       await click('Edit Inputs');
@@ -459,39 +495,61 @@ async function browserRun(label, exe) {
     });
     await check(label+' all cities holiday and removal',async()=>{
       await setFormValue('fieldset input[type=date]',key+'-11');
-      await page.eval("document.querySelector('button[title^=\"Add holiday to all\"]').click()");await sleep(900);
-      const h=Object.values((await readMonth()).holidays||{}).filter(x=>x.includes(key+'-11')).length;
-      await page.eval("document.querySelector('button[title=\"Remove holiday\"]').click()");await sleep(900);
-      const after=Object.values((await readMonth()).holidays||{}).filter(x=>x.includes(key+'-11')).length;
+      const countHolidays = async () => Object.values((await readMonth()).holidays || {}).filter(x => x.includes(key+'-11')).length;
+      const waitForCount = async expected => {
+        let count;
+        for (let i=0; i<80; i++) { count=await countHolidays(); if (count===expected) return count; await sleep(250); }
+        throw Error('Holiday save timed out: expected '+expected+', got '+count);
+      };
+      await page.eval("document.querySelector('button[title^=\"Add holiday to all\"]').click()");
+      const h=await waitForCount(3);
+      await page.eval("document.querySelector('button[title=\"Remove holiday\"]').click()");
+      const after=await waitForCount(2);
       if(h!==3||after!==2)throw Error(JSON.stringify({h,after}));return {added:h,remaining:after};
     });
     await check(label+' leave create edit remove',async()=>{
       await setFormValue('fieldset form input[type=date]',key+'-13');
-      await page.eval("document.querySelector('fieldset form').requestSubmit()");await sleep(800);
-      const initial=(await readMonth()).leaveRequests[0]?.dates[0];
+      await page.eval("document.querySelector('fieldset form').requestSubmit()");
+      const initial=await waitFor(async()=>{const d=(await readMonth()).leaveRequests[0]?.dates[0];return d===key+'-13'?d:false;},'leave create save');
       await click('Done editing inputs');
       await checkInputList(false);
       const savedList=await page.eval("document.querySelector('#rota-inputs').innerText");
       if(!savedList.includes('Test Member')||!savedList.includes('CL')||!savedList.includes('13')||!savedList.includes('11'))throw Error('Saved leave or holiday missing from list');
       await click('Edit Inputs');
+      await waitFor(async()=>await page.eval("Boolean(document.querySelector('button[title=\"Edit request\"]'))"),'edit request button');
       await page.eval("document.querySelector('button[title=\"Edit request\"]').click()");await sleep(300);
       await setFormValue('fieldset form input[type=date]',key+'-14');
-      await page.eval("document.querySelector('fieldset form').requestSubmit()");await sleep(800);
-      const edited=(await readMonth()).leaveRequests[0]?.dates[0];
-      await page.eval("document.querySelector('button[title=\"Remove request\"]').click()");await sleep(800);
-      const remaining=(await readMonth()).leaveRequests.length;
+      await page.eval("document.querySelector('fieldset form').requestSubmit()");
+      const edited=await waitFor(async()=>{const d=(await readMonth()).leaveRequests[0]?.dates[0];return d===key+'-14'?d:false;},'leave edit save');
+      await page.eval("document.querySelector('button[title=\"Remove request\"]').click()");
+      const removed=await waitFor(async()=>{const len=(await readMonth()).leaveRequests.length;return len===0?{remaining:0}:false;},'leave remove save');
+      const remaining=removed.remaining;
       if(initial!==key+'-13'||edited!==key+'-14'||remaining!==0)throw Error(JSON.stringify({initial,edited,remaining}));
       return {initial,edited,remaining};
     });
     await check(label + ' generate and publish local draft', async () => {
-      await click('Generate Rota'); await sleep(1200);
-      const draft = await db.prepare('SELECT is_published FROM rota_months WHERE month_key=?').bind(key).first();
+      await click('Generate Rota');
+      const draft = await waitFor(async () => {
+        const hasBtn = await page.eval("[...document.querySelectorAll('button')].some(b=>b.getClientRects().length&&b.innerText.includes('Final Publish'))");
+        const row = await db.prepare('SELECT is_published, payload FROM rota_months WHERE month_key=?').bind(key).first();
+        const entries = await db.prepare('SELECT category FROM rota_audit_log WHERE month_key=? ORDER BY timestamp').bind(key).all();
+        const payload = row ? JSON.parse(row.payload || '{}') : null;
+        return hasBtn && row?.is_published === 0 && Object.keys(payload?.grid || {}).length === roster.length && entries.results.some(x => x.category === 'generate')
+          ? row : false;
+      }, 'generate draft save');
       const publicBefore = await (await mf.dispatchFetch('http://localhost/api/state')).json();
-      await click('Final Publish'); await sleep(1400);
-      const published = await page.eval("document.body.innerText.includes('Return to draft')");
-      const saved = await db.prepare('SELECT is_published, payload FROM rota_months WHERE month_key=?').bind(key).first();
+      await click('Final Publish');
+      const savedResult = await waitFor(async () => {
+        const pub = await page.eval("document.body.innerText.includes('Return to draft')");
+        const row = await db.prepare('SELECT is_published, payload FROM rota_months WHERE month_key=?').bind(key).first();
+        const entries = await db.prepare('SELECT category FROM rota_audit_log WHERE month_key=? ORDER BY timestamp').bind(key).all();
+        return pub && row?.is_published === 1 && entries.results.some(x => x.category === 'publish')
+          ? { pub, row, entries } : false;
+      }, 'final publish save');
+      const published = savedResult.pub;
+      const saved = savedResult.row;
+      const entries = savedResult.entries;
       const visible = await (await mf.dispatchFetch('http://localhost/api/state')).json();
-      const entries = await db.prepare('SELECT category FROM rota_audit_log WHERE month_key=? ORDER BY timestamp').bind(key).all();
       const verified={key,published,draft:draft?.is_published,hiddenBefore:!publicBefore.months[key],stored:saved?.is_published,
         viewerMatches:JSON.stringify(visible.months[key]?.grid)===JSON.stringify(JSON.parse(saved?.payload||'{}').grid),rows:Object.keys(visible.months[key]?.grid||{}).length,audit:entries.results.map(x=>x.category)};
       if(!published||verified.stored!==1||verified.draft!==0||!verified.hiddenBefore||!verified.viewerMatches||verified.rows!==roster.length||!verified.audit.includes('publish')) throw Error(JSON.stringify(verified));
@@ -507,14 +565,14 @@ async function browserRun(label, exe) {
       })()`);
       if(!fields.form||!fields.morning||!fields.holiday)throw Error(JSON.stringify(fields));
       const nextMorning=before.morningHeadcount===6?5:before.morningHeadcount+1;
-      await setFormValue('select[aria-label="Weekday Morning Headcount"]',String(nextMorning));await sleep(900);
-      const changed=await readMonth();
+      await setFormValue('select[aria-label="Weekday Morning Headcount"]',String(nextMorning));
+      const changed=await waitFor(async () => { const r=await readMonth(); return r.morningHeadcount===nextMorning ? r : false; }, 'morning input save');
       const audit=await db.prepare("SELECT category,is_post_publish AS post,action,details FROM rota_audit_log WHERE month_key=? AND category='manual_edit' ORDER BY timestamp DESC LIMIT 1").bind(key).first();
       if(changed.morningHeadcount!==nextMorning||!changed.isPublished||audit?.post!==1||!audit.details?.includes(`Morning staffing · ${before.morningHeadcount} → ${nextMorning}`)){
         throw Error(JSON.stringify({fields,changed:changed.morningHeadcount,audit}));
       }
-      await setFormValue('select[aria-label="Weekday Morning Headcount"]',String(before.morningHeadcount));await sleep(900);
-      const restored=await readMonth();
+      await setFormValue('select[aria-label="Weekday Morning Headcount"]',String(before.morningHeadcount));
+      const restored=await waitFor(async () => { const r=await readMonth(); return r.morningHeadcount===before.morningHeadcount ? r : false; }, 'restored morning input');
       if(restored.morningHeadcount!==before.morningHeadcount||!restored.isPublished)throw Error('Input test did not restore the fixture');
       await click('Cancel');
       const closed=await page.eval("!!document.querySelector('section#rota-inputs')&&!document.querySelector('fieldset#rota-inputs')");
@@ -540,7 +598,7 @@ async function browserRun(label, exe) {
       await setFormValue('select[aria-label="Bulk shift code"]','SL');
       await click('Apply to selected cells');
       await click('Exit selection');
-      await click('Save Changes'); await sleep(1100);
+      await saveManual(); await sleep(1100);
       const saved=await readMonth();
       const selected=[...gridCells,cardCell];
       if(selected.some(c=>saved.grid[c.memberId]?.[c.dateIso]!=='SL'))throw Error('Selected cells were not saved');
@@ -558,12 +616,55 @@ async function browserRun(label, exe) {
       const old=await readMonth();
       await page.eval("document.querySelector('td.cursor-pointer').click()");await sleep(300);
       await page.eval("document.querySelector('button[title=\"Sick Leave\"]').click()");await sleep(300);
-      await click('Save Changes');await sleep(1100);
+      await saveManual();await sleep(1100);
       const rec=await readMonth();
       const changed=Object.keys(rec.grid).flatMap(id=>Object.keys(rec.grid[id]).filter(d=>rec.grid[id][d]!==old.grid[id][d]).map(d=>rec.grid[id][d]));
       const audit=await db.prepare("SELECT is_post_publish AS post, actor_role, details FROM rota_audit_log WHERE category='manual_edit' AND month_key=? ORDER BY timestamp DESC LIMIT 1").bind(key).first();
       if(changed.join()!=='SL'||audit?.post!==1||audit.actor_role!=='super_admin'||!audit.details?.includes('→ SL')||!rec.isPublished)throw Error(JSON.stringify({changed,audit}));
       return {changed,audit};
+    });
+    await check(label+' all affected dates remain available for review after a large bulk edit',async()=>{
+      const before=await readMonth();
+      await click('Manual Edit'); await click('Grid'); await click('Select multiple cells');
+      const dates=await page.eval(`(()=>{
+        const cells=[...document.querySelectorAll('td[data-rota-member]')].filter(e=>e.innerText.trim()==='SLM').slice(0,13);
+        return cells.map(e=>{e.click();return e.dataset.rotaDate});
+      })()`);
+      if(new Set(dates).size!==13)throw Error('Expected 13 distinct weekday SLM cells');
+      await setFormValue('select[aria-label="Bulk shift code"]','SL');
+      await click('Apply to selected cells'); await click('Exit selection'); await click('Save Changes');
+      const warnings=await page.eval(`(()=>{
+        const list=document.querySelector('[aria-label="Manual save issues"]');
+        if(!list)return null;
+        list.focus();list.scrollTop=list.scrollHeight;
+        return {focused:document.activeElement===list,scrolled:list.scrollTop>0,
+          lines:[...list.querySelectorAll('li')].map(e=>e.innerText)};
+      })()`);
+      await click('Review edits'); await click('Cancel');
+      const after=await readMonth();
+      if(before.updatedAt!==after.updatedAt||JSON.stringify(before.grid)!==JSON.stringify(after.grid))
+        throw Error('Review and cancel persisted a bulk edit');
+      if(!warnings?.focused||!warnings.scrolled||dates.some(d=>!warnings.lines.some(s=>s.includes(d)&&s.includes('missing SLM'))))
+        throw Error('Some changed dates or Morning warnings are inaccessible');
+      return {dates:dates.length,scrolled:warnings.scrolled,cancelPreserved:true};
+    });
+    await check(label+' critical manual edit requires an audited reason',async()=>{
+      await click('Manual Edit'); await click('Grid');
+      const selected=await page.eval("(()=>{const e=[...document.querySelectorAll('td.cursor-pointer')].find(e=>e.innerText.trim()==='SLM');if(!e)return false;e.click();return true})()");
+      if(!selected)throw Error('No SLM cell available for test');
+      await sleep(300);
+      await page.eval("document.querySelector('button[title=\"Sick Leave\"]').click()");
+      await sleep(300); await click('Save Changes');
+      const blocked=await page.eval("({dialog:!!document.querySelector('#manual-save-reason'), disabled:[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='Force save')?.disabled})");
+      if(!blocked.dialog||!blocked.disabled)throw Error(JSON.stringify(blocked));
+      if(!await page.eval("document.querySelector('#manual-save-title').closest('[role=dialog]').innerText.includes('missing SLM')"))
+        throw Error('The force-save dialog must name the missing SLM role');
+      await setFormValue('#manual-save-reason','Emergency test coverage adjustment');
+      await click('Force save');
+      const saved=await waitFor(async () => { const r=await readMonth(); return r.manualSaveOverride?.reason==='Emergency test coverage adjustment' ? r : false; }, 'force save persistence');
+      const audit=await db.prepare("SELECT details FROM rota_audit_log WHERE month_key=? AND category='manual_edit' ORDER BY timestamp DESC LIMIT 1").bind(key).first();
+      if(saved.manualSaveOverride?.reason!=='Emergency test coverage adjustment'||!audit?.details?.includes('Emergency test coverage adjustment'))throw Error(JSON.stringify({override:saved.manualSaveOverride,audit}));
+      return {reasonRecorded:true,forceRequired:true};
     });
     await check(label+' fairness and audit',async()=>{
       await page.eval("[...document.querySelectorAll('button')].find(b=>b.innerText.startsWith('Fairness')).click()");
@@ -583,14 +684,16 @@ async function browserRun(label, exe) {
         await page.call('Input.insertText',{text:value});
       }
       await page.eval("document.querySelector('#emergency-unpublish-pin').closest('form').requestSubmit()");
-      await sleep(1300);
+      const row=await waitFor(async () => {
+        const r=await db.prepare('SELECT is_published,first_published_at FROM rota_months WHERE month_key=?').bind(key).first();
+        return r?.is_published===0 ? r : false;
+      }, 'return to draft persistence');
       const visible=await (await mf.dispatchFetch('http://localhost/api/state')).json();
-      const row=await db.prepare('SELECT is_published,first_published_at FROM rota_months WHERE month_key=?').bind(key).first();
       const checks={hidden:!visible.months[key],draft:row?.is_published===0,firstPublicationRetained:!!row?.first_published_at};
       if(Object.values(checks).includes(false))throw Error(JSON.stringify(checks)); return checks;
     });
     await check(label+' confirmed return to draft opens input editing',async()=>{
-      const open=await page.eval("!!document.querySelector('fieldset#rota-inputs input[type=date]:enabled') && !!document.querySelector('select[aria-label$=Headcount]:enabled')");
+      const open=await waitFor(() => page.eval("!!document.querySelector('fieldset#rota-inputs input[type=date]:enabled') && !!document.querySelector('select[aria-label$=Headcount]:enabled')"), 'draft input controls');
       if(!open)throw Error('Draft controls missing');
       await click('Done editing inputs');
       return checkInputList(false);
@@ -723,13 +826,13 @@ try {
       ['Chrome', 'C:/Program Files/Google/Chrome/Application/chrome.exe'],
       ['Edge', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'],
     ] : [['Chrome',process.env.CHROME_BIN || 'google-chrome']]),
-  ]) {
+  ].filter(([label]) => !selectedBrowser || label === selectedBrowser)) {
     try { await startFixture(label); await browserRun(label, exe); } catch (e) { results.push({ name: label + ' browser run', status: 'FAIL', error: String(e) }); }
-    finally { if (mf) await mf.dispose(); }
+    finally { fixtureClosing = true; for (let i=0; activeRequests && i<50; i++) await sleep(100); if (mf) await mf.dispose(); }
   }
 } finally {
   await vite.close(); await new Promise(r => mock.close(r));
-  await writeFile('audit-results/browser.json', JSON.stringify({ generatedAt: new Date().toISOString(), requests, results }, null, 2));
+  await writeFile('audit-results/browser-' + (selectedBrowser ?? 'Chrome') + '.json', JSON.stringify({ generatedAt: new Date().toISOString(), requests, results }, null, 2));
   for (const r of results) console.log(r.status, r.name, r.error ?? '');
 }
 if (results.some(r => r.status === 'FAIL')) process.exitCode = 1;

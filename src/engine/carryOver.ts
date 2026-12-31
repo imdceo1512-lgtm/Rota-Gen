@@ -69,6 +69,7 @@ export function computeCarryOver(
     prevMonthDate.getMonth()
   );
 
+  const rawPendingBalances = new Map<string, number>();
   const weekendsByMember = new Map<string, Set<string>>();
   for (const key of priorKeys) {
     const rec = allRecords[key];
@@ -85,7 +86,10 @@ export function computeCarryOver(
 
     for (const s of monthStats) {
       const acc = result[s.memberId] ?? emptyCarryOver();
-      acc.pendingCO = Math.max(0, acc.pendingCO + s.monthNetPendingCO);
+      const nextRawBalance = (rawPendingBalances.get(s.memberId) ?? 0) + s.monthNetPendingCO;
+      rawPendingBalances.set(s.memberId, nextRawBalance);
+      acc.pendingCO = Math.max(0, nextRawBalance);
+      acc.pendingCODeficit = Math.max(0, -nextRawBalance);
       const weekends = weekendsByMember.get(s.memberId) ?? new Set<string>();
       weekendsByMember.set(s.memberId, weekends);
       acc.weekendShifts = (acc.weekendShifts ?? 0) + s.weekendShifts;

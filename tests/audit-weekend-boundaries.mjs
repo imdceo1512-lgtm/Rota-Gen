@@ -69,6 +69,16 @@ assert.equal(api.canUseWeekendWeekdayRole(grid, 'x', week, '2027-01-01', 'IA', {
 assert.equal(api.canWorkWeekend(grid, 'x', week, { '2026-12-28': 'IM' }), false);
 assert.equal(api.canWorkWeekend(grid, 'x', week, { '2026-12-28': 'SLA', '2026-12-29': 'IA', '2026-12-30': 'IAL' }), false);
 
+assert.equal(api.canWorkWeekend(grid, 'x', week, { '2026-12-31': 'IA' }), false, 'Thursday is protected');
+assert.equal(api.canWorkWeekend(grid, 'x', week, { '2026-12-28': 'Gen' }), false, 'Only afternoon exceptions are allowed');
+assert.equal(api.canUseWeekendWeekdayRole(grid, 'x', week, '2027-01-01', 'Gen'), false);
+const flagDays = api.getExtendedMonthDays(2027, 0);
+const boundaryGrid = { m0: { '2027-01-01': 'IA', '2027-01-02': 'IA', '2027-01-03': 'IA' } };
+const flags = api.computeFlagSummary({ roster: [roster[0]], days: flagDays, grid: boundaryGrid,
+  weekends: api.buildWeekendsForMonth(2027, 0),
+  carryOver: { m0: { prevBoundaryWeekdayRoles: { '2026-12-28': 'SLA', '2026-12-29': 'IAL' } } } });
+assert.ok(flags.some(f => f.dateIso === '2027-01-01' && f.category === 'weekend_weekday_work' && f.severity === 'error'));
+
 // Validate every proposed weekday exception against the actual weekly cap.
 const proposedGrid = structuredClone(jan.out.grid);
 for (const proposal of jan.out.extremeOverrides.filter(p => p.kind === 'weekday-role')) {

@@ -1,6 +1,6 @@
 import type { DayInfo, MonthRecord, RotaGrid, ShiftCode } from '../types';
 import { addDaysIso, getExtendedMonthDays, getMonthDays, getWeekMondayIso } from '../utils/dateUtils';
-import { isActiveWorkingShift, isMorningShift } from './stats';
+import { isActiveWorkingShift, isAfternoonShift } from './stats';
 
 export interface ProtectedBoundary {
   cells: RotaGrid;
@@ -65,8 +65,9 @@ export function weekdayRoleAssignments(
 export function canWorkWeekend(
   grid: RotaGrid, memberId: string, weekMon: string, prior?: Record<string, ShiftCode>
 ): boolean {
-  const shifts = Object.values(weekdayRoleAssignments(grid, memberId, weekMon, prior));
-  return shifts.length <= 2 && !shifts.some(isMorningShift);
+  const assignments = Object.entries(weekdayRoleAssignments(grid, memberId, weekMon, prior));
+  return assignments.length <= 2 && assignments.every(([date, code]) =>
+    date !== addDaysIso(weekMon, 3) && isAfternoonShift(code));
 }
 
 /** Weekend staff may take at most two afternoon weekday roles in the same week. */
@@ -75,9 +76,9 @@ export function canUseWeekendWeekdayRole(
   prior?: Record<string, ShiftCode>, reservedDates: string[] = []
 ): boolean {
   const weekdays = Array.from({ length: 5 }, (_, i) => addDaysIso(weekMon, i));
-  if (!weekdays.includes(date) || date === weekdays[3] || isMorningShift(code) || !isActiveWorkingShift(code)) return false;
+  if (!weekdays.includes(date) || date === weekdays[3] || !isAfternoonShift(code)) return false;
+  if (!canWorkWeekend(grid, memberId, weekMon, prior)) return false;
   const assignments = weekdayRoleAssignments(grid, memberId, weekMon, prior);
-  if (Object.values(assignments).some(isMorningShift)) return false;
   const used = new Set([...Object.keys(assignments), ...reservedDates.filter(d => weekdays.includes(d)), date]);
   return used.size <= 2;
 }

@@ -202,7 +202,7 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
     setEditingTeamId(team.id);
     setEditName(team.name);
     setEditCitiesRaw(team.locations.join(', '));
-    setEditMorning(team.defaultMorningHeadcount ?? 2);
+    setEditMorning(Math.max(2, team.defaultMorningHeadcount ?? 2));
     setEditAfternoon(team.defaultAfternoonHeadcount ?? 4);
     setEditWeekend(team.defaultWeekendMode);
     setEditStandby(team.defaultStandby);
@@ -547,7 +547,6 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                               onChange={(e) => setEditMorning(Number(e.target.value))}
                               className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                             >
-                              <option value={1}>1 (SLM only)</option>
                               <option value={2}>2 (SLM+IML · Default)</option>
                               <option value={3}>3 (+1 IM)</option>
                               <option value={4}>4 (+2 IM)</option>
@@ -783,7 +782,6 @@ export const ManageTeamsModal: React.FC<ManageTeamsModalProps> = ({
                   onChange={(e) => setMorningDefault(Number(e.target.value))}
                   className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 >
-                  <option value={1}>1 (SLM only)</option>
                   <option value={2}>2 (SLM + IML · Default)</option>
                   <option value={3}>3 (SLM + IML + 1 IM)</option>
                   <option value={4}>4 (SLM + IML + 2 IM)</option>

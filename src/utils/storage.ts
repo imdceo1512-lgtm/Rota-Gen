@@ -63,7 +63,7 @@ export function loadTeamsConfig(): TeamConfig[] {
     return saved.map((t) => ({
       ...t,
       defaultMorningHeadcount:
-        typeof t.defaultMorningHeadcount === 'number' && t.defaultMorningHeadcount >= 1
+        typeof t.defaultMorningHeadcount === 'number' && t.defaultMorningHeadcount >= 2
           ? t.defaultMorningHeadcount
           : 2,
       defaultAfternoonHeadcount:

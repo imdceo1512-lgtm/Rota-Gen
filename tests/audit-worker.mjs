@@ -147,7 +147,8 @@ try {
     const current = (await state()).months['2027-02'];
     const edit = async (base, code) => request(path, 'PUT', {
       record:{...base, grid:{'audit-1':{'2027-02-01':code}}},
-      audit:{actor:'Fake actor',action:'Fake action',details:['Fake details']}, expectedUpdatedAt:base.updatedAt
+      audit:{actor:'Fake actor',action:'Fake action',details:['Fake details']}, expectedUpdatedAt:base.updatedAt,
+      manualSaveReason:'Audit verification change'
     },token);
     const one = await edit(current,'IM');
     const two = await edit((await state()).months['2027-02'],'IA');

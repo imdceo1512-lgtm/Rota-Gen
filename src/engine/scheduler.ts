@@ -70,10 +70,11 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     carryOver,
     preserveBoundaryCells = true,
     protectedEndBoundary,
-    morningHeadcount = 2,
+    morningHeadcount: requestedMorningHeadcount = 2,
     afternoonHeadcount = 4,
   } = input;
 
+  const morningHeadcount = Math.max(2, requestedMorningHeadcount);
   const dayByIso = new Map<string, DayInfo>();
   for (const d of days) dayByIso.set(d.iso, d);
   const dayIsoSet = new Set(dayByIso.keys());
@@ -168,9 +169,11 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         explicitCOWeekdays.add(leaveKey(req.memberId, iso));
       }
 
-      // Leave on city holiday defaults to H (does not consume leave or CO)
+      // Leave on city holiday defaults to H (does not consume leave or CO),
+      // while still recording requestedLeave so boundary conflicts are caught cleanly.
       requestedAnyDates.add(leaveKey(req.memberId, iso));
       if (member && isHolidayForMember(iso, member, holidays)) {
+        requestedLeave.set(leaveKey(req.memberId, iso), req.type);
         grid[req.memberId][iso] = 'H';
         continue;
       }
@@ -855,10 +858,21 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         preservedBoundaryWeekdayIsos.add(iso);
       }
       const k = leaveKey(m.id, iso);
-      if (isOnRequestedLeave(m.id, iso) && !mixedAutoWeekdays.has(k)) {
-        if (code && code !== grid[m.id][iso]) warnings.push({ dateIso: iso,
-          message: `Boundary schedule conflicts with ${m.name}'s leave. Review both months.`, severity: 'error' });
-        continue;
+      if (isOnRequestedLeave(m.id, iso)) {
+        const isHolidayOff = isHolidayForMember(iso, m, holidays);
+        const compatibleMixed =
+          mixedAutoWeekdays.has(k) &&
+          (code === '' || code === 'CO' || (code === 'H' && isHolidayOff));
+        if (!compatibleMixed) {
+          if (code && code !== grid[m.id][iso]) {
+            warnings.push({
+              dateIso: iso,
+              message: `Boundary schedule conflicts with ${m.name}'s leave. Review both months.`,
+              severity: 'error',
+            });
+          }
+          continue;
+        }
       }
       if (mixedAutoWeekdays.has(k) && redeemedCOCells[m.id][iso]) {
         redeemedCOCells[m.id][iso] = false;
@@ -1418,8 +1432,12 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     }
 
     // Assign 2 consecutive staggered CO days in the FOLLOWING week (Mon–Tue, Tue–Wed, Wed–Thu, or Thu–Fri)
+    // Exclude workers whose split Sunday-start weekend was already covered by prevWeekendWorkerIds at Step 1 start
     const nextWeekMon = addDaysIso(wk.weekMonDate, 7);
-    assignStaggeredCO(activeWeekendMembers, nextWeekMon);
+    const coTargets = !satInMonth
+      ? activeWeekendMembers.filter((m) => !prevWeekendWorkerIds.has(m.id))
+      : activeWeekendMembers;
+    assignStaggeredCO(coTargets, nextWeekMon);
 
     prevWeekendWorkerIds = activeIds;
   }
@@ -1712,79 +1730,20 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       return remainingFreeDaysInWeek(b) - remainingFreeDaysInWeek(a);
     };
 
-    // 3a. Reuse weekly holders if available (respecting strict SLM=SME only, SLA=SME or Mid+SME)
-    // On an All-Cities Holiday, avoid reusing a Mid holder for SLA so an SME covers SLA cleanly without extra headcount.
+    // Morning roles take priority over all afternoon assignments.
     let slmCandidate: TeamMember | undefined =
       holders.SLM && memberById.get(holders.SLM)?.role === 'SME'
         ? reuseHolderIfAvailable(holders.SLM, 'IM') ?? undefined
         : undefined;
-    const prevSlaRole = holders.SLA ? memberById.get(holders.SLA)?.role : undefined;
-    // Never reuse a Mid holder for SLA if a non-weekend SME is free to take SLA cleanly
-    const anyFreeSmeForSla = nonHolidayAvailable.some(
-      (x) =>
-        canHoldWeekdaySpecialRole(x) &&
-        !assignedIds.has(x.id) &&
-        x.id !== holders.SLM &&
-        x.role === 'SME' &&
-        remainingFreeDaysInWeek(x) >= 2
-    );
-    const otherAlertsIfReusingMid = nonHolidayAvailable.filter(
-      (x) =>
-        canHoldWeekdaySpecialRole(x) &&
-        !assignedIds.has(x.id) &&
-        x.id !== holders.SLA &&
-        x.role !== 'Mid' &&
-        isPrimaryAlertRole(x.role)
-    ).length;
-    const otherSmeIfReusingMid = nonHolidayAvailable.some(
-      (x) =>
-        !assignedIds.has(x.id) &&
-        x.id !== holders.SLM &&
-        x.role === 'SME'
-    );
-    const allowReuseSlaMid =
-      !anyFreeSmeForSla &&
-      nonHolidayAvailable.length > 0 &&
-      otherSmeIfReusingMid &&
-      otherAlertsIfReusingMid >= 2;
-    let slaCandidate: TeamMember | undefined =
-      !(prevSlaRole === 'Mid' && !allowReuseSlaMid)
-        ? reuseHolderIfAvailable(holders.SLA, 'IA') ?? undefined
-        : undefined;
-
-    // Reuse primary Alert holders first; yield rare SME fallback only if another primary Alert DBA is free
-    const prevImlRole = holders.IML ? memberById.get(holders.IML)?.role : undefined;
-    const prevIalRole = holders.IAL ? memberById.get(holders.IAL)?.role : undefined;
-    let imlCandidate: TeamMember | undefined =
-      prevImlRole !== 'SME' ? reuseHolderIfAvailable(holders.IML, 'IM') ?? undefined : undefined;
-    let ialCandidate: TeamMember | undefined =
-      prevIalRole !== 'SME' ? reuseHolderIfAvailable(holders.IAL, 'IA') ?? undefined : undefined;
-    const otherPrimaryAlertFree = nonHolidayAvailable.some(
-      (x) =>
-        canHoldWeekdaySpecialRole(x) &&
-        !assignedIds.has(x.id) &&
-        isPrimaryAlertRole(x.role)
-    );
-    if (!imlCandidate && prevImlRole === 'SME' && !otherPrimaryAlertFree) {
-      imlCandidate = reuseHolderIfAvailable(holders.IML, 'IM') ?? undefined;
-    }
-    if (!ialCandidate && prevIalRole === 'SME' && !otherPrimaryAlertFree) {
-      ialCandidate = reuseHolderIfAvailable(holders.IAL, 'IA') ?? undefined;
-    }
-
     const reusedSlm = Boolean(slmCandidate);
-    const reusedSla = Boolean(slaCandidate);
-    const reusedIml = Boolean(imlCandidate);
-    const reusedIal = Boolean(ialCandidate);
 
-    // 3b. Fill missing SLM (STRICT: SME ONLY, never Mid/Junior/Lead)
+    // Fill the mandatory SLM before assigning afternoon roles (STRICT: SME ONLY, never Mid/Junior/Lead)
     if (!slmCandidate) {
       const existing = [...imAssigned]
         .filter(
           (m) =>
             canHoldWeekdaySpecialRole(m) &&
-            m.role === 'SME' &&
-            m.id !== imlCandidate?.id
+            m.role === 'SME'
         )
         .sort(byFewestSL('IM'))[0];
       if (existing) {
@@ -1802,6 +1761,77 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       }
       if (slmCandidate) holders.SLM = slmCandidate.id;
     }
+
+    const prevImlRole = holders.IML ? memberById.get(holders.IML)?.role : undefined;
+    const otherPrimaryAlertFree = nonHolidayAvailable.some(
+      (x) => canHoldWeekdaySpecialRole(x) && !assignedIds.has(x.id) && isPrimaryAlertRole(x.role)
+    );
+    let imlCandidate: TeamMember | undefined =
+      prevImlRole && isPrimaryAlertRole(prevImlRole)
+        ? reuseHolderIfAvailable(holders.IML, 'IM') ?? undefined
+        : undefined;
+    if (!imlCandidate && prevImlRole === 'SME' && !otherPrimaryAlertFree) {
+      imlCandidate = reuseHolderIfAvailable(holders.IML, 'IM') ?? undefined;
+    }
+    const reusedIml = Boolean(imlCandidate);
+
+    // Fill the mandatory IML before assigning afternoon roles.
+    if (!imlCandidate) {
+      const existing = [...imAssigned]
+        .filter(
+          (m) =>
+            canHoldWeekdaySpecialRole(m) &&
+            isAlertEligibleRole(m.role) &&
+            m.id !== slmCandidate?.id
+        )
+        .sort(byFewestAlerts('IM'))[0];
+      if (existing && (isPrimaryAlertRole(existing.role) || !nonHolidayAvailable.some((x) => canHoldWeekdaySpecialRole(x) && !assignedIds.has(x.id) && isPrimaryAlertRole(x.role)))) {
+        imlCandidate = existing;
+      } else {
+        const picked = pickWithHolidayPriority(
+          (m) => canHoldWeekdaySpecialRole(m) && isAlertEligibleRole(m.role),
+          'IM',
+          byFewestAlerts('IM')
+        );
+        if (picked) {
+          imAssigned.push(picked);
+          imlCandidate = picked;
+        } else if (existing) {
+          imlCandidate = existing;
+        }
+      }
+      if (imlCandidate) holders.IML = imlCandidate.id;
+    }
+
+    // Afternoon holders may use staff left after the mandatory Morning roles.
+    const prevSlaRole = holders.SLA ? memberById.get(holders.SLA)?.role : undefined;
+    const anyFreeSmeForSla = nonHolidayAvailable.some(
+      (x) => canHoldWeekdaySpecialRole(x) && !assignedIds.has(x.id) &&
+        x.role === 'SME' && remainingFreeDaysInWeek(x) >= 2
+    );
+    const otherAlertsIfReusingMid = nonHolidayAvailable.filter(
+      (x) => canHoldWeekdaySpecialRole(x) && !assignedIds.has(x.id) &&
+        x.id !== holders.SLA && x.role !== 'Mid' && isPrimaryAlertRole(x.role)
+    ).length;
+    const otherSmeIfReusingMid = nonHolidayAvailable.some(
+      (x) => !assignedIds.has(x.id) && x.role === 'SME'
+    );
+    const allowReuseSlaMid = !anyFreeSmeForSla && otherSmeIfReusingMid && otherAlertsIfReusingMid >= 2;
+    let slaCandidate: TeamMember | undefined =
+      !(prevSlaRole === 'Mid' && !allowReuseSlaMid)
+        ? reuseHolderIfAvailable(holders.SLA, 'IA') ?? undefined
+        : undefined;
+    const prevIalRole = holders.IAL ? memberById.get(holders.IAL)?.role : undefined;
+    let ialCandidate: TeamMember | undefined =
+      prevIalRole && isPrimaryAlertRole(prevIalRole)
+        ? reuseHolderIfAvailable(holders.IAL, 'IA') ?? undefined
+        : undefined;
+    if (!ialCandidate && prevIalRole === 'SME' &&
+      !nonHolidayAvailable.some((x) => canHoldWeekdaySpecialRole(x) && !assignedIds.has(x.id) && isPrimaryAlertRole(x.role))) {
+      ialCandidate = reuseHolderIfAvailable(holders.IAL, 'IA') ?? undefined;
+    }
+    const reusedSla = Boolean(slaCandidate);
+    const reusedIal = Boolean(ialCandidate);
 
     // Ensure IA has at least 1 SME first so we know if a Mid is allowed to take SLA
     if (!iaAssigned.some((m) => m.role === 'SME')) {
@@ -1874,36 +1904,6 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         }
       }
       if (slaCandidate) holders.SLA = slaCandidate.id;
-    }
-
-    // 3c. Fill missing IML / IAL holders (Primary: Mid, Junior, Sub Junior; Rare fallback: SME when none free)
-    if (morningHeadcount < 2) {
-      imlCandidate = undefined;
-    } else if (!imlCandidate) {
-      const existing = [...imAssigned]
-        .filter(
-          (m) =>
-            canHoldWeekdaySpecialRole(m) &&
-            isAlertEligibleRole(m.role) &&
-            m.id !== slmCandidate?.id
-        )
-        .sort(byFewestAlerts('IM'))[0];
-      if (existing && (isPrimaryAlertRole(existing.role) || !nonHolidayAvailable.some((x) => canHoldWeekdaySpecialRole(x) && !assignedIds.has(x.id) && isPrimaryAlertRole(x.role)))) {
-        imlCandidate = existing;
-      } else {
-        const picked = pickWithHolidayPriority(
-          (m) => canHoldWeekdaySpecialRole(m) && isAlertEligibleRole(m.role),
-          'IM',
-          byFewestAlerts('IM')
-        );
-        if (picked) {
-          imAssigned.push(picked);
-          imlCandidate = picked;
-        } else if (existing) {
-          imlCandidate = existing;
-        }
-      }
-      if (imlCandidate) holders.IML = imlCandidate.id;
     }
 
     if (afternoonHeadcount < 2) {
@@ -2278,7 +2278,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
 
     // Never redeem more than total earned + carry-over + deferred PCO balance
     const totalCreditCap =
-      (carryOver?.[m.id]?.pendingCO ?? 0) +
+      (carryOver?.[m.id]?.pendingCO ?? 0) - (carryOver?.[m.id]?.pendingCODeficit ?? 0) +
       workedInMonthHols.length +
       (deferredWeekendPendingCO[m.id] ?? 0);
     let currentRedeemed = days.filter(

@@ -225,7 +225,7 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   <th
                     rowSpan={2}
                     className="lg:sticky lg:right-[290px] lg:z-30 w-[56px] min-w-[56px] border-b border-l border-r border-slate-600 bg-slate-900 px-1 py-1 text-center text-[10px] font-semibold leading-tight lg:sticky-right-shadow"
-                    title="Total Working Shifts"
+                    title="Total assigned shifts"
                   >
                     Total
                     <br />
