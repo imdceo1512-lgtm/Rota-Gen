@@ -83,10 +83,11 @@ assert.equal(api.applyWeekendSideOverride(overrideGrid, overrideRoster, 'j2', ['
 const creditBefore = { j1: { [sat]: 'IA', [sun]: 'H' }, j2: { [sat]: '', [sun]: '' } };
 const creditAfter = { j1: { [sat]: '', [sun]: 'Weekend' }, j2: { [sat]: 'IA', [sun]: '' } };
 const credits = api.reconcileOverrideCredits(creditBefore, creditAfter, overrideRoster,
-  { X: [sat] }, { holidayWorkedCells: { j1: { [sat]: true } }, redeemedCOCells: { j1: { [sun]: true } },
+  { X: [sat, sun] }, { holidayWorkedCells: { j1: { [sat]: true } }, redeemedCOCells: { j1: { [sun]: true } },
     holidayRefCells: { j1: { [sun]: sat } }, warnings: [], generatedAt: '2027-03-01T00:00:00Z' });
 assert.equal(credits.holidayWorkedCells.j1[sat], undefined);
 assert.equal(credits.holidayWorkedCells.j2[sat], true);
+assert.equal(credits.holidayWorkedCells.j1[sun], true);
 assert.equal(credits.redeemedCOCells.j1[sun], undefined);
 assert.equal(credits.holidayRefCells.j1[sun], undefined);
 
@@ -149,3 +150,4 @@ for (const d of slaDays) {
 }
 
 console.log('Version retention, rollover, scope, direct cell selection, full-month regeneration and scheduler rules passed.');
+await import('./audit-weekend-boundaries.mjs');

@@ -250,6 +250,10 @@ export interface MemberCarryOver {
   prevBoundaryRedeemed?: Record<string, boolean>;
   /** Preserved holiday reference date tags on boundary-week dates */
   prevBoundaryHolidayRef?: Record<string, string>;
+  /** Weekday shift roles already worked in the previous month of a shared week. */
+  prevBoundaryWeekdayRoles?: Record<string, ShiftCode>;
+  /** The member worked the Saturday before a month beginning on Sunday. */
+  prevBoundaryWeekendWorked?: boolean;
 }
 
 export type CarryOverMap = Record<string, MemberCarryOver>;

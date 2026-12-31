@@ -118,10 +118,10 @@ export const RotaRulesPanel: React.FC = () => {
               workers (and anyone requesting leave on Sat/Sun) stay blank on Sat/Sun.
             </li>
             <li>
-              <strong>Weekday <code>Weekend</code> Status:</strong> Active weekend DBAs have Mon–Fri of
-              that week marked <code>Weekend</code> (counted as working shifts in Total Shifts), do
-              not receive default city holidays (<code>H</code>), and cannot hold Morning weekday
-              roles. Any off/leave on their Mon–Fri is flagged.
+              <strong>Weekday <code>Weekend</code> Status:</strong> Active weekend DBAs normally have
+              Mon–Fri marked <code>Weekend</code> and cannot hold any weekday Morning role. Prefer
+              zero weekday shift roles. One afternoon role is a rare exception and two is the hard
+              weekly maximum. Any off or leave on their Mon–Fri is flagged.
             </li>
             <li>
               <strong>Weekend Spacing &amp; Weekday-Off Exclusion:</strong> Target{' '}
@@ -141,8 +141,9 @@ export const RotaRulesPanel: React.FC = () => {
             </li>
             <li>
               <strong>Extreme No-Go Overrides:</strong> Afternoon-only (<code>SLA</code>,{' '}
-              <code>IAL</code>, <code>IA</code>) on non-Thursday weekdays (strictly blocked on
-              Thursdays and all Morning roles), requiring admin approval.
+              <code>IAL</code>, <code>IA</code>) on non-Thursday weekdays, requiring admin approval.
+              Morning roles are always blocked and each weekend DBA can hold at most two weekday
+              roles in the same Mon–Sun week, including dates in an adjacent month.
             </li>
           </ul>
         </section>

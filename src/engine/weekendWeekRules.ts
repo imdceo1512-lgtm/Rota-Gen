@@ -1,0 +1,118 @@
+import type { DayInfo, MonthRecord, RotaGrid, ShiftCode } from '../types';
+import { addDaysIso, getExtendedMonthDays, getMonthDays, getWeekMondayIso } from '../utils/dateUtils';
+import { isActiveWorkingShift, isMorningShift } from './stats';
+
+export interface ProtectedBoundary {
+  cells: RotaGrid;
+  redeemed: Record<string, Record<string, boolean>>;
+  holidayRefs: Record<string, Record<string, string>>;
+}
+export type BoundaryCarry = Record<string, {
+  prevBoundaryWeekdayRoles?: Record<string, ShiftCode>;
+  prevBoundaryWeekendWorked?: boolean;
+}>;
+
+/** Extract only the preceding month's part of the shared week. */
+export function boundaryCarryFromPrevious(previous: MonthRecord | undefined, year: number, monthIndex: number): BoundaryCarry {
+  const result: BoundaryCarry = {};
+  if (!previous?.hasGenerated) return result;
+  const first = `${year}-${String(monthIndex + 1).padStart(2, '0')}-01`;
+  const monday = getWeekMondayIso(first);
+  const days = getMonthDays(previous.year, previous.monthIndex).filter(d => d.weekMonIso === monday);
+  for (const [id, row] of Object.entries(previous.grid)) {
+    const roles: Record<string, ShiftCode> = {};
+    for (const day of days) if (!day.isWeekend && isActiveWorkingShift(row[day.iso] ?? '')) roles[day.iso] = row[day.iso];
+    result[id] = { prevBoundaryWeekdayRoles: roles,
+      prevBoundaryWeekendWorked: days.some(d => d.isSaturday && isActiveWorkingShift(row[d.iso] ?? '')) };
+  }
+  return result;
+}
+
+/** Preserve the shared final week when the following month already exists. */
+export function protectedEndBoundary(
+  days: DayInfo[], current?: MonthRecord, next?: MonthRecord
+): ProtectedBoundary | undefined {
+  const firstOverflow = days.find(d => d.isOverflow);
+  if (!firstOverflow || !next?.hasGenerated) return undefined;
+  const result: ProtectedBoundary = { cells: {}, redeemed: {}, holidayRefs: {} };
+  for (const day of days.filter(d => d.weekMonIso === firstOverflow.weekMonIso)) {
+    const source = day.isOverflow ? next : current?.hasGenerated ? current : undefined;
+    if (!source) continue;
+    for (const [id, row] of Object.entries(source.grid)) {
+      if (!(day.iso in row)) continue;
+      (result.cells[id] ??= {})[day.iso] = row[day.iso];
+      if (source.metadata?.redeemedCOCells[id]?.[day.iso])
+        (result.redeemed[id] ??= {})[day.iso] = true;
+      const ref = source.metadata?.holidayRefCells?.[id]?.[day.iso];
+      if (ref) (result.holidayRefs[id] ??= {})[day.iso] = ref;
+    }
+  }
+  return result;
+}
+
+export function weekdayRoleAssignments(
+  grid: RotaGrid, memberId: string, weekMon: string, prior: Record<string, ShiftCode> = {}
+): Record<string, ShiftCode> {
+  const assignments: Record<string, ShiftCode> = {};
+  for (let offset = 0; offset < 5; offset++) {
+    const date = addDaysIso(weekMon, offset);
+    const code = grid[memberId]?.[date] ?? prior[date] ?? '';
+    if (isActiveWorkingShift(code)) assignments[date] = code;
+  }
+  return assignments;
+}
+
+export function canWorkWeekend(
+  grid: RotaGrid, memberId: string, weekMon: string, prior?: Record<string, ShiftCode>
+): boolean {
+  const shifts = Object.values(weekdayRoleAssignments(grid, memberId, weekMon, prior));
+  return shifts.length <= 2 && !shifts.some(isMorningShift);
+}
+
+/** Weekend staff may take at most two afternoon weekday roles in the same week. */
+export function canUseWeekendWeekdayRole(
+  grid: RotaGrid, memberId: string, weekMon: string, date: string, code: ShiftCode,
+  prior?: Record<string, ShiftCode>, reservedDates: string[] = []
+): boolean {
+  const weekdays = Array.from({ length: 5 }, (_, i) => addDaysIso(weekMon, i));
+  if (!weekdays.includes(date) || date === weekdays[3] || isMorningShift(code) || !isActiveWorkingShift(code)) return false;
+  const assignments = weekdayRoleAssignments(grid, memberId, weekMon, prior);
+  if (Object.values(assignments).some(isMorningShift)) return false;
+  const used = new Set([...Object.keys(assignments), ...reservedDates.filter(d => weekdays.includes(d)), date]);
+  return used.size <= 2;
+}
+
+/** Find conflicts in actual weekend duty, including a Saturday in the prior month. */
+export function weekendWeekViolations(
+  grid: RotaGrid, days: DayInfo[], carryOver?: BoundaryCarry | null
+): Array<{ memberId: string; weekMon: string }> {
+  const found: Array<{ memberId: string; weekMon: string }> = [];
+  const firstWeek = days[0]?.weekMonIso;
+  for (const [memberId, row] of Object.entries(grid)) {
+    const weeks = new Set(days.filter(d => d.isWeekend && isActiveWorkingShift(row[d.iso] ?? '')).map(d => d.weekMonIso));
+    if (firstWeek && carryOver?.[memberId]?.prevBoundaryWeekendWorked) weeks.add(firstWeek);
+    for (const weekMon of weeks) {
+      if (!canWorkWeekend(grid, memberId, weekMon, carryOver?.[memberId]?.prevBoundaryWeekdayRoles))
+        found.push({ memberId, weekMon });
+    }
+  }
+  return found;
+}
+
+/** Keep unchanged legacy conflicts readable while rejecting new conflicting edits. */
+export function changedWeekendViolations(
+  record: MonthRecord, previousMonth?: MonthRecord, savedRecord?: MonthRecord, savedPreviousMonth?: MonthRecord | null
+): Array<{ memberId: string; weekMon: string }> {
+  const extended = getExtendedMonthDays(record.year, record.monthIndex);
+  const carry = boundaryCarryFromPrevious(previousMonth, record.year, record.monthIndex);
+  const oldCarry = boundaryCarryFromPrevious(savedPreviousMonth === undefined ? previousMonth : savedPreviousMonth ?? undefined,
+    record.year, record.monthIndex);
+  const oldIssues = new Set(savedRecord ? weekendWeekViolations(savedRecord.grid, extended, oldCarry)
+    .map(v => `${v.memberId}|${v.weekMon}`) : []);
+  return weekendWeekViolations(record.grid, extended, carry).filter(({ memberId, weekMon }) =>
+    !savedRecord || !oldIssues.has(`${memberId}|${weekMon}`) ||
+    JSON.stringify(carry[memberId] ?? {}) !== JSON.stringify(oldCarry[memberId] ?? {}) ||
+    extended.some(d => d.weekMonIso === weekMon &&
+      (record.grid[memberId]?.[d.iso] ?? '') !== (savedRecord.grid[memberId]?.[d.iso] ?? ''))
+  );
+}

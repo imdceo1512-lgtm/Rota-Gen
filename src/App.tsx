@@ -43,6 +43,7 @@ import {
 import { validateCredits, validateMonth, requestedCredits } from './utils/validateBackup';
 import { computeCarryOver } from './engine/carryOver';
 import { generateRota } from './engine/scheduler';
+import { canUseWeekendWeekdayRole, canWorkWeekend, protectedEndBoundary, weekendWeekViolations } from './engine/weekendWeekRules';
 import {
   computeDayCoverage,
   computeFairnessAlerts,
@@ -72,6 +73,7 @@ import {
 } from './types';
 import {
   addDaysIso,
+  getWeekMondayIso,
   buildWeekendsForMonth,
   formatShortDate,
   getExtendedMonthDays,
@@ -1051,7 +1053,9 @@ export function App() {
         return;
       }
     }
-    if (activeRecord.hasGenerated && !window.confirm('Regenerate the entire selected month? This replaces its draft shift cells. Carried recovery days remain protected. The previous month’s projected boundary may differ.')) return;
+    if (activeRecord.hasGenerated && !window.confirm('Regenerate the selected month? Shared weeks with generated adjacent months and carried recovery days remain protected.')) return;
+    const nextDate = new Date(year, monthIndex + 1, 1);
+    const nextRecord = allRecords[toMonthKey(nextDate.getFullYear(), nextDate.getMonth())];
     const out = generateRota({
       roster,
       days,
@@ -1059,10 +1063,16 @@ export function App() {
       leaveRequests: activeRecord.leaveRequests,
       weekends: activeRecord.weekends,
       carryOver,
-      preserveBoundaryCells: !activeRecord.hasGenerated,
+      preserveBoundaryCells: true,
+      protectedEndBoundary: protectedEndBoundary(days, activeRecord, nextRecord),
       morningHeadcount: activeMorningHeadcount,
       afternoonHeadcount: activeAfternoonHeadcount,
     });
+    const conflicts = weekendWeekViolations(out.grid, days, carryOver);
+    if (conflicts.length) {
+      window.alert('Generation was stopped because a protected shared week conflicts with weekend duty. Review the adjacent months before generating.');
+      return;
+    }
     updateActiveRecord(
       (rec) => ({
         ...rec,
@@ -1088,13 +1098,24 @@ export function App() {
     const selected: ExtremeOverrideProposal[] = [];
     let previewGrid = activeRecord.grid;
     for (const proposal of requested) {
-      if (proposal.kind === 'weekend-shift' && (proposal.role === 'IM' || proposal.role === 'IA')) {
+      if (proposal.kind === 'weekend-shift') {
         const sat = proposal.satDate ?? proposal.dateIso;
         const sun = proposal.sunDate ?? addDaysIso(sat, 1);
-        const mode = activeRecord.weekends.find(w => w.satDate === sat)?.mode ?? 'reduced';
-        const adjusted = applyWeekendSideOverride(previewGrid, roster, proposal.memberId, [sat, sun], proposal.role, mode);
-        if (!adjusted) continue;
-        previewGrid = adjusted;
+        if (!canWorkWeekend(previewGrid, proposal.memberId, getWeekMondayIso(sat),
+          carryOver?.[proposal.memberId]?.prevBoundaryWeekdayRoles)) continue;
+        if (proposal.role === 'IM' || proposal.role === 'IA') {
+          const mode = activeRecord.weekends.find(w => w.satDate === sat)?.mode ?? 'reduced';
+          const adjusted = applyWeekendSideOverride(previewGrid, roster, proposal.memberId, [sat, sun], proposal.role, mode);
+          if (!adjusted) continue;
+          previewGrid = adjusted;
+        }
+      } else if (proposal.kind === 'weekday-role') {
+        const weekMon = getWeekMondayIso(proposal.dateIso);
+        if (!canUseWeekendWeekdayRole(previewGrid, proposal.memberId, weekMon, proposal.dateIso, proposal.role,
+          carryOver?.[proposal.memberId]?.prevBoundaryWeekdayRoles)) continue;
+        previewGrid = { ...previewGrid, [proposal.memberId]: {
+          ...previewGrid[proposal.memberId], [proposal.dateIso]: proposal.role,
+        } };
       }
       selected.push(proposal);
     }
@@ -1145,7 +1166,7 @@ export function App() {
                 const curC = row[wdIso];
                 if (
                   wdIso in row &&
-                  (curC === '' || curC === 'H' || curC === 'IM' || curC === 'IA' || curC === 'Gen')
+                  (curC === '' || curC === 'H')
                 ) {
                   row[wdIso] = 'Weekend';
                 }
@@ -1367,6 +1388,15 @@ export function App() {
 
   const handleSaveManualEdits = () => {
     if (!canEditCurrentTeam || !draftGrid) return;
+    const conflicts = weekendWeekViolations(draftGrid, days, carryOver).filter(({ memberId, weekMon }) =>
+      days.some(d => d.weekMonIso === weekMon &&
+        (draftGrid[memberId]?.[d.iso] ?? '') !== (activeRecord.grid[memberId]?.[d.iso] ?? ''))
+    );
+    if (conflicts.length) {
+      const names = conflicts.map(c => `${displayedRoster.find(m => m.id === c.memberId)?.name ?? c.memberId} (${c.weekMon})`);
+      window.alert(`Weekend staff cannot work weekday mornings or more than two weekday roles in the same week. Review ${names.join(', ')}.`);
+      return;
+    }
     const memberById = new Map(displayedRoster.map((m) => [m.id, m.name]));
     try {
       validateCredits(roster, {...allRecords, [currentMonthKey]: {

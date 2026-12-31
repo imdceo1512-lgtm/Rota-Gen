@@ -568,7 +568,12 @@ async function browserRun(label, exe) {
     await check(label+' fairness and audit',async()=>{
       await page.eval("[...document.querySelectorAll('button')].find(b=>b.innerText.startsWith('Fairness')).click()");
       await sleep(400); await click('All earlier months + this month'); await click('History & Audit');
-      const log = await page.eval("document.body.innerText.includes('FIRST PUBLISH')");
+      let log = false;
+      for (let i=0;i<30;i++) {
+        log = await page.eval("document.body.innerText.includes('FIRST PUBLISH')");
+        if (log) break;
+        await sleep(200);
+      }
       await click('Rota View'); if(!log)throw Error('Publish entry missing from history'); return {log};
     });
     await check(label+' emergency return to draft',async()=>{

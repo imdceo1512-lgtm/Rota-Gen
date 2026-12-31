@@ -20,6 +20,8 @@ Real-time React + TypeScript + Tailwind CSS shift scheduling dashboard for multi
   - **Audit Log:** Records who **First Published**, who **Last Published**, and every post-publish edit (`Manual Edit`, `Return to draft`, approvals) in `History & Audit`.
 - **Cross-Device Sync & Exports:** Live shared state via Cloudflare Workers + D1 (`worker/`), offline `localStorage` fallback cache, multi-sheet `.xlsx` export, `.csv` export, and `.json` backup/restore.
 
+See [Local setup and production deployment](./SETUP_AND_DEPLOYMENT.md) for the full runbook.
+
 ## Local development and QA
 
 Use this PC for QA. Production is the GitHub Pages site and its Cloudflare Worker. There is no separate QA branch or hosted test environment.

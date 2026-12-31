@@ -49,7 +49,7 @@ export function reconcileOverrideCredits(
     const memberRefs = { ...(refs[member.id] ?? {}) };
     for (const date of changed) {
       const code = row[date];
-      if (isActiveWorkingShift(code) && isHolidayForMember(date, member, holidays)) memberWorked[date] = true;
+      if ((isActiveWorkingShift(code) || code === 'Weekend') && isHolidayForMember(date, member, holidays)) memberWorked[date] = true;
       else delete memberWorked[date];
       if (code !== 'CO' && code !== 'H') delete memberRedeemed[date];
       if (code !== 'H') delete memberRefs[date];

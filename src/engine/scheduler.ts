@@ -14,6 +14,7 @@ import {
 } from '../types';
 import { addDaysIso, formatShortDate, getWeekMondayIso } from '../utils/dateUtils';
 import { isActiveWorkingShift, isAfternoonShift, isHolidayForMember, isMorningShift } from './stats';
+import { canUseWeekendWeekdayRole, canWorkWeekend, weekdayRoleAssignments, type ProtectedBoundary } from './weekendWeekRules';
 
 export interface GenerateRotaInput {
   roster: TeamMember[];
@@ -24,6 +25,7 @@ export interface GenerateRotaInput {
   carryOver?: CarryOverMap | null;
   /** Keep the preceding month's projected boundary cells on initial generation. */
   preserveBoundaryCells?: boolean;
+  protectedEndBoundary?: ProtectedBoundary;
   /** Default 2 (SLM + IML). Configurable per team / month. */
   morningHeadcount?: number;
   /** Default 4 (SLA + IAL + 2 IA). Configurable per team / month. */
@@ -67,6 +69,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     weekends,
     carryOver,
     preserveBoundaryCells = true,
+    protectedEndBoundary,
     morningHeadcount = 2,
     afternoonHeadcount = 4,
   } = input;
@@ -512,6 +515,10 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
   };
 
   const weekendWorkersByWeekMon = new Map<string, Set<string>>();
+  const pendingWeekendWorkersByWeekMon = new Map<string, Set<string>>();
+  const reservedWeekdayOverrides = new Map<string, Set<string>>();
+  const preservedBoundaryWeekdayIsos = new Set<string>();
+  const preservedBoundaryWeekendSats = new Set<string>();
   const coDaysByMember = new Map<string, Set<string>>();
   const nextWeekCOPairByMemberWeek = new Map<string, string[]>();
   for (const m of roster) coDaysByMember.set(m.id, new Set());
@@ -527,6 +534,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
   // to maintain morningHeadcount + Afternoon SLA/IAL/IA (>=3 exception floor, >=4 target).
   const canSafelyPlaceUnrequestedCO = (member: TeamMember, iso: string): boolean => {
     if (!dayIsoSet.has(iso)) return false;
+    if (preservedBoundaryWeekdayIsos.has(iso)) return false;
     if (isHolidayForMember(iso, member, holidays)) return false;
     const k = leaveKey(member.id, iso);
     if (mixedAutoWeekdays.has(k)) return true; // member already requested off on this day
@@ -763,7 +771,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       if (!bestPair) {
         // Fallback if member has Mixed (Auto) dates in this week even if non-consecutive
         const mixedInWeek = inGridWeekdays.filter((iso) =>
-          mixedAutoWeekdays.has(leaveKey(m.id, iso)) && !isHolidayForMember(iso, m, holidays)
+          !preservedBoundaryWeekdayIsos.has(iso) && mixedAutoWeekdays.has(leaveKey(m.id, iso)) && !isHolidayForMember(iso, m, holidays)
         );
         const placedMixed: string[] = [];
         for (const iso of mixedInWeek.slice(0, 2)) {
@@ -833,38 +841,42 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
   );
 
   // Restore any preserved boundary-week cells spilling over from the previous month (e.g. Fri 1-Jan, Sat 2-Jan, Sun 3-Jan)
-  const preservedBoundaryWeekdayIsos = new Set<string>();
-  const preservedBoundaryWeekendSats = new Set<string>();
   for (const m of roster) {
-    const bCells = preserveBoundaryCells ? (carryOver?.[m.id]?.prevBoundaryCells ?? {}) : {};
+    const bCells = { ...(preserveBoundaryCells ? carryOver?.[m.id]?.prevBoundaryCells : {}), ...protectedEndBoundary?.cells[m.id] };
     const bRedeemed = carryOver?.[m.id]?.prevBoundaryRedeemed ?? {};
     const bHolRef = carryOver?.[m.id]?.prevBoundaryHolidayRef ?? {};
     for (const [iso, code] of Object.entries(bCells)) {
-      if (!code || !dayIsoSet.has(iso)) continue;
+      if (!dayIsoSet.has(iso)) continue;
       const dObj = dayByIso.get(iso);
       if (!dObj) continue;
+      if (dObj.isWeekend) {
+        preservedBoundaryWeekendSats.add(dObj.isSaturday ? iso : addDaysIso(iso, -1));
+      } else {
+        preservedBoundaryWeekdayIsos.add(iso);
+      }
       const k = leaveKey(m.id, iso);
-      if (isOnRequestedLeave(m.id, iso) && !mixedAutoWeekdays.has(k)) continue;
+      if (isOnRequestedLeave(m.id, iso) && !mixedAutoWeekdays.has(k)) {
+        if (code && code !== grid[m.id][iso]) warnings.push({ dateIso: iso,
+          message: `Boundary schedule conflicts with ${m.name}'s leave. Review both months.`, severity: 'error' });
+        continue;
+      }
       if (mixedAutoWeekdays.has(k) && redeemedCOCells[m.id][iso]) {
         redeemedCOCells[m.id][iso] = false;
         availablePCO.set(m.id, (availablePCO.get(m.id) ?? 0) + 1);
       }
       grid[m.id][iso] = code;
-      if (bRedeemed[iso]) redeemedCOCells[m.id][iso] = true;
-      if (bHolRef[iso]) holidayRefCells[m.id][iso] = bHolRef[iso];
+      if (bRedeemed[iso] || protectedEndBoundary?.redeemed[m.id]?.[iso]) redeemedCOCells[m.id][iso] = true;
+      const holRef = protectedEndBoundary?.holidayRefs[m.id]?.[iso] ?? bHolRef[iso];
+      if (holRef) holidayRefCells[m.id][iso] = holRef;
       if (code === 'CO') coDaysByMember.get(m.id)?.add(iso);
-      if (dObj.isWeekend) {
-        const satIso = dObj.isSaturday ? dObj.iso : addDaysIso(dObj.iso, -1);
-        preservedBoundaryWeekendSats.add(satIso);
-      } else {
-        preservedBoundaryWeekdayIsos.add(iso);
-      }
     }
   }
 
   // Carry over staggered 2-day CO into Week 1 for workers from previous month's final weekend
   if (prevWeekendWorkerIds.size > 0 && days.length > 0) {
-    const firstMonIso = getWeekMondayIso(days[0].iso);
+    // A month starting on Sunday still belongs to the preceding weekend.
+    // Its recovery belongs to the following Monday, even if Sunday was off.
+    const firstMonIso = addDaysIso(getWeekMondayIso(days[0].iso), days[0].isSunday ? 7 : 0);
     const prevWorkers = roster.filter((m) => prevWeekendWorkerIds.has(m.id));
     assignStaggeredCO(prevWorkers, firstMonIso);
   }
@@ -900,8 +912,11 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
 
     const nextWkndSatIso = sortedWeekends[wi + 1]?.satDate;
 
+    const boundaryLocked = preservedBoundaryWeekendSats.has(wk.satDate);
     const availWeekendStaff = weekendRoster.filter(
       (m) =>
+        !boundaryLocked &&
+        canWorkWeekend(grid, m.id, wk.weekMonDate, carryOver?.[m.id]?.prevBoundaryWeekdayRoles) &&
         (!satInMonth || !isOnRequestedLeave(m.id, wk.satDate)) &&
         (!sunInMonth || !isOnRequestedLeave(m.id, wk.sunDate))
     );
@@ -1137,7 +1152,11 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
 
     const activeWeekendMembers = [...chosenIM, ...chosenIA, ...chosenGen];
     const activeIds = new Set(activeWeekendMembers.map((m) => m.id));
+    for (const m of weekendRoster) {
+      if (carryOver?.[m.id]?.prevBoundaryWeekendWorked && wk.weekMonDate === getWeekMondayIso(days[0].iso)) activeIds.add(m.id);
+    }
     weekendWorkersByWeekMon.set(wk.weekMonDate, activeIds);
+    pendingWeekendWorkersByWeekMon.set(wk.weekMonDate, new Set(proposedWeekendIds));
 
     // Assign Sat & Sun shift codes (preserving any already-assigned boundary cells verbatim!)
     const assignWeekendSide = (members: TeamMember[], side: 'IM' | 'IA' | 'Gen') => {
@@ -1173,11 +1192,11 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         }
 
         const datesToSet: Array<{ dt: string; code: ShiftCode }> = [];
-        if (satInMonth) {
+        if (satInMonth && (!boundaryLocked || (preserved?.sat && isActiveWorkingShift(preserved.sat)))) {
           const c = preserved?.sat && isActiveWorkingShift(preserved.sat) ? preserved.sat : defaultCode;
           datesToSet.push({ dt: wk.satDate, code: c });
         }
-        if (sunInMonth) {
+        if (sunInMonth && (!boundaryLocked || (preserved?.sun && isActiveWorkingShift(preserved.sun)))) {
           const c = preserved?.sun && isActiveWorkingShift(preserved.sun) ? preserved.sun : defaultCode;
           datesToSet.push({ dt: wk.sunDate, code: c });
         }
@@ -1247,11 +1266,11 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     // STANDBY backup on Sat/Sun (strictly excludes weekday-off DBAs unless approved)
     if (preservedStandbyMembers.length > 0) {
       for (const sm of preservedStandbyMembers) {
-        if (satInMonth) {
+        if (satInMonth && (!boundaryLocked || grid[sm.id][wk.satDate] === 'STANDBY')) {
           grid[sm.id][wk.satDate] = 'STANDBY';
           counters[sm.id].standbyDays++;
         }
-        if (sunInMonth) {
+        if (sunInMonth && (!boundaryLocked || grid[sm.id][wk.sunDate] === 'STANDBY')) {
           grid[sm.id][wk.sunDate] = 'STANDBY';
           counters[sm.id].standbyDays++;
         }
@@ -1411,6 +1430,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     if (pcoLeft <= 0) continue;
     for (const iso of datesList) {
       if (pcoLeft <= 0) break;
+      if (preservedBoundaryWeekdayIsos.has(iso)) continue;
       if (grid[memberId]?.[iso] === 'CL') {
         grid[memberId][iso] = 'CO';
         redeemedCOCells[memberId][iso] = true;
@@ -1500,7 +1520,10 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       continue;
     }
 
-    const thisWeekWeekendIds = weekendWorkersByWeekMon.get(day.weekMonIso) ?? new Set<string>();
+    const thisWeekWeekendIds = new Set([
+      ...(weekendWorkersByWeekMon.get(day.weekMonIso) ?? []),
+      ...(pendingWeekendWorkersByWeekMon.get(day.weekMonIso) ?? []),
+    ]);
     const available = nonLeadRoster.filter(
       (m) => grid[m.id][day.iso] === '' && !thisWeekWeekendIds.has(m.id)
     );
@@ -2064,15 +2087,24 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         });
         return null;
       }
+      const reservationKey = (id: string) => `${day.weekMonIso}|${id}`;
       const candidates = nonLeadRoster
         .filter(
           (m) =>
             thisWeekWeekendIds.has(m.id) &&
             grid[m.id][day.iso] === 'Weekend' &&
             !usedOverrideIds.has(m.id) &&
+            canUseWeekendWeekdayRole(grid, m.id, day.weekMonIso, day.iso, missingRole,
+              carryOver?.[m.id]?.prevBoundaryWeekdayRoles, [...(reservedWeekdayOverrides.get(reservationKey(m.id)) ?? [])]) &&
             preferRoles.includes(m.role as 'SME' | 'Mid' | 'Junior')
         )
         .sort((a, b) => {
+          const count = (m: TeamMember) => new Set([
+            ...Object.keys(weekdayRoleAssignments(grid, m.id, day.weekMonIso, carryOver?.[m.id]?.prevBoundaryWeekdayRoles)),
+            ...(reservedWeekdayOverrides.get(reservationKey(m.id)) ?? []),
+          ]).size;
+          const load = count(a) - count(b);
+          if (load !== 0) return load;
           const ra = preferRoles.indexOf(a.role as 'SME' | 'Mid' | 'Junior');
           const rb = preferRoles.indexOf(b.role as 'SME' | 'Mid' | 'Junior');
           if (ra !== rb) return ra - rb;
@@ -2090,8 +2122,12 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         return null;
       }
       usedOverrideIds.add(pick.id);
+      const reserved = reservedWeekdayOverrides.get(reservationKey(pick.id)) ?? new Set<string>();
+      reserved.add(day.iso);
+      reservedWeekdayOverrides.set(reservationKey(pick.id), reserved);
       extremeOverrides.push({
         id: `eo-${day.iso}-${missingRole}-${pick.id}`,
+        kind: 'weekday-role',
         dateIso: day.iso,
         dateLabel: `${day.dowLabel} ${day.shortLabel}`,
         role: missingRole,
@@ -2281,6 +2317,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
 
       for (const d of days) {
         if (d.isOverflow || d.isWeekend || d.iso <= holIso) continue;
+        if (preservedBoundaryWeekdayIsos.has(d.iso)) continue;
         if (d.dow === 4) continue; // Protect Thursday calls/releases
         if (isHolidayForMember(d.iso, m, holidays) || isOnRequestedLeave(m.id, d.iso)) continue;
 
@@ -2336,6 +2373,8 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
   // STEP 5: Mark remaining blank cells on member's city holiday as 'H'
   // -------------------------------------------------------
   for (const day of days) {
+    if (preservedBoundaryWeekdayIsos.has(day.iso)) continue;
+    if (day.isWeekend && preservedBoundaryWeekendSats.has(day.isSaturday ? day.iso : addDaysIso(day.iso, -1))) continue;
     for (const m of roster) {
       if (grid[m.id][day.iso] === '' && isHolidayForMember(day.iso, m, holidays)) {
         grid[m.id][day.iso] = 'H';
@@ -2345,6 +2384,12 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
 
   // Flag any Weekend DBA who ended up with an off/leave/holiday on Mon–Fri of their weekend week
   for (const [weekMon, wkIds] of weekendWorkersByWeekMon.entries()) {
+    for (const id of wkIds) {
+      if (!canWorkWeekend(grid, id, weekMon, carryOver?.[id]?.prevBoundaryWeekdayRoles)) {
+        const member = roster.find(m => m.id === id);
+        warnings.push({ dateIso: weekMon, message: `Shared week conflicts with weekend duty for ${member?.name ?? id}. Review both months.`, severity: 'error' });
+      }
+    }
     for (let offset = 0; offset < 5; offset++) {
       const wdIso = addDaysIso(weekMon, offset);
       const wdObj = dayByIso.get(wdIso);

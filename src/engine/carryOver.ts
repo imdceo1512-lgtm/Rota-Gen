@@ -5,7 +5,7 @@ import {
   ShiftCode,
   TeamMember,
 } from '../types';
-import { addDaysIso, getExtendedMonthDays, getMonthDays } from '../utils/dateUtils';
+import { addDaysIso, getExtendedMonthDays, getMonthDays, getWeekMondayIso } from '../utils/dateUtils';
 import { toMonthKey } from '../utils/storage';
 import { computeMemberStats, isActiveWorkingShift } from './stats';
 
@@ -123,6 +123,7 @@ export function computeCarryOver(
 
     if (key === immediatePrevKey && strictDays.length > 0) {
       const targetFirstIso = `${targetKey}-01`;
+      const sharedWeekMon = getWeekMondayIso(targetFirstIso);
       const extDays = getExtendedMonthDays(rec.year, rec.monthIndex);
       const lastDay = strictDays[strictDays.length - 1];
       const finalSat = [...extDays].reverse().find((d) => d.isSaturday);
@@ -136,9 +137,21 @@ export function computeCarryOver(
         const boundaryHolRef: Record<string, string> = {};
         const coDates: string[] = [];
 
+        const priorRoles: Record<string, ShiftCode> = {};
+        for (const day of strictDays.filter(d => !d.isWeekend && d.weekMonIso === sharedWeekMon)) {
+          const code = rec.grid[m.id]?.[day.iso] ?? '';
+          if (isActiveWorkingShift(code)) priorRoles[day.iso] = code;
+        }
+        result[m.id].prevBoundaryWeekdayRoles = priorRoles;
+        const priorSaturday = addDaysIso(targetFirstIso, -1);
+        result[m.id].prevBoundaryWeekendWorked = sharedWeekMon === getWeekMondayIso(priorSaturday) &&
+          strictDays.some(d => d.iso === priorSaturday && d.isSaturday) &&
+          isActiveWorkingShift(rec.grid[m.id]?.[priorSaturday] ?? '');
+
         for (const d of overflowDays) {
-          const code = rec.grid[m.id]?.[d.iso] ?? '';
-          if (code) {
+          const row = rec.grid[m.id];
+          const code = row?.[d.iso] ?? '';
+          if (row && d.iso in row) {
             boundaryMap[d.iso] = code;
             if (rec.metadata?.redeemedCOCells?.[m.id]?.[d.iso]) {
               boundaryRedeem[d.iso] = true;

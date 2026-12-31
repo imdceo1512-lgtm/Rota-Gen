@@ -247,7 +247,7 @@ try {
 
 	// Version access is authenticated and team-scoped. A stale write creates no snapshot.
 	const now = new Date();
-	const versionDate = [0, -1, 1].map(offset => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1))).find(d => !["2026-12", "2027-01"].includes(d.toISOString().slice(0, 7)));
+	const versionDate = [0, -1, 1].map(offset => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1))).find(d => !["2026-12", "2027-01", "2027-03"].includes(d.toISOString().slice(0, 7)));
 	const versionMonth = versionDate.toISOString().slice(0, 7);
 	const versionRecord = { monthKey: versionMonth, year: versionDate.getUTCFullYear(), monthIndex: versionDate.getUTCMonth(), isPublished: false,
 		hasGenerated: false, holidays: {}, weekends: [], leaveRequests: [], metadata: null, grid: {} };
@@ -271,6 +271,25 @@ try {
 	const versionDownload = await api(mf, "/api/months/" + versionMonth + "/versions/" + encodeURIComponent(firstVersion.data.updatedAt) + "?team=db2-oracle", { token: sandeepToken });
 	assert.equal(versionDownload.status, 200);
 	assert.equal(versionDownload.data.record.updatedAt, firstVersion.data.updatedAt);
+
+	// The API enforces weekend limits even when the client is bypassed.
+	const ruleRecord = { monthKey: '2027-03', year: 2027, monthIndex: 2, isPublished: false,
+		hasGenerated: true, holidays: {}, weekends: [], leaveRequests: [], metadata: null,
+		grid: { 'm-3': { '2027-03-01': 'SLM', '2027-03-06': 'IA' } } };
+	const badMorning = await api(mf, '/api/months/2027-03?team=db2-oracle', {
+		method: 'PUT', token: sandeepToken, body: { record: ruleRecord },
+	});
+	assert.equal(badMorning.status, 400);
+	ruleRecord.grid['m-3'] = { '2027-03-01': 'SLA', '2027-03-02': 'IAL', '2027-03-06': 'IA' };
+	const twoRoles = await api(mf, '/api/months/2027-03?team=db2-oracle', {
+		method: 'PUT', token: sandeepToken, body: { record: ruleRecord },
+	});
+	assert.equal(twoRoles.status, 200);
+	ruleRecord.grid['m-3']['2027-03-03'] = 'IA';
+	const threeRoles = await api(mf, '/api/months/2027-03?team=db2-oracle', {
+		method: 'PUT', token: sandeepToken, body: { record: ruleRecord, expectedUpdatedAt: twoRoles.data.updatedAt },
+	});
+	assert.equal(threeRoles.status, 400);
 
 	// 10. Revoke Hari -> Hari token immediately gets 401
 	const revokeRes = await api(mf, "/api/access/revoke", {

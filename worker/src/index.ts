@@ -7,6 +7,7 @@ import { validateMonth, validateCredits, validateBackup, RotaValidationError } f
 import type { MonthRecord, TeamMember } from "../../src/types";
 import { computeDayCoverage } from "../../src/engine/stats";
 import { getExtendedMonthDays } from "../../src/utils/dateUtils";
+import { weekendWriteConflict } from './weekendValidation';
 
 type AdminRole = "super_admin" | "admin" | "editor";
 
@@ -1043,6 +1044,8 @@ export default {
 				if ((existingCountRow?.cnt ?? 0) > 0 || (existingRosterRow?.cnt ?? 0) > 0) {
 					return jsonResponse(request, allowedOrigin, { ok: true, alreadyBootstrapped: true });
 				}
+				const bootstrapConflict = weekendWriteConflict(body.months as unknown as Record<string, MonthRecord>, {}, Object.keys(body.months ?? {}));
+				if (bootstrapConflict) throw new ClientError(`Weekend weekday-role rules conflict in ${bootstrapConflict}.`);
 
 				const stmts: D1PreparedStatement[] = [];
 				const nowIso = new Date().toISOString();
@@ -2171,7 +2174,10 @@ export default {
 				const month = rec as unknown as MonthRecord;
 				validateMonth(monthKey, month, members.results);
 				const history = Object.fromEntries(saved.results.map(r => [r.month_key, JSON.parse(r.payload) as MonthRecord]));
+				const savedHistory = { ...history };
 				history[monthKey] = month;
+				const weekendConflict = weekendWriteConflict(history, savedHistory, [monthKey]);
+				if (weekendConflict) throw new ClientError(`Weekend staff cannot work weekday mornings or more than two weekday roles in ${weekendConflict}.`);
 				validateCredits(members.results, history, monthKey);
 				const publishing = !!rec.isPublished && !existing?.is_published;
 				const publishedEdit = !!existing?.is_published;
@@ -2270,6 +2276,11 @@ export default {
 				if (!Array.isArray(body.roster) || !body.months) {
 					return errorResponse(request, allowedOrigin, "Invalid backup payload.", 400);
 				}
+				const oldRows = await env.DB.prepare('SELECT month_key, payload FROM rota_months WHERE team_id = ?')
+					.bind(teamId).all<{ month_key: string; payload: string }>();
+				const oldMonths = Object.fromEntries(oldRows.results.map(r => [r.month_key, JSON.parse(r.payload) as MonthRecord]));
+				const importConflict = weekendWriteConflict(body.months as unknown as Record<string, MonthRecord>, oldMonths, Object.keys(body.months));
+				if (importConflict) throw new ClientError(`Weekend staff cannot work weekday mornings or more than two weekday roles in ${importConflict}.`);
 				const nowIso = new Date().toISOString();
 				const stmts: D1PreparedStatement[] = [
 					env.DB.prepare("INSERT OR IGNORE INTO rota_month_versions (team_id, month_key, updated_at, saved_by, payload) SELECT team_id, month_key, updated_at, NULL, payload FROM rota_months WHERE team_id = ?").bind(teamId),
