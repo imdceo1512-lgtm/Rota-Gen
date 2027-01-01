@@ -117,12 +117,18 @@ export function validateMonth(key: string, r: MonthRecord, roster: TeamMember[])
 export interface CreditIssue { key: string; message: string }
 
 /** Find new credit deficits, including effects on later saved months. */
-export function findCreditIssues(roster: TeamMember[], months: Record<string, MonthRecord>, from = ''): CreditIssue[] {
+export function findCreditIssues(
+  roster: TeamMember[],
+  months: Record<string, MonthRecord>,
+  from = '',
+  skipAckForKey = ''
+): CreditIssue[] {
   const acknowledged = new Set(Object.values(months).flatMap(r => r.manualSaveOverride?.creditIssueKeys ?? []));
   const issues: CreditIssue[] = [];
   const add = (parts: unknown[], message: string) => {
     const key = JSON.stringify(parts);
-    if (!acknowledged.has(key)) issues.push({ key, message });
+    const ignoreAck = Boolean(skipAckForKey && parts[0] === skipAckForKey);
+    if (ignoreAck || !acknowledged.has(key)) issues.push({ key, message });
   };
   const balances = new Map<string, number>();
   for (const key of Object.keys(months).sort()) {

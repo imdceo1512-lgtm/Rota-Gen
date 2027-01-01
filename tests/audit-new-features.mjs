@@ -229,59 +229,78 @@ console.log('General Mid SLA and mandatory IML fallback cases passed', midChecks
 // anchor SLA with a continuous Mid for the full week so IML/IAL stay continuous without mid-week flips,
 // and prefer a Weekend Mid over a Weekend SME for mandatory IAL proposals.
 const contRoster = [
-  { id: 'c-v', name: 'Vinay', role: 'SME', location: 'Bangalore' },
-  { id: 'c-k', name: 'Kiran', role: 'SME', location: 'Bangalore' },
-  { id: 'c-h', name: 'Hari', role: 'Lead', location: 'Chennai' },
-  { id: 'c-a', name: 'Alisha', role: 'SME', location: 'Pune' },
-  { id: 'c-su', name: 'Sudhakar', role: 'SME', location: 'Bangalore' },
-  { id: 'c-n', name: 'Niveththa', role: 'SME', location: 'Chennai' },
-  { id: 'c-sa', name: 'Sandeep', role: 'SME', location: 'Chennai' },
-  { id: 'c-sr', name: 'Sriram', role: 'Junior', location: 'Chennai' },
-  { id: 'c-l', name: 'Lavanth', role: 'Junior', location: 'Chennai' },
-  { id: 'c-srk', name: 'Surekha', role: 'Junior', location: 'Bangalore' },
-  { id: 'c-vb', name: 'Vaibhav', role: 'Mid', location: 'Pune' },
-  { id: 'c-d', name: 'Dnyandip', role: 'Mid', location: 'Pune' },
+  { id: 'member-12', name: 'Member 12', role: 'SME', location: 'SiteB' },
+  { id: 'member-04', name: 'Member 04', role: 'SME', location: 'SiteB' },
+  { id: 'member-03', name: 'Member 03', role: 'Lead', location: 'SiteA' },
+  { id: 'member-01', name: 'Member 01', role: 'SME', location: 'SiteC' },
+  { id: 'member-09', name: 'Member 09', role: 'SME', location: 'SiteB' },
+  { id: 'member-06', name: 'Member 06', role: 'SME', location: 'SiteA' },
+  { id: 'member-07', name: 'Member 07', role: 'SME', location: 'SiteA' },
+  { id: 'member-08', name: 'Member 08', role: 'Junior', location: 'SiteA' },
+  { id: 'member-05', name: 'Member 05', role: 'Junior', location: 'SiteA' },
+  { id: 'member-10', name: 'Member 10', role: 'Junior', location: 'SiteB' },
+  { id: 'member-11', name: 'Member 11', role: 'Mid', location: 'SiteC' },
+  { id: 'member-02', name: 'Member 02', role: 'Mid', location: 'SiteC' },
 ];
 const contOut = api.generateRota({
   roster: contRoster,
   days: slaDays,
-  holidays: { Chennai: ['2027-01-01', '2027-01-15'], Pune: ['2027-01-15', '2027-01-26'], Bangalore: ['2027-01-15', '2027-01-26'] },
+  holidays: { SiteA: ['2027-01-01', '2027-01-15'], SiteC: ['2027-01-15', '2027-01-26'], SiteB: ['2027-01-15', '2027-01-26'] },
   leaveRequests: [
-    { id: 'cl-v', memberId: 'c-v', dates: ['2027-01-12', '2027-01-13', '2027-01-14'], type: 'Mixed (Auto)' },
-    { id: 'cl-a', memberId: 'c-a', dates: ['2027-01-12'], type: 'CL' },
-    { id: 'cl-su', memberId: 'c-su', dates: ['2027-01-11', '2027-01-12', '2027-01-13', '2027-01-14'], type: 'CL' },
-    { id: 'cl-sa1', memberId: 'c-sa', dates: ['2027-01-11', '2027-01-12'], type: 'CO' },
-    { id: 'cl-sa2', memberId: 'c-sa', dates: ['2027-01-13', '2027-01-14'], type: 'CL' },
-    { id: 'cl-sr', memberId: 'c-sr', dates: ['2027-01-14'], type: 'CL' },
-    { id: 'cl-l', memberId: 'c-l', dates: ['2027-01-12', '2027-01-13'], type: 'CL' },
-    { id: 'cl-srk', memberId: 'c-srk', dates: ['2027-01-13', '2027-01-14'], type: 'CO' },
-    ...['c-su', 'c-n', 'c-sa', 'c-sr', 'c-srk'].map((id, i) => ({
+    { id: 'absence-1', memberId: 'member-12', dates: ['2027-01-12', '2027-01-13', '2027-01-14'], type: 'Mixed (Auto)' },
+    { id: 'absence-2', memberId: 'member-01', dates: ['2027-01-12'], type: 'CL' },
+    { id: 'absence-3', memberId: 'member-09', dates: ['2027-01-11', '2027-01-12', '2027-01-13', '2027-01-14'], type: 'CL' },
+    { id: 'absence-4', memberId: 'member-07', dates: ['2027-01-11', '2027-01-12'], type: 'CO' },
+    { id: 'absence-5', memberId: 'member-07', dates: ['2027-01-13', '2027-01-14'], type: 'CL' },
+    { id: 'absence-6', memberId: 'member-08', dates: ['2027-01-14'], type: 'CL' },
+    { id: 'absence-7', memberId: 'member-05', dates: ['2027-01-12', '2027-01-13'], type: 'CL' },
+    { id: 'absence-8', memberId: 'member-10', dates: ['2027-01-13', '2027-01-14'], type: 'CO' },
+    ...['member-09', 'member-06', 'member-07', 'member-08', 'member-10'].map((id, i) => ({
       id: 'h15-' + i, memberId: id, dates: ['2027-01-15'], type: 'Holiday Off (H)',
     })),
   ],
   weekends: api.buildWeekendsForMonth(2027, 0),
   protectedEndBoundary: {
     cells: {
-      'c-k': { '2027-01-16': 'IM', '2027-01-17': 'IM' },
-      'c-a': { '2027-01-16': 'IA', '2027-01-17': 'IA' },
-      'c-vb': { '2027-01-16': 'Gen', '2027-01-17': 'Gen' },
-      'c-sr': { '2027-01-16': 'STANDBY', '2027-01-17': 'STANDBY' },
+      'member-04': { '2027-01-16': 'IM', '2027-01-17': 'IM' },
+      'member-01': { '2027-01-16': 'IA', '2027-01-17': 'IA' },
+      'member-11': { '2027-01-16': 'Gen', '2027-01-17': 'Gen' },
+      'member-08': { '2027-01-16': 'STANDBY', '2027-01-17': 'STANDBY' },
     },
     redeemed: {},
     holidayRefs: {},
   },
 });
 for (const d of ['2027-01-11', '2027-01-12', '2027-01-13', '2027-01-14', '2027-01-15']) {
-  assert.equal(contOut.grid['c-d'][d], 'SLA', 'Dnyandip continuous SLA on ' + d);
+  assert.equal(contOut.grid['member-02'][d], 'SLA', 'Member 02 continuous SLA on ' + d);
 }
 for (const d of ['2027-01-11', '2027-01-12', '2027-01-13']) {
-  assert.equal(contOut.grid['c-sr'][d], 'IML', 'Sriram continuous IML on ' + d);
+  assert.equal(contOut.grid['member-08'][d], 'IML', 'Member 08 continuous IML on ' + d);
 }
 for (const d of ['2027-01-11', '2027-01-12']) {
-  assert.equal(contOut.grid['c-srk'][d], 'IAL', 'Surekha continuous IAL on ' + d);
+  assert.equal(contOut.grid['member-10'][d], 'IAL', 'Member 10 continuous IAL on ' + d);
 }
 assert.equal(contOut.extremeOverrides.some(o => ['2027-01-11','2027-01-12','2027-01-13','2027-01-14','2027-01-15'].includes(o.dateIso) && o.role === 'IA'), false);
-assert.equal(contOut.extremeOverrides.some(o => o.dateIso === '2027-01-15' && o.role === 'IAL' && o.memberId === 'c-vb'), true, 'Weekend Mid preferred over Weekend SME for IAL on Jan 15');
+assert.equal(contOut.extremeOverrides.some(o => o.dateIso === '2027-01-15' && o.role === 'IAL' && o.memberId === 'member-11'), true, 'Weekend Mid preferred over Weekend SME for IAL on Jan 15');
 
+// A 60-person bulk edit should touch each selected row once and keep its input immutable.
+{
+  const grid=Object.fromEntries(Array.from({length:61},(_,i)=>['t'+i,{}]));
+  const cells=Object.keys(grid).slice(0,60).flatMap(memberId=>slaDays.map(day=>({memberId,dateIso:day.iso})));
+  const first=cells[0].dateIso;
+  const edit=api.editRotaCells(grid,{t0:{[first]:true}},{t0:{[first]:'2026-12-25'}},cells,'IA');
+  assert.equal(edit.count,cells.length);
+  assert.equal(edit.grid.t60,grid.t60);
+  assert.equal(edit.grid.t0[first],'IA');
+  assert.equal(edit.redeemed.t0[first],false);
+  assert.equal(edit.references.t0[first],undefined);
+  assert.deepEqual(grid.t0,{});
+  assert.equal(api.editRotaCells(edit.grid,edit.redeemed,edit.references,cells,'IA').count,0);
+  const single=api.editRotaCells(edit.grid,edit.redeemed,edit.references,[cells[0]],'H',true,'2026-12-25');
+  assert.equal(single.references.t0[first],'2026-12-25');
+  assert.equal(single.redeemed.t0[first],true);
+  assert.equal(single.grid.t1,edit.grid.t1);
+  console.log('Bulk change, immutability, holiday references and no-op checks passed',cells.length);
+}
 console.log('Version retention, rollover, scope, direct cell selection, full-month regeneration and scheduler rules passed.');
 await import('./audit-weekend-boundaries.mjs');

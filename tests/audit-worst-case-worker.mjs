@@ -60,7 +60,28 @@ try {
   const login=await request('auth/login','POST',{name:'Sandeep',pin:pass},false);
   assert.equal(login.status,200);
   token=login.body.token;
-  const initial=Array.from({length:5},(_,i)=>fixture(i+2));
+  const initial=Array.from({length:8},(_,i)=>fixture(i+2));
+  const [,,may,june,july,august,september,october]=initial;
+  function overlap(earlier,later,days){
+    for(const m of roster)for(let day=1;day<=days;day++){
+      const iso=later.monthKey+'-0'+day;
+      earlier.grid[m.id][iso]=later.grid[m.id][iso];
+    }
+  }
+  overlap(may,june,6);
+  overlap(june,july,4);
+  overlap(august,september,5);
+  overlap(september,october,3);
+  august.isPublished=false;
+  october.isPublished=false;
+  september.grid.m6['2027-09-01']='SL';
+  // An older shared week has different weekday holders on its two saved copies.
+  for(const day of ['2027-05-31','2027-06-01','2027-06-02','2027-06-03','2027-06-04']){
+    may.grid.m0[day]='CL';
+    may.grid.m2[day]='SLM';
+  }
+  // Keep all four required roles covered on the day used for the three-month race.
+  may.grid.m0['2027-06-01']='SLA';
   const seed=await request('bootstrap','POST',{roster,months:Object.fromEntries(initial.map(r=>[r.monthKey,r]))});
   assert.equal(seed.status,200);
   const date='2027-03-01';
@@ -188,6 +209,9 @@ try {
     assert.equal(marSave.status,200);
     assert.ok(marSave.body.syncedMonths?.['2027-04']?.updatedAt);
     const midAll=await state();
+    for(const {id} of roster.filter(m=>!['m4','m7'].includes(m.id))){
+      assert.deepEqual(midAll.months['2027-04'].grid[id],beforeAll.months['2027-04'].grid[id],id+' was not edited');
+    }
     assert.equal(midAll.months['2027-04'].grid.m7['2027-04-01'],'SL');
     assert.equal(midAll.months['2027-04'].grid.m4['2027-04-01'],'IA');
     assert.ok(midAll.auditLog.some(row=>row.monthKey==='2027-04'&&row.action.includes('Synced shared boundary')));
@@ -203,6 +227,92 @@ try {
     });
     assert.equal(aprRegen.status,200);
     return {syncedNext:true,regenInheritedConflictAllowed:true};
+  });
+  await check('Weekday SLA and IAL losses require an audited reason even at full headcount',async()=>{
+    for(const [id,day] of [['m2','2027-03-08'],['m3','2027-03-09']]){
+      const before=await snapshot(), r=structuredClone(before.record);
+      r.grid[id][day]='IA';
+      assert.equal((await put(r)).status,400);
+      assert.deepEqual(await snapshot(),before);
+      assert.equal((await put(r,{manualSaveReason:reason})).status,200);
+      const after=await snapshot();
+      assert.deepEqual(after.record.manualSaveOverride.coverageDates,[day]);
+      assert.equal(after.auditRows,before.auditRows+1);
+    }
+    return {reviewed:2};
+  });
+  await check('A draft syncs only the selected cell to the next published month',async()=>{
+    const before=await state(), draft=structuredClone(before.months['2027-08']);
+    const iso='2027-09-01';
+    draft.grid.m7[iso]='CL';
+    const response=await put(draft);
+    assert.equal(response.status,200);
+    const after=await state(false);
+    assert.equal(after.months['2027-08'],undefined);
+    const expected=structuredClone(before.months['2027-09'].grid);
+    expected.m7[iso]='CL';
+    assert.deepEqual(after.months['2027-09'].grid,expected);
+    assert.equal(expected.m6[iso],'SL');
+    return {selected:1,othersPreserved:true};
+  });
+  await check('A draft opening edit syncs back to a published month and rejects stale neighbor revisions',async()=>{
+    const before=await state(), draft=structuredClone(before.months['2027-10']);
+    const iso='2027-10-01', prior=before.months['2027-09'];
+    draft.grid.m7[iso]='CL';
+    const stale=await put(draft,{expectedAdjacent:{'2027-09':'older'}});
+    assert.equal(stale.status,409);
+    const unchanged=await state();
+    assert.deepEqual(unchanged.months,before.months);
+    assert.equal(unchanged.auditLog.length,before.auditLog.length);
+    const reply=await put(draft,{expectedAdjacent:{'2027-09':prior.updatedAt}});
+    assert.equal(reply.status,200);
+    const after=await state();
+    assert.equal(after.months['2027-10'].isPublished,false);
+    assert.equal(after.months['2027-09'].isPublished,true);
+    assert.equal(after.months['2027-09'].updatedAt,reply.body.syncedMonths['2027-09'].updatedAt);
+    assert.equal(after.auditLog.length,before.auditLog.length+2);
+    assert.equal((await state(false)).months['2027-09'].grid.m7[iso],'CL');
+    return {reverse:true,staleRejected:true};
+  });
+  await check('An automatic save cannot silently remove a published neighbor’s only SLM',async()=>{
+    const before=await state(), draft=structuredClone(before.months['2027-08']);
+    draft.grid.m0['2027-09-02']='SL';
+    const response=await put(draft,{audit:{category:'generate',action:'Regenerate synthetic draft'}});
+    assert.equal(response.status,400);
+    assert.match(response.body.error,/2027-09-02/);
+    assert.deepEqual((await state()).months,before.months);
+    return {protected:true};
+  });
+  await check('Weekend duty synced into an existing morning week is blocked even with approval',async()=>{
+    const before=await state(), r=structuredClone(before.months['2027-05']);
+    r.grid.m0['2027-06-05']='IM';
+    r.grid.m4['2027-06-05']='';
+    for(const extra of [{},{manualSaveReason:reason}]){
+      const reply=await put(r,extra);
+      assert.equal(reply.status,400);
+      assert.match(reply.body.error,/cannot work weekday mornings/);
+    }
+    const after=await state();
+    assert.deepEqual(after.months,before.months);
+    assert.equal(after.auditLog.length,before.auditLog.length);
+    return {blocked:2};
+  });
+  await check('A single save updates both neighbors and concurrent edits leave no partial changes',async()=>{
+    const before=await state(), source=before.months['2027-06'];
+    const replies=await Promise.all(['SL','CL'].map(code=>{
+      const r=structuredClone(source);
+      r.grid.m7['2027-06-01']=code;
+      r.grid.m7['2027-07-01']=code;
+      return put(r);
+    }));
+    assert.deepEqual(replies.map(r=>r.status).sort(),[200,409], JSON.stringify(replies.map(r=>r.body.error)));
+    const savedCode=replies[0].status===200?'SL':'CL';
+    const after=await state();
+    for(const [key,day] of [['2027-05','2027-06-01'],['2027-06','2027-06-01'],['2027-06','2027-07-01'],['2027-07','2027-07-01']]){
+      assert.equal(after.months[key].grid.m7[day],savedCode);
+    }
+    assert.equal(after.auditLog.length,before.auditLog.length+3);
+    return {commits:1,months:3,auditEntries:3};
   });
   const db=await worker.getD1Database('DB');
   assert.equal((await db.prepare('PRAGMA quick_check').first()).quick_check,'ok');

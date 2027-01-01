@@ -12,7 +12,7 @@ import {
   TeamMember,
   WeekendConfig,
 } from '../types';
-import { addDaysIso, formatShortDate, getWeekMondayIso } from '../utils/dateUtils';
+import { addDaysIso as shiftDate, formatShortDate, getWeekMondayIso } from '../utils/dateUtils';
 import { isActiveWorkingShift, isAfternoonShift, isHolidayForMember, isMorningShift } from './stats';
 import { canUseWeekendWeekdayRole, canWorkWeekend, weekdayRoleAssignments, type ProtectedBoundary } from './weekendWeekRules';
 
@@ -48,7 +48,6 @@ interface MemberCounter {
   holidayShifts: number;
   standbyDays: number;
   totalShifts: number;
-  lastStandbyWeekendId: string | null;
   lastWorkedWeekendSatIso: string | null;
   lastStandbySatIso: string | null;
 }
@@ -74,6 +73,18 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     afternoonHeadcount = 4,
   } = input;
 
+  // Fairness and recovery checks repeatedly ask for the same relative dates.
+  // Keep calculated dates only for this generation, independent of roster size.
+  const offsets = new Map<string, Map<number, string>>();
+  const addDaysIso = (iso: string, delta: number) => {
+    let dates = offsets.get(iso);
+    if (!dates) offsets.set(iso, dates = new Map());
+    const known = dates.get(delta);
+    if (known !== undefined) return known;
+    const result = shiftDate(iso, delta);
+    dates.set(delta, result);
+    return result;
+  };
   const morningHeadcount = Math.max(2, requestedMorningHeadcount);
   const dayByIso = new Map<string, DayInfo>();
   for (const d of days) dayByIso.set(d.iso, d);
@@ -124,7 +135,6 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       holidayShifts: prev?.holidayShifts ?? 0,
       standbyDays: prev?.standbyDays ?? 0,
       totalShifts: prev?.totalShifts ?? 0,
-      lastStandbyWeekendId: null,
       lastWorkedWeekendSatIso: prev?.lastWeekendSatIso ?? null,
       lastStandbySatIso: prev?.lastStandbySatIso ?? null,
     };
@@ -360,10 +370,10 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
 
   // Pre-compute members reserved for an upcoming weekend because of Mixed (Auto) leave right after it,
   // plus SMEs with 0 planned weekday/weekend leaves in that upcoming week (lookahead for heavy-leave weeks).
-  const sortedWeekendsPre = [...weekends].sort((a, b) => a.satDate.localeCompare(b.satDate));
+  const sortedWeekends = [...weekends].sort((a, b) => a.satDate.localeCompare(b.satDate));
   const reservedMixedBySat = new Map<string, Set<string>>();
   const strictRequestFreeSmesBySat = new Map<string, Set<string>>();
-  for (const wk of sortedWeekendsPre) {
+  for (const wk of sortedWeekends) {
     const set = new Set<string>();
     const smeFree = new Set<string>();
     for (const m of weekendRoster) {
@@ -408,27 +418,39 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       ? strictRequestFreeSmesBySat.get(nextWeekendSatIso)
       : undefined;
 
-    const isTier0WeekendEligible = (m: TeamMember) =>
-      getWeekdayOffCountInWeek(m.id, satIso) < 2 && isAvailableWedThuInWeek(m, satIso);
-
+    // Inputs are stable during a sort. Recalculate after each allocation, not
+    // for each comparison, so later weekends still see their updated shifts.
+    const factors = new Map(candidates.map(m => {
+      const off = getWeekdayOffCountInWeek(m.id, satIso);
+      return [m.id, {
+        off, full: Number(off < 2 && isAvailableWedThuInWeek(m, satIso)),
+        gap: weekendGapWeeks(counters[m.id].lastWorkedWeekendSatIso, satIso),
+        prevZero: Number(hadZeroActiveWorkInPrevWeek(m.id, satIso)),
+        priorStandby: Number(weekendGapWeeks(counters[m.id].lastStandbySatIso, satIso) === 0),
+        nextCO: Number(hasCORequestInNextWeek(m.id, sunIso)),
+        mixed: Number(reservedMixedBySat.get(satIso)?.has(m.id)),
+      }] as const;
+    }));
     return [...candidates].sort((a, b) => {
+      const rankA = factors.get(a.id)!;
+      const rankB = factors.get(b.id)!;
       // 1. Exclude/deprioritize anyone with >= 2 weekday offs OR unavailable on Wed/Thu (only fallback if short)
-      const aOk = isTier0WeekendEligible(a) ? 1 : 0;
-      const bOk = isTier0WeekendEligible(b) ? 1 : 0;
+      const aOk = rankA.full;
+      const bOk = rankB.full;
       if (aOk !== bOk) return bOk - aOk;
 
       // 2. Never assign continuous/consecutive weekends (across both current & prior month boundaries)
       const ca = counters[a.id];
       const cb = counters[b.id];
-      const gapA = weekendGapWeeks(ca.lastWorkedWeekendSatIso, satIso);
-      const gapB = weekendGapWeeks(cb.lastWorkedWeekendSatIso, satIso);
+      const gapA = rankA.gap;
+      const gapB = rankB.gap;
       const aNotConsec = !prevWeekendWorkerIds.has(a.id) && gapA >= 1 ? 1 : 0;
       const bNotConsec = !prevWeekendWorkerIds.has(b.id) && gapB >= 1 ? 1 : 0;
       if (aNotConsec !== bNotConsec) return bNotConsec - aNotConsec;
 
       // 3. Highest priority among eligible: members with Mixed (Auto) leave starting right after THIS weekend
-      const aMixed = hasMixedLeaveRightAfter(a.id, sunIso) ? 1 : 0;
-      const bMixed = hasMixedLeaveRightAfter(b.id, sunIso) ? 1 : 0;
+      const aMixed = rankA.mixed;
+      const bMixed = rankB.mixed;
       if (aMixed !== bMixed) return bMixed - aMixed;
 
       // 4. Avoid picking someone who is reserved for NEXT weekend (prevents back-to-back weekends & split Mon-Fri!)
@@ -439,8 +461,8 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       }
 
       // 5. Prioritize members requesting explicit Weekend CO in the week right after THIS weekend
-      const aCO = hasCORequestInNextWeek(a.id, sunIso) ? 1 : 0;
-      const bCO = hasCORequestInNextWeek(b.id, sunIso) ? 1 : 0;
+      const aCO = rankA.nextCO;
+      const bCO = rankB.nextCO;
       if (aCO !== bCO) return bCO - aCO;
 
       // 5b. If NEXT weekend has tight SME supply (<=3 request-free SMEs), avoid burning an SME needed for next week
@@ -466,15 +488,15 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       if (aGap2Plus !== bGap2Plus) return bGap2Plus - aGap2Plus;
 
       // 9. Avoid working a weekend right after STANDBY on the preceding weekend
-      const aWasStd = weekendGapWeeks(ca.lastStandbySatIso, satIso) === 0 ? 1 : 0;
-      const bWasStd = weekendGapWeeks(cb.lastStandbySatIso, satIso) === 0 ? 1 : 0;
+      const aWasStd = rankA.priorStandby;
+      const bWasStd = rankB.priorStandby;
       if (aWasStd !== bWasStd) return aWasStd - bWasStd;
 
       // 10. Avoid assigning weekend right after an all-off week when returning with another leave in this week
-      const aOff = getWeekdayOffCountInWeek(a.id, satIso);
-      const bOff = getWeekdayOffCountInWeek(b.id, satIso);
-      const aZeroStreak = hadZeroActiveWorkInPrevWeek(a.id, satIso) && aOff > 0 ? 1 : 0;
-      const bZeroStreak = hadZeroActiveWorkInPrevWeek(b.id, satIso) && bOff > 0 ? 1 : 0;
+      const aOff = rankA.off;
+      const bOff = rankB.off;
+      const aZeroStreak = rankA.prevZero && aOff > 0 ? 1 : 0;
+      const bZeroStreak = rankB.prevZero && bOff > 0 ? 1 : 0;
       if (aZeroStreak !== bZeroStreak) return aZeroStreak - bZeroStreak;
 
       // 11. Prefer longer rest since last weekend shift
@@ -507,8 +529,8 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       }
 
       // 14. Prefer members who worked active weekdays in previous week
-      const aPrevZero = hadZeroActiveWorkInPrevWeek(a.id, satIso) ? 1 : 0;
-      const bPrevZero = hadZeroActiveWorkInPrevWeek(b.id, satIso) ? 1 : 0;
+      const aPrevZero = rankA.prevZero ? 1 : 0;
+      const bPrevZero = rankB.prevZero ? 1 : 0;
       if (aPrevZero !== bPrevZero) return aPrevZero - bPrevZero;
 
       if (ca.holidayShifts !== cb.holidayShifts) return ca.holidayShifts - cb.holidayShifts;
@@ -526,7 +548,6 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
   const nextWeekCOPairByMemberWeek = new Map<string, string[]>();
   for (const m of roster) coDaysByMember.set(m.id, new Set());
 
-  const sortedWeekends = [...weekends].sort((a, b) => a.satDate.localeCompare(b.satDate));
   const weekendByWeekMon = new Map<string, WeekendConfig>();
   for (const wk of sortedWeekends) {
     weekendByWeekMon.set(wk.weekMonDate, wk);
@@ -935,7 +956,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         (!sunInMonth || !isOnRequestedLeave(m.id, wk.sunDate))
     );
 
-    // HARD DEFAULT RULE: Exclude DBAs who have ANY weekday off (CL/CO/FL/SL/H) in Mon–Fri of this week
+    // Weekday availability applies to active weekend duty only.
     const strictEligible = availWeekendStaff.filter(
       (m) => getWeekdayOffDetailsInWeek(m.id, wk.satDate).length === 0
     );
@@ -955,7 +976,6 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     const chosenIA: TeamMember[] = [];
     const chosenGen: TeamMember[] = [];
     const preservedSideCodes = new Map<string, { sat?: ShiftCode; sun?: ShiftCode }>();
-    const preservedStandbyMembers: TeamMember[] = [];
 
     // Seed any boundary-week weekend cells preserved from the previous month (e.g. Jan 2–3 from Dec 28–Jan 3)
     if (preservedBoundaryWeekendSats.has(wk.satDate)) {
@@ -963,7 +983,6 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         const satC = satInMonth ? grid[m.id]?.[wk.satDate] ?? '' : '';
         const sunC = sunInMonth ? grid[m.id]?.[wk.sunDate] ?? '' : '';
         if (satC === 'STANDBY' || sunC === 'STANDBY') {
-          preservedStandbyMembers.push(m);
           usedIds.add(m.id);
           continue;
         }
@@ -1303,130 +1322,6 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       }
     }
 
-    // STANDBY backup on Sat/Sun (strictly excludes weekday-off DBAs unless approved)
-    if (preservedStandbyMembers.length > 0) {
-      for (const sm of preservedStandbyMembers) {
-        if (satInMonth && (!boundaryLocked || grid[sm.id][wk.satDate] === 'STANDBY')) {
-          grid[sm.id][wk.satDate] = 'STANDBY';
-          counters[sm.id].standbyDays++;
-        }
-        if (sunInMonth && (!boundaryLocked || grid[sm.id][wk.sunDate] === 'STANDBY')) {
-          grid[sm.id][wk.sunDate] = 'STANDBY';
-          counters[sm.id].standbyDays++;
-        }
-        counters[sm.id].lastStandbyWeekendId = wk.id;
-        counters[sm.id].lastStandbySatIso = wk.satDate;
-      }
-    } else if (wk.enableStandby) {
-      const thuOfSameWeek = addDaysIso(wk.satDate, -2);
-      const nextWkndRes = nextWkndSatIso ? reservedMixedBySat.get(nextWkndSatIso) : undefined;
-      const standbyPool = strictEligible
-        .filter((m) => !activeIds.has(m.id))
-        .sort((a, b) => {
-          const ca = counters[a.id];
-          const cb = counters[b.id];
-          const aConsecStd =
-            ca.lastStandbyWeekendId === sortedWeekends[wi - 1]?.id ||
-            weekendGapWeeks(ca.lastStandbySatIso, wk.satDate) === 0
-              ? 1
-              : 0;
-          const bConsecStd =
-            cb.lastStandbyWeekendId === sortedWeekends[wi - 1]?.id ||
-            weekendGapWeeks(cb.lastStandbySatIso, wk.satDate) === 0
-              ? 1
-              : 0;
-          if (aConsecStd !== bConsecStd) return aConsecStd - bConsecStd;
-
-          const aWorkedPrev =
-            prevWeekendWorkerIds.has(a.id) ||
-            weekendGapWeeks(ca.lastWorkedWeekendSatIso, wk.satDate) === 0
-              ? 1
-              : 0;
-          const bWorkedPrev =
-            prevWeekendWorkerIds.has(b.id) ||
-            weekendGapWeeks(cb.lastWorkedWeekendSatIso, wk.satDate) === 0
-              ? 1
-              : 0;
-          if (aWorkedPrev !== bWorkedPrev) return aWorkedPrev - bWorkedPrev;
-
-          if (nextWkndRes) {
-            const aResNext = nextWkndRes.has(a.id) ? 1 : 0;
-            const bResNext = nextWkndRes.has(b.id) ? 1 : 0;
-            if (aResNext !== bResNext) return aResNext - bResNext;
-          }
-
-          const aHol =
-            (isHolidayForMember(wk.satDate, a, holidays) ? 1 : 0) +
-            (isHolidayForMember(wk.sunDate, a, holidays) ? 1 : 0) +
-            (isHolidayForMember(thuOfSameWeek, a, holidays) ? 1 : 0);
-          const bHol =
-            (isHolidayForMember(wk.satDate, b, holidays) ? 1 : 0) +
-            (isHolidayForMember(wk.sunDate, b, holidays) ? 1 : 0) +
-            (isHolidayForMember(thuOfSameWeek, b, holidays) ? 1 : 0);
-          if (aHol !== bHol) return aHol - bHol;
-
-          if (ca.standbyDays !== cb.standbyDays) return ca.standbyDays - cb.standbyDays;
-
-          const aDutyGap = Math.min(
-            weekendGapWeeks(ca.lastWorkedWeekendSatIso, wk.satDate),
-            weekendGapWeeks(ca.lastStandbySatIso, wk.satDate)
-          );
-          const bDutyGap = Math.min(
-            weekendGapWeeks(cb.lastWorkedWeekendSatIso, wk.satDate),
-            weekendGapWeeks(cb.lastStandbySatIso, wk.satDate)
-          );
-          if (aDutyGap !== bDutyGap) return bDutyGap - aDutyGap;
-
-          if (ca.weekendBlocks !== cb.weekendBlocks) return ca.weekendBlocks - cb.weekendBlocks;
-          const ra = a.role === 'SME' ? 0 : a.role === 'Mid' ? 1 : 2;
-          const rb = b.role === 'SME' ? 0 : b.role === 'Mid' ? 1 : 2;
-          if (ra !== rb) return ra - rb;
-          if (ca.totalShifts !== cb.totalShifts) return ca.totalShifts - cb.totalShifts;
-          return a.name.localeCompare(b.name);
-        });
-
-      const standbyPick = standbyPool[0];
-      if (standbyPick) {
-        if (satInMonth) {
-          grid[standbyPick.id][wk.satDate] = 'STANDBY';
-          counters[standbyPick.id].standbyDays++;
-        }
-        if (sunInMonth) {
-          grid[standbyPick.id][wk.sunDate] = 'STANDBY';
-          counters[standbyPick.id].standbyDays++;
-        }
-        counters[standbyPick.id].lastStandbyWeekendId = wk.id;
-        counters[standbyPick.id].lastStandbySatIso = wk.satDate;
-      } else {
-        const stdFallback = weekdayOffPool.find(
-          (m) => !activeIds.has(m.id) && !proposedWeekendIds.has(m.id)
-        );
-        if (stdFallback) {
-          const offDetails = getWeekdayOffDetailsInWeek(stdFallback.id, wk.satDate).join(', ');
-          extremeOverrides.push({
-            id: `eo-wknd-${wk.satDate}-STANDBY-${stdFallback.id}`,
-            kind: 'weekend-standby',
-            dateIso: wk.satDate,
-            satDate: wk.satDate,
-            sunDate: wk.sunDate,
-            dateLabel: wk.label,
-            role: 'STANDBY',
-            memberId: stdFallback.id,
-            memberName: stdFallback.name,
-            memberLocation: stdFallback.location,
-            memberRole: stdFallback.role,
-            weekdayOffDetails: offDetails,
-            reason: `${wk.label}: No 5-day-available DBA free for STANDBY without using someone who has a weekday off (${offDetails}).`,
-          });
-        }
-        warnings.push({
-          dateIso: wk.satDate,
-          message: `${wk.label}: No 5-day-available DBA free for STANDBY.`,
-          severity: 'warning',
-        });
-      }
-    }
-
     // Mark Mon–Fri of THIS same week as 'Weekend' for active weekend DBAs.
     // Weekend DBAs do NOT get holidays ('H') by default on weekdays during their weekend week.
     for (let offset = 0; offset < 5; offset++) {
@@ -1708,7 +1603,10 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       return run;
     };
 
+    const priorSides = new Map<string, 'IM' | 'IA' | null>();
     const priorWeekShiftSide = (memberId: string): 'IM' | 'IA' | null => {
+      const cached = priorSides.get(memberId);
+      if (cached !== undefined) return cached;
       let lastSide: 'IM' | 'IA' | null = null;
       for (let offset = 0; offset < 5; offset++) {
         const wdIso = addDaysIso(day.weekMonIso, offset);
@@ -1717,6 +1615,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         if (isMorningShift(code)) lastSide = 'IM';
         else if (isAfternoonShift(code)) lastSide = 'IA';
       }
+      priorSides.set(memberId, lastSide);
       return lastSide;
     };
 
@@ -2200,15 +2099,11 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       imAssigned.push(picked);
     }
 
-    // Put remaining non-holiday workers on Afternoon shift (IA)
-    const remainingNonHol = nonHolidayAvailable.filter((m) => !assignedIds.has(m.id));
-    while (remainingNonHol.some((m) => !assignedIds.has(m.id))) {
-      const picked = pickWithHolidayPriority(
-        (m) => !isHolidayForMember(day.iso, m, holidays),
-        'IA'
-      );
-      if (!picked) break;
-      iaAssigned.push(picked);
+    // All remaining non-holiday staff take IA. Their order does not change
+    // until the day is finalized, so rank the pool once for the whole group.
+    for (const member of sortForShift(nonHolidayAvailable, 'IA')) {
+      assignedIds.add(member.id);
+      iaAssigned.push(member);
     }
 
     // 3f. Pull from holiday-city staff only if IM < morningHeadcount or IA < afternoonHeadcount
@@ -2493,6 +2388,68 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         currentRedeemed++;
       }
     }
+  }
+
+  // Choose standby after weekday shifts and holiday adjustments are final.
+  // Standby is a backup, so weekday absences and mornings never disqualify it.
+  for (const wk of sortedWeekends) {
+    const dates = [wk.satDate, wk.sunDate].filter(iso => dayIsoSet.has(iso));
+    if (!dates.length) continue;
+    const locked = preservedBoundaryWeekendSats.has(wk.satDate);
+    const assign = (id: string, assigned: string[]) => {
+      for (const iso of assigned) grid[id][iso] = 'STANDBY';
+      counters[id].standbyDays += assigned.length;
+      counters[id].lastStandbySatIso = wk.satDate;
+    };
+    if (locked) {
+      for (const m of weekendRoster) {
+        const preserved = dates.filter(iso => grid[m.id][iso] === 'STANDBY');
+        if (preserved.length) assign(m.id, preserved);
+      }
+      continue;
+    }
+    if (!wk.enableStandby) continue;
+
+    const active = weekendWorkersByWeekMon.get(wk.weekMonDate);
+    const proposed = pendingWeekendWorkersByWeekMon.get(wk.weekMonDate);
+    const prior = weekendWorkersByWeekMon.get(addDaysIso(wk.weekMonDate, -7));
+    const next = weekendWorkersByWeekMon.get(addDaysIso(wk.weekMonDate, 7));
+    const nextReserved = reservedMixedBySat.get(addDaysIso(wk.satDate, 7));
+    const lastTwo = [addDaysIso(wk.satDate, -2), addDaysIso(wk.satDate, -1)];
+    const pool = weekendRoster
+      .filter(({ id }) => !active?.has(id) && !proposed?.has(id) &&
+        dates.every(iso => grid[id][iso] === '' && !isOnRequestedLeave(id, iso)))
+      .map(m => {
+        const id = m.id, c = counters[id];
+        const afternoons = lastTwo.filter(iso => isAfternoonShift(
+          grid[id][iso] ?? carryOver?.[id]?.prevBoundaryWeekdayRoles?.[iso] ?? ''
+        )).length;
+        const gap = weekendGapWeeks(c.lastStandbySatIso, wk.satDate);
+        const afterDuty = prior?.has(id) || weekendGapWeeks(carryOver?.[id]?.lastWeekendSatIso ?? null, wk.satDate) === 0;
+        return {
+          m, afternoons, gap, repeated: Number(gap === 0), afterDuty: Number(afterDuty),
+          beforeDuty: Number(next?.has(id) || nextReserved?.has(id)),
+          holidays: dates.filter(iso => isHolidayForMember(iso, m, holidays)).length,
+        };
+      });
+    pool.sort((a, b) =>
+      a.repeated - b.repeated ||
+      b.afternoons - a.afternoons ||
+      a.afterDuty - b.afterDuty ||
+      a.beforeDuty - b.beforeDuty ||
+      a.holidays - b.holidays ||
+      counters[a.m.id].standbyDays - counters[b.m.id].standbyDays ||
+      b.gap - a.gap ||
+      counters[a.m.id].weekendBlocks - counters[b.m.id].weekendBlocks ||
+      counters[a.m.id].totalShifts - counters[b.m.id].totalShifts ||
+      a.m.name.localeCompare(b.m.name) || a.m.id.localeCompare(b.m.id)
+    );
+    if (pool.length) assign(pool[0].m.id, dates);
+    else warnings.push({
+      dateIso: wk.satDate,
+      message: `${wk.label}: No eligible DBA is free for weekend STANDBY.`,
+      severity: 'warning',
+    });
   }
 
   // -------------------------------------------------------

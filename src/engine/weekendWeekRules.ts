@@ -157,8 +157,8 @@ export function changedWeekendViolations(
       )
     );
   };
-  return weekendWeekViolations(record.grid, extended, carry).filter(({ memberId, weekMon }) => {
-    if (matchesSavedPreviousBoundary(memberId, weekMon)) return false;
+  return weekendWeekViolations(record.grid, extended, carry).filter(({ memberId, weekMon, hasMorning }) => {
+    if (!hasMorning && matchesSavedPreviousBoundary(memberId, weekMon)) return false;
     return (
       !savedRecord || !oldIssues.has(`${memberId}|${weekMon}`) ||
       JSON.stringify(carry[memberId] ?? {}) !== JSON.stringify(oldCarry[memberId] ?? {}) ||
@@ -200,4 +200,30 @@ export function isPreservedBoundaryWeekConflict(
     }
   }
   return false;
+}
+
+export function adjacentMonth(key: string, offset: number): string {
+  const [year, month] = key.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1 + offset, 1)).toISOString().slice(0, 7);
+}
+
+export interface WeekendWriteViolation extends WeekendViolation {
+  monthKey: string;
+}
+
+/** List changed months and successor boundary-week weekend conflicts. */
+export function weekendWriteConflicts(
+  proposed: Record<string, MonthRecord>, saved: Record<string, MonthRecord>, changedKeys: string[]
+): WeekendWriteViolation[] {
+  const found: WeekendWriteViolation[] = [];
+  const keys = new Set(changedKeys.flatMap(key => [key, adjacentMonth(key, 1)]));
+  for (const key of keys) {
+    const record = proposed[key];
+    if (!record?.hasGenerated) continue;
+    const prev = adjacentMonth(key, -1);
+    for (const v of changedWeekendViolations(record, proposed[prev], saved[key], saved[prev] ?? null)) {
+      found.push({ monthKey: key, ...v });
+    }
+  }
+  return found;
 }

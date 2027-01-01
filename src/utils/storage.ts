@@ -1,5 +1,5 @@
 import { DEFAULT_TEAM_CONFIG, DEFAULT_TEAM_ID, SEED_ROSTER } from '../constants';
-import {
+import type {
   AccessConfig,
   AdminUser,
   AuditEntry,

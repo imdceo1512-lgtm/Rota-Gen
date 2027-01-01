@@ -584,7 +584,7 @@ async function browserRun(label, exe) {
       await click('Grid');
       await click('Select multiple cells');
       if(await page.eval("document.body.innerText.includes('Weekday shortcut') || document.body.innerText.includes('Bulk weekday shift edit')"))throw Error('Obsolete weekday shortcut is visible');
-      const gridCells=await page.eval(`(()=>{const cells=[...document.querySelectorAll('td[data-rota-member]')];return [cells[5],cells[6]].map(e=>{e.click();return {memberId:e.dataset.rotaMember,dateIso:e.dataset.rotaDate}})})()`);
+      const gridCells=await page.eval(`(()=>{const first=document.querySelector('td.cursor-pointer');const cells=[...document.querySelectorAll('td[data-rota-member]')].filter(e=>{if(e===first||e.dataset.rotaDate===${JSON.stringify(key+'-11')})return false;const d=new Date(e.dataset.rotaDate).getUTCDay();const txt=e.innerText.trim();return d!==0&&d!==6&&txt!=='CO'&&txt!=='Weekend';});return [cells[0],cells[1]].map(e=>{e.click();return {memberId:e.dataset.rotaMember,dateIso:e.dataset.rotaDate}})})()`);
       if(gridCells.length!==2)throw Error('Grid selection missing');
       await sleep(250);
       const pressed=await page.eval("document.querySelectorAll('td[data-rota-member][aria-pressed=true]').length");
@@ -649,9 +649,29 @@ async function browserRun(label, exe) {
         throw Error('Some changed dates or Morning warnings are inaccessible');
       return {dates:dates.length,scrolled:warnings.scrolled,cancelPreserved:true};
     });
+    await check(label+' missing SLA and IAL require review without reducing headcount',async()=>{
+      const before=await readMonth();
+      for(const role of ['SLA','IAL']){
+        await click('Manual Edit'); await click('Grid'); await click('Select multiple cells');
+        const picked=await page.eval(`(()=>{
+          const cell=[...document.querySelectorAll('td[data-rota-member]')].find(e=>
+            e.innerText.trim()===${JSON.stringify(role)} && ![0,6].includes(new Date(e.dataset.rotaDate).getUTCDay()));
+          if(!cell)return null;
+          cell.click(); return cell.dataset.rotaDate;
+        })()`);
+        if(!picked)throw Error('Missing '+role+' fixture');
+        await setFormValue('select[aria-label="Bulk shift code"]','IA');
+        await click('Apply to selected cells'); await click('Exit selection'); await click('Save Changes');
+        const dialog=await page.eval("document.querySelector('#manual-save-reason')?.closest('[role=dialog]')?.innerText");
+        if(!dialog?.includes('missing '+role)||!dialog.includes(picked))throw Error('Missing dated '+role+' review');
+        await click('Review edits'); await click('Cancel');
+      }
+      if((await readMonth()).updatedAt!==before.updatedAt)throw Error('Review wrote to the rota');
+      return {reviewed:['SLA','IAL'],cancelPreserved:true};
+    });
     await check(label+' critical manual edit requires an audited reason',async()=>{
       await click('Manual Edit'); await click('Grid');
-      const selected=await page.eval("(()=>{const e=[...document.querySelectorAll('td.cursor-pointer')].find(e=>e.innerText.trim()==='SLM');if(!e)return false;e.click();return true})()");
+      const selected=await page.eval(`(()=>{const e=[...document.querySelectorAll('td.cursor-pointer')].find(e=>e.innerText.trim()==='SLM'&&e.dataset.rotaDate!==${JSON.stringify(key+'-11')});if(!e)return false;e.click();return true})()`);
       if(!selected)throw Error('No SLM cell available for test');
       await sleep(300);
       await page.eval("document.querySelector('button[title=\"Sick Leave\"]').click()");

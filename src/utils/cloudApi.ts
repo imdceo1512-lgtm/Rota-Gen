@@ -75,17 +75,34 @@ async function apiRequest<T>(
       headers['Authorization'] = `Bearer ${token}`;
     }
   }
-  const res = await fetch(`${CLOUD_API_BASE}${path}`, {
-    method: opts?.method ?? 'GET',
-    headers,
-    body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
-
+  // Bound both the connection and the response body so a stalled request cannot
+  // indefinitely block the save queue. A timed-out write is never replayed here.
+  const controller = new AbortController();
+  const readOnly = !opts?.method || opts.method === 'GET';
+  const timer = setTimeout(() => controller.abort(), readOnly ? 20_000 : 45_000);
+  let res: Response;
   let payload: unknown = null;
   try {
-    payload = await res.json();
-  } catch {
-    payload = null;
+    res = await fetch(`${CLOUD_API_BASE}${path}`, {
+      method: opts?.method ?? 'GET',
+      headers,
+      body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: controller.signal,
+    });
+    if (res.status !== 204) {
+      try {
+        payload = await res.json();
+      } catch (error) {
+        if (controller.signal.aborted || res.ok) throw error;
+      }
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) throw error;
+    throw new Error(readOnly
+      ? 'The server took too long to respond. Check your connection and sync again.'
+      : 'The server has not confirmed this change. Check the saved rota before retrying.');
+  } finally {
+    clearTimeout(timer);
   }
 
   if (!res.ok) {
@@ -227,11 +244,12 @@ export async function cloudSaveMonth(
   teamId?: string,
   expectedUpdatedAt?: string,
   acknowledgeCoverage = false,
-  manualSaveReason?: string
+  manualSaveReason?: string,
+  expectedAdjacent?: Record<string, string | null>
 ): Promise<{ ok: boolean; updatedAt: string; syncedMonths?: Record<string, { updatedAt: string }> }> {
   return apiRequest<{ ok: boolean; updatedAt: string; syncedMonths?: Record<string, { updatedAt: string }> }>(`/api/months/${encodeURIComponent(monthKey)}${teamQuery(teamId)}`, {
     method: 'PUT',
-    body: { teamId, record, audit, expectedUpdatedAt, acknowledgeCoverage, manualSaveReason },
+    body: { teamId, record, audit, expectedUpdatedAt, acknowledgeCoverage, manualSaveReason, expectedAdjacent },
   });
 }
 

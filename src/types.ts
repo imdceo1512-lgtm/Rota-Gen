@@ -152,6 +152,7 @@ export type FlagCategory =
   | 'rare_role'
   | 'weekend_weekday_work'
   | 'weekend_weekday_off'
+  | 'co_credit'
   | 'schedule_exception';
 
 export interface FlagSummaryItem {

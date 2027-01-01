@@ -9,17 +9,17 @@ Real-time React + TypeScript + Tailwind CSS shift scheduling dashboard for multi
   - Enforces mandatory `SME` presence on every shift (`IM` & `IA`, weekdays & weekends).
   - Continuous weekly `SLM` (`SME` only), `IML` / `IAL` (`Mid` / `Junior` / `Sub Junior` prioritizing consecutive unbroken days and same-week shift consistency), and `SLA` (`SME`, or `Mid` when no non-weekend `SME` is free, under `SME` guidance, or anchoring a week ahead of a mid-week `SME` gap). Plain `IA` is non-mandatory (least preference) and bargains down to `0` under heavy leaves without pulling Weekend DBAs into plain `IA`; weekend `IAL` exceptions prefer `Mid`/`Junior` before `SME`.
   - Bidirectional shared month-boundary sync (`worker/` + UI preview/pull) keeps split-week boundary dates (`Mon–Sun`) aligned across adjacent months while preserving inherited boundary notices across Draft regeneration.
-  - Supports `Lead` and `New Joinee` (`IA`-only weekdays, excluded from workable coverage & weekends) and `Sub Junior` (weekday shifts & Alerts, excluded from weekends & `STANDBY`).
-  - Default **3-person** weekends (`IM`, `IA`, `Gen` + `STANDBY`) and **4-person** weekends (`IM`, `IML`, `IA`, `IAL`), staggered next-week `CO`, multi-month weekend spacing, and Extreme No-Go override confirmation modal (never Thursdays or Morning roles).
+  - Supports `Lead` (automatic weekday `IA` only; manual case-by-case assignments to shift roles are counted cleanly and logged as Lead overrides rather than missing-role errors), `New Joinee` (`IA`-only weekdays, excluded from workable coverage & weekends), and `Sub Junior` (weekday shifts & Alerts, excluded from weekends & `STANDBY`).
+  - Default **3-person** weekends (`IM`, `IA`, `Gen` + `STANDBY` preferring Thu/Fri Afternoon DBAs while allowing weekday leave/morning shifts) and **4-person** weekends (`IM`, `IML`, `IA`, `IAL`), staggered next-week `CO`, multi-month weekend spacing, and Extreme No-Go override confirmation modal (never Thursdays or Morning roles).
 - **Holidays, Mixed Leave & Pending CO:**
   - Per-city & All-Cities holiday pickers, `CL` / `FL` / `SL` / `CO` / `Redeem Pending CO` / `Mixed (Auto: H -> PCO -> CL)` / `Holiday Off (H)` requests, plus request editing.
-  - Auto-compensatory `H` off placement in next week or the same month (avoiding Thursdays & preserving minimum headcounts) tagged with the worked holiday date, or credited to cumulative `Pending CO` across months.
+  - Auto-compensatory `H` off placement in next week or the same month (avoiding Thursdays & preserving minimum headcounts) tagged with the worked holiday date, or credited to cumulative `Pending CO` across months. Unbacked `CO` assignments (lacking an earned weekend comp-off or available `Pending CO`) trigger Flag Summary & cell picker warnings and are blocked when generating or publishing a rota.
 - **Publish-Only Viewer Mode, Admin Approvals & Post-Publish Audit Log:**
   - **Team View (Read-Only):** Opens on the current calendar month, showing **published rotas only** (`Pending CO`, `Holidays`, `CL/FL/SL List`, `Rota Rules`) — draft schedules stay hidden until published.
   - **Sandeep (Primary Admin):** Manages team members, generating/publishing rotas, approving or rejecting incoming **Request Edit Access** submissions, revoking access, and resetting Editor passwords.
   - **Approved Editors:** Can edit/publish rotas once approved by Sandeep and change their own login password.
   - **Audit Log:** Records who **First Published**, who **Last Published**, and every post-publish edit (`Manual Edit`, `Return to draft`, approvals) in `History & Audit`.
-- **Cross-Device Sync & Exports:** Live shared state via Cloudflare Workers + D1 (`worker/`), offline `localStorage` fallback cache, multi-sheet `.xlsx` export, `.csv` export, and `.json` backup/restore.
+- **Cross-Device Sync & Exports:** Live shared state via Cloudflare Workers + D1 (`worker/`) with bounded request timeouts and responsive manual Sync recovery, offline `localStorage` fallback cache, row-scoped grid edits, multi-sheet `.xlsx` export, `.csv` export, and `.json` backup/restore.
 
 See [Local setup and production deployment](./SETUP_AND_DEPLOYMENT.md) for the full runbook.
 

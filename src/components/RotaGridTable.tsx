@@ -10,16 +10,19 @@ import {
   getShiftStyle,
 } from '../constants';
 import {
+  CarryOverMap,
   DayCoverage,
   DayInfo,
   HolidayMap,
   MemberStats,
   RotaGrid,
+  RotaMetadata,
   ShiftCode,
   TeamMember,
 } from '../types';
+import { computeDisplayPendingCO, getMemberCOStatusForDate, type UnbackedCOCell } from '../engine/stats';
 import { formatShortDate, getTodayLocalIso } from '../utils/dateUtils';
-import { rotaCellKey, type RotaCellAddress } from '../utils/rotaCellSelection';
+import type { RotaCellAddress } from '../utils/rotaCellSelection';
 
 interface RotaGridTableProps {
   locations?: string[];
@@ -31,6 +34,11 @@ interface RotaGridTableProps {
   coverage: DayCoverage[];
   redeemedCOCells?: Record<string, Record<string, boolean>>;
   holidayRefCells?: Record<string, Record<string, string>>;
+  metadata?: RotaMetadata | null;
+  carryOver?: CarryOverMap | null;
+  previousMonthGrid?: RotaGrid | null;
+  previousMonthRedeemed?: Record<string, Record<string, boolean>> | null;
+  unbackedCOCells?: UnbackedCOCell[];
   onCellChange: (
     memberId: string,
     dateIso: string,
@@ -53,6 +61,124 @@ interface ActiveEditor {
   dateLabel: string;
 }
 
+// Pass only this member's values so toggling a cell does not rebuild the entire month.
+const MemberDates = React.memo(function MemberDates({
+  member, days, row, holidays, holidayRefs, redeemed, selectedDates, editingDate, activeLocations,
+  readOnly, selectionMode, onSelectCell, onLockedCellClick, setCustomHolRef, setRedeemHolPCO, setActiveEditor,
+}: Pick<RotaGridTableProps, 'days' | 'holidays' | 'readOnly' | 'selectionMode' | 'onSelectCell' | 'onLockedCellClick'> & {
+  member: TeamMember;
+  row?: RotaGrid[string];
+  holidayRefs?: Record<string, string>;
+  redeemed?: Record<string, boolean>;
+  selectedDates?: string;
+  editingDate?: string;
+  activeLocations: string[];
+  setCustomHolRef: (value: string) => void;
+  setRedeemHolPCO: (value: boolean) => void;
+  setActiveEditor: (editor: ActiveEditor) => void;
+}) {
+  return <>
+    {days.map((day) => {
+      const code = row?.[day.iso] ?? '';
+      const st = getShiftStyle(code, day.isWeekend);
+      const isMemberHoliday = holidays[member.location]?.includes(day.iso);
+      const holRefIso =
+        code === 'H' ? holidayRefs?.[day.iso] : undefined;
+      const hasAltHolidayRef = Boolean(holRefIso && holRefIso !== day.iso);
+      const isRedeemedPCO =
+        code === 'CO' && Boolean(redeemed?.[day.iso]);
+      const cellSelected = selectedDates?.includes(day.iso) ?? false;
+      const isEditing = editingDate === day.iso;
+
+      return (
+        <td
+          key={day.iso}
+          data-rota-member={!readOnly ? member.id : undefined}
+          data-rota-date={!readOnly ? day.iso : undefined}
+          role={selectionMode && !readOnly ? 'button' : undefined}
+          tabIndex={selectionMode && !readOnly ? 0 : undefined}
+          aria-pressed={selectionMode && !readOnly ? cellSelected : undefined}
+          aria-label={selectionMode && !readOnly ? `${member.name}, ${day.iso}, ${code || 'Blank'}` : undefined}
+          onKeyDown={event => {
+            if (selectionMode && !readOnly && (event.key === 'Enter' || event.key === ' ')) {
+              event.preventDefault(); onSelectCell?.(member.id, day.iso);
+            }
+          }}
+          onClick={() => {
+            if (readOnly) {
+              onLockedCellClick?.();
+              return;
+            }
+            if (selectionMode) { onSelectCell?.(member.id, day.iso); return; }
+            setCustomHolRef(
+              holidayRefs?.[day.iso] ?? ''
+            );
+            setRedeemHolPCO(
+              code === 'H' && holidayRefs?.[day.iso]
+                ? Boolean(redeemed?.[day.iso])
+                : true
+            );
+            setActiveEditor({
+              memberId: member.id,
+              dateIso: day.iso,
+              memberName: member.name,
+              dateLabel: `${day.dowLabel} ${day.shortLabel}`,
+            });
+          }}
+          title={`${member.name} (${member.location}, ${member.role}) · ${day.dowLabel} ${day.shortLabel}${
+            isMemberHoliday ? ' · City Holiday' : ''
+          }${
+            hasAltHolidayRef && holRefIso
+              ? ` · Holiday off in lieu of ${formatShortDate(holRefIso)}`
+              : isRedeemedPCO
+              ? ' · Comp Off (Redeeming Pending CO)'
+              : code
+              ? ` · ${st.description}`
+              : ' · Blank / Off'
+          }${readOnly ? '' : ' — click to edit'}`}
+          className={`relative border-r border-slate-200 px-0.5 py-1 text-center text-[11px] transition select-none ${
+            readOnly ? '' : 'cursor-pointer hover:brightness-95'
+          } ${
+            code
+              ? st.cellClass
+              : day.isWeekend
+              ? 'bg-blue-50/90 text-slate-300'
+              : 'bg-white text-slate-300'
+          } ${cellSelected && selectionMode ? 'ring-2 ring-inset ring-emerald-500 z-10' : ''} ${isEditing ? 'ring-2 ring-inset ring-slate-900 z-10' : ''}`}
+        >
+          <div className="flex min-h-[38px] sm:min-h-[26px] items-center justify-center relative">
+            {hasAltHolidayRef && holRefIso ? (
+              <div className="flex flex-col items-center justify-center leading-none">
+                <span>H</span>
+                <span className="text-[8px] font-medium text-purple-100">
+                  {formatShortDate(holRefIso)}
+                </span>
+              </div>
+            ) : (
+              <span>{code || ''}</span>
+            )}
+            {cellSelected && selectionMode && <CheckCircle2 aria-hidden="true" className="absolute right-0 top-0 h-3 w-3 text-emerald-600 bg-white rounded-full" />}
+            {isRedeemedPCO && (
+              <span
+                className="ml-0.5 text-[9px] font-bold text-rose-900"
+                title="Redeeming Pending CO"
+              >
+                •
+              </span>
+            )}
+            {isMemberHoliday && (
+              <span
+                className={`absolute -top-0.5 right-0 h-1.5 w-1.5 rounded-full ${getLocationDotClass(member.location, activeLocations)}`}
+                title={`${member.location} holiday`}
+              />
+            )}
+          </div>
+        </td>
+      );
+    })}
+  </>;
+});
+
 export const RotaGridTable: React.FC<RotaGridTableProps> = ({
   locations,
   roster,
@@ -63,6 +189,11 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
   coverage,
   redeemedCOCells,
   holidayRefCells,
+  metadata,
+  carryOver,
+  previousMonthGrid,
+  previousMonthRedeemed,
+  unbackedCOCells,
   onCellChange,
   readOnly = false,
   selectionMode = false,
@@ -109,8 +240,25 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
     return () => window.clearTimeout(timer);
   }, [monthSig]);
 
-  const statsById = new Map(stats.map((s) => [s.memberId, s]));
-  const coverageByIso = new Map(coverage.map((c) => [c.iso, c]));
+  const selectionByMember = React.useMemo(() => {
+    // ISO dates have a fixed width. Identical date strings compare equal across selections.
+    const selected = new Map<string, string>();
+    for (const { memberId, dateIso } of selectedCells?.values() ?? []) {
+      selected.set(memberId, (selected.get(memberId) ?? '') + '|' + dateIso);
+    }
+    return selected;
+  }, [selectedCells]);
+  const statsById = React.useMemo(() => new Map(stats.map(s => [s.memberId, s])), [stats]);
+  const coverageByIso = React.useMemo(() => new Map(coverage.map(c => [c.iso, c])), [coverage]);
+  const unbackedCOByMember = React.useMemo(() => {
+    const map = new Map<string, UnbackedCOCell[]>();
+    for (const u of unbackedCOCells ?? []) {
+      const list = map.get(u.memberId) ?? [];
+      list.push(u);
+      map.set(u.memberId, list);
+    }
+    return map;
+  }, [unbackedCOCells]);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -355,106 +503,15 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                   </td>
 
                   {/* Date Cells */}
-                  {days.map((day) => {
-                    const code = grid[member.id]?.[day.iso] ?? '';
-                    const st = getShiftStyle(code, day.isWeekend);
-                    const isMemberHoliday = holidays[member.location]?.includes(day.iso);
-                    const holRefIso =
-                      code === 'H' ? holidayRefCells?.[member.id]?.[day.iso] : undefined;
-                    const hasAltHolidayRef = Boolean(holRefIso && holRefIso !== day.iso);
-                    const isRedeemedPCO =
-                      code === 'CO' && Boolean(redeemedCOCells?.[member.id]?.[day.iso]);
-                    const cellSelected = Boolean(selectedCells?.has(rotaCellKey(member.id, day.iso)));
-                    const isEditing =
-                      activeEditor?.memberId === member.id &&
-                      activeEditor?.dateIso === day.iso;
-
-                    return (
-                      <td
-                        key={day.iso}
-                        data-rota-member={!readOnly ? member.id : undefined}
-                        data-rota-date={!readOnly ? day.iso : undefined}
-                        role={selectionMode && !readOnly ? 'button' : undefined}
-                        tabIndex={selectionMode && !readOnly ? 0 : undefined}
-                        aria-pressed={selectionMode && !readOnly ? cellSelected : undefined}
-                        aria-label={selectionMode && !readOnly ? `${member.name}, ${day.iso}, ${code || 'Blank'}` : undefined}
-                        onKeyDown={event => {
-                          if (selectionMode && !readOnly && (event.key === 'Enter' || event.key === ' ')) {
-                            event.preventDefault(); onSelectCell?.(member.id, day.iso);
-                          }
-                        }}
-                        onClick={() => {
-                          if (readOnly) {
-                            onLockedCellClick?.();
-                            return;
-                          }
-                          if (selectionMode) { onSelectCell?.(member.id, day.iso); return; }
-                          setCustomHolRef(
-                            holidayRefCells?.[member.id]?.[day.iso] ?? ''
-                          );
-                          setRedeemHolPCO(
-                            code === 'H' && holidayRefCells?.[member.id]?.[day.iso]
-                              ? Boolean(redeemedCOCells?.[member.id]?.[day.iso])
-                              : true
-                          );
-                          setActiveEditor({
-                            memberId: member.id,
-                            dateIso: day.iso,
-                            memberName: member.name,
-                            dateLabel: `${day.dowLabel} ${day.shortLabel}`,
-                          });
-                        }}
-                        title={`${member.name} (${member.location}, ${member.role}) · ${day.dowLabel} ${day.shortLabel}${
-                          isMemberHoliday ? ' · City Holiday' : ''
-                        }${
-                          hasAltHolidayRef && holRefIso
-                            ? ` · Holiday off in lieu of ${formatShortDate(holRefIso)}`
-                            : isRedeemedPCO
-                            ? ' · Comp Off (Redeeming Pending CO)'
-                            : code
-                            ? ` · ${st.description}`
-                            : ' · Blank / Off'
-                        }${readOnly ? '' : ' — click to edit'}`}
-                        className={`relative border-r border-slate-200 px-0.5 py-1 text-center text-[11px] transition select-none ${
-                          readOnly ? '' : 'cursor-pointer hover:brightness-95'
-                        } ${
-                          code
-                            ? st.cellClass
-                            : day.isWeekend
-                            ? 'bg-blue-50/90 text-slate-300'
-                            : 'bg-white text-slate-300'
-                        } ${cellSelected && selectionMode ? 'ring-2 ring-inset ring-emerald-500 z-10' : ''} ${isEditing ? 'ring-2 ring-inset ring-slate-900 z-10' : ''}`}
-                      >
-                        <div className="flex min-h-[38px] sm:min-h-[26px] items-center justify-center relative">
-                          {hasAltHolidayRef && holRefIso ? (
-                            <div className="flex flex-col items-center justify-center leading-none">
-                              <span>H</span>
-                              <span className="text-[8px] font-medium text-purple-100">
-                                {formatShortDate(holRefIso)}
-                              </span>
-                            </div>
-                          ) : (
-                            <span>{code || ''}</span>
-                          )}
-                          {cellSelected && selectionMode && <CheckCircle2 aria-hidden="true" className="absolute right-0 top-0 h-3 w-3 text-emerald-600 bg-white rounded-full" />}
-                          {isRedeemedPCO && (
-                            <span
-                              className="ml-0.5 text-[9px] font-bold text-rose-900"
-                              title="Redeeming Pending CO"
-                            >
-                              •
-                            </span>
-                          )}
-                          {isMemberHoliday && (
-                            <span
-                              className={`absolute -top-0.5 right-0 h-1.5 w-1.5 rounded-full ${getLocationDotClass(member.location, activeLocations)}`}
-                              title={`${member.location} holiday`}
-                            />
-                          )}
-                        </div>
-                      </td>
-                    );
-                  })}
+                  <MemberDates
+                    member={member} days={days} row={grid[member.id]} holidays={holidays}
+                    holidayRefs={holidayRefCells?.[member.id]} redeemed={redeemedCOCells?.[member.id]}
+                    selectedDates={selectionByMember.get(member.id)}
+                    editingDate={activeEditor?.memberId === member.id ? activeEditor.dateIso : undefined}
+                    activeLocations={activeLocations} readOnly={readOnly} selectionMode={selectionMode}
+                    onSelectCell={onSelectCell} onLockedCellClick={onLockedCellClick}
+                    setCustomHolRef={setCustomHolRef} setRedeemHolPCO={setRedeemHolPCO} setActiveEditor={setActiveEditor}
+                  />
 
                   {/* Sticky Right Summary Columns */}
                   {showAuditColumns ? (
@@ -469,20 +526,39 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                         {s?.holidayShifts ?? 0}
                       </td>
                       <td className="lg:sticky lg:right-[116px] lg:z-20 border-r border-slate-200 bg-white px-1 py-1 text-center group-hover:bg-slate-50">
-                        {(s?.pendingCO ?? 0) > 0 ? (
-                          <span
-                            className="inline-flex min-w-[1.5rem] justify-center rounded-full bg-rose-100 px-1 py-0.5 text-[10px] font-bold text-rose-700"
-                            title={
-                              s?.carryOverPendingCO
-                                ? `Carry-over: ${s.carryOverPendingCO}, This month net: ${s.monthNetPendingCO}`
-                                : 'Earned this month'
-                            }
-                          >
-                            +{s?.pendingCO}
-                          </span>
-                        ) : (
-                          <span className="text-slate-600">0</span>
-                        )}
+                        {(() => {
+                          const unbacked = unbackedCOByMember.get(member.id) ?? [];
+                          const displayPCO = computeDisplayPendingCO(s, unbacked);
+                          const pcoText = displayPCO > 0 ? `+${displayPCO}` : String(displayPCO);
+                          if (unbacked.length > 0 || displayPCO < 0) {
+                            return (
+                              <span
+                                className="inline-flex min-w-[1.75rem] justify-center rounded-full border border-red-300 bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-800"
+                                title={
+                                  unbacked.length > 0
+                                    ? unbacked.map((u) => u.message).join(' · ')
+                                    : `Pending CO deficit: ${displayPCO}`
+                                }
+                              >
+                                {pcoText} !
+                              </span>
+                            );
+                          }
+                          return displayPCO > 0 ? (
+                            <span
+                              className="inline-flex min-w-[1.5rem] justify-center rounded-full bg-rose-100 px-1 py-0.5 text-[10px] font-bold text-rose-700"
+                              title={
+                                s?.carryOverPendingCO
+                                  ? `Carry-over: ${s.carryOverPendingCO}, This month net: ${s.monthNetPendingCO}`
+                                  : 'Earned this month'
+                              }
+                            >
+                              +{displayPCO}
+                            </span>
+                          ) : (
+                            <span className="text-slate-600">0</span>
+                          );
+                        })()}
                       </td>
                       <td className="lg:sticky lg:right-[58px] lg:z-20 border-r border-slate-200 bg-white px-1 py-1 text-center font-semibold text-emerald-800 group-hover:bg-slate-50">
                         {s?.slmSlaCount ?? 0}
@@ -493,13 +569,32 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                     </>
                   ) : (
                     <td className="lg:sticky lg:right-0 lg:z-20 border-l border-slate-300 bg-white px-1 py-1 text-center lg:sticky-right-shadow group-hover:bg-slate-50">
-                      {(s?.pendingCO ?? 0) > 0 ? (
-                        <span className="inline-flex min-w-[1.5rem] justify-center rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                          +{s?.pendingCO}
-                        </span>
-                      ) : (
-                        <span className="text-slate-600">0</span>
-                      )}
+                      {(() => {
+                        const unbacked = unbackedCOByMember.get(member.id) ?? [];
+                        const displayPCO = computeDisplayPendingCO(s, unbacked);
+                        const pcoText = displayPCO > 0 ? `+${displayPCO}` : String(displayPCO);
+                        if (unbacked.length > 0 || displayPCO < 0) {
+                          return (
+                            <span
+                              className="inline-flex min-w-[1.75rem] justify-center rounded-full border border-red-300 bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-800"
+                              title={
+                                unbacked.length > 0
+                                  ? unbacked.map((u) => u.message).join(' · ')
+                                  : `Pending CO deficit: ${displayPCO}`
+                              }
+                            >
+                              {pcoText} !
+                            </span>
+                          );
+                        }
+                        return displayPCO > 0 ? (
+                          <span className="inline-flex min-w-[1.5rem] justify-center rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                            +{displayPCO}
+                          </span>
+                        ) : (
+                          <span className="text-slate-600">0</span>
+                        );
+                      })()}
                     </td>
                   )}
                 </tr>
@@ -745,6 +840,39 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
             </button>
           </div>
           {/* Give H on this day referencing another holiday date (e.g. 20-Jan marked H for 15-Jan/12-Jan) */}
+          {(() => {
+            const editorMember = roster.find((m) => m.id === activeEditor.memberId);
+            if (!editorMember) return null;
+            const coInfo = getMemberCOStatusForDate({
+              member: editorMember,
+              dateIso: activeEditor.dateIso,
+              days,
+              grid,
+              holidays,
+              metadata: metadata ?? { holidayWorkedCells: {}, redeemedCOCells: redeemedCOCells ?? {}, holidayRefCells: holidayRefCells ?? {}, warnings: [], generatedAt: '' },
+              carryOver,
+              previousMonthGrid,
+              previousMonthRedeemed,
+            });
+            const hasNoCO = coInfo.remainingRecoveryCO === 0 && coInfo.pendingCO === 0;
+            return (
+              <div
+                className={`mt-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
+                  hasNoCO
+                    ? 'border-rose-200 bg-rose-50 text-rose-900'
+                    : coInfo.workedPriorWeekend && coInfo.remainingRecoveryCO > 0
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-amber-200 bg-amber-50 text-amber-900'
+                }`}
+              >
+                {hasNoCO
+                  ? `No weekend comp-off or Pending CO available — assigning CO here will warn in Flag Summary and block Publish.`
+                  : coInfo.workedPriorWeekend && coInfo.remainingRecoveryCO > 0
+                  ? `Weekend comp-off available: ${coInfo.remainingRecoveryCO} day(s) left (${coInfo.usedRecoveryCO}/${coInfo.weekendQuota} used) · Pending CO: +${coInfo.pendingCO}`
+                  : `No prior weekend comp-off (${coInfo.usedRecoveryCO}/${coInfo.weekendQuota} used) · Pending CO: +${coInfo.pendingCO} (use CO (Redeem PCO))`}
+              </div>
+            );
+          })()}
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-200 pt-2 text-[11px]">
             <span className="font-semibold text-purple-800">Give H for holiday:</span>
             {Array.from(

@@ -89,7 +89,7 @@ Supported Roles: `Lead`, `SME`, `Mid`, `Junior`, `Sub Junior` (0 seeded), `New J
 ### 5. Core Scheduling Rules & Hard Constraints
 
 1. **Role Hierarchy & Eligibility:**
-   - **`Lead`:** Fixed strictly to `IA` on non-holiday weekdays (`H` on city holidays); excluded from workable shift coverage, holiday credits, and weekends (Sat/Sun always blank).
+   - **`Lead`:** Fixed automatically to `IA` on non-holiday weekdays (`H` on city holidays); excluded from automatic special roles, holiday credits, and weekends (Sat/Sun blank). On a case-by-case basis, manual edits can assign `Lead` to any shift role (`SLM`, `IML`, `IM`, `SLA`, `IAL`, `Gen`, `STANDBY`, or weekend `IA`); `computeDayCoverage` counts that cover toward role/headcount/SME checks and `computeFlagSummary` logs `Lead (<name>) was assigned to <role>` rather than missing-role errors.
    - **`New Joinee`:** Onboarding/shadowing only — fixed weekday `IA` (`H` on city holidays), never assigned `SLM`, `SLA`, `IML`, `IAL`, `STANDBY`, or weekends, excluded from workable coverage & holiday credits.
    - **`SME`:** **Mandatory >= 1 SME on every shift** (`IM` & `IA`, weekdays & weekends). `SLM` is strictly **`SME` only**.
    - **`Mid`:** Regular shifts, Alerts (`IML`/`IAL`), and weekends. Eligible for **`SLA` when** no non-weekend `SME` is free, another `SME` is in `IA` with sufficient Alert DBAs free (`>= 2`), or today's only free Afternoon `SME` leaves after `1` day ahead of an upcoming weekly `SME` gap while a continuous `Mid` (`>= 3` consecutive days) can anchor `SLA` across the week (never `SLM`).
@@ -103,7 +103,7 @@ Supported Roles: `Lead`, `SME`, `Mid`, `Junior`, `Sub Junior` (0 seeded), `New J
 
 3. **Weekend Rotation, Weekday Marker, Spacing & Recovery `CO`:**
    - **Modes:** `3` (`IM`, `IA`, `Gen` + `STANDBY`) vs `4` (`IM`, `IML`, `IA`, `IAL`).
-   - **Weekend Eligibility & Spacing:** Target `1 every 2–3 weekends`, **no continuous weekends**, **no consecutive `STANDBY`**, avoid `STANDBY` right after working a weekend. Prefer DBAs free all 5 weekdays; at most 1 weekday off (`Monday` preferred > `Tuesday` > `Friday`) with **Wed & Thu mandatory available**; `>= 2` weekday offs or Wed/Thu unavailability defers to fallback only. Leave requested on Sat/Sun excludes that DBA cleanly without filling blank Sat/Sun cells. Under heavy leaves, fallback prioritizes DBAs with a **Monday holiday** paired with Mon–Tue `CO`.
+   - **Weekend Eligibility, Standby & Spacing:** Target `1 every 2–3 weekends` for active weekend duty and **no continuous weekends**. Active weekend duty prefers DBAs free all 5 weekdays (`CL`/`CO`/holiday off triggers confirmation approval via `ExtremeOverrideModal`, prioritizing a following Monday holiday paired with Mon–Tue `CO` when staffing is tight). **Weekend `STANDBY`** does **not** require weekday availability (weekday leave, holiday, or morning shifts allowed), **prefers DBAs who worked Afternoon (`IA`, `SLA`, or `IAL`) on Thursday + Friday** (both days preferred, then one of those days), avoids consecutive `STANDBY` weekends and active weekend duty, and respects Sat/Sun leave.
    - **Weekday `Weekend` Marker:** Active weekend DBAs have Mon–Fri of that week marked `Weekend` (counted in `Total Shifts`; earns holiday credit if on a weekday city holiday without an off), do **not** get default `H`, and cannot hold weekday special roles. Any off/leave on their Mon–Fri is flagged.
    - **Staggered Next-Week `CO`:** Assign 2 consecutive `CO` days (`Mon–Tue`, `Tue–Wed`, `Wed–Thu`, or `Thu–Fri`) in the following week (crossing month boundaries via `carryOver`), or defer unplaced recovery days to `Pending CO` if the following week is packed with leaves.
    - **Extreme No-Go Override Approval (`ExtremeOverrideModal`):** Under severe staffing gaps where no non-weekend candidate exists, Weekend DBAs may be proposed **only** for missing mandatory Afternoon roles (`SLA` prioritizing `SME > Mid`; `IAL` prioritizing `Mid / Junior > SME` fallback; never plain `IA`), **strictly blocked on Thursdays** and **never Morning weekday roles (`SLM`, `IML`, `IM`)**, with a hard cap of `2` weekday duties per week including shared month boundaries.
@@ -115,7 +115,7 @@ Supported Roles: `Lead`, `SME`, `Mid`, `Junior`, `Sub Junior` (0 seeded), `New J
      - Priority: (1) clubbed adjacent to a subsequent weekend recovery `CO`, (2) next calendar week, (3) later in the same month.
      - Strictly skips **Thursdays**, never overwrites `Weekend` / `SLM` / `SLA` / `IML` / `IAL` / leaves / holidays, and only downgrades plain `IM` / `IA` when removing the member preserves `IM >= morningHeadcount`, `IA >= 4`, and `>= 1 SME`.
      - Tags `holidayRefCells` with the worked holiday ISO and sets `redeemedCOCells = true` (`Pending CO` nets cleanly); leaves unplaceable credits as `+1 Pending CO`.
-   - **`Mixed (Auto)` Resolution:** Auto-splits requested leave dates as **`H` (city holidays) -> `Pending CO` -> `CL`**, prioritizes assigning the immediately preceding weekend (`hasMixedLeaveRightAfter`) so recovery `CO` offsets `Mixed (Auto)` dates, and re-applies any released Pending CO onto remaining `CL` days.
+   - **`Mixed (Auto)` & Comp-Off Validation:** Auto-splits requested leave dates as **`H` (city holidays) -> `Pending CO` -> `CL`**, prioritizes assigning the immediately preceding weekend (`hasMixedLeaveRightAfter`) so recovery `CO` offsets `Mixed (Auto)` dates, and re-applies any released Pending CO onto remaining `CL` days. Assigning `CO` without an earned preceding weekend comp-off (up to 2 days per worked weekend) or available `Pending CO` warns in PCO boxes, Fairness Summary, Flag Summary, and cell pickers (`findUnbackedCOCells` / `getMemberCOStatusForDate`), requires an audited reason on manual save, and is blocked by both `Generate` and `Publish` (frontend + `worker/` API).
 
 ---
 
@@ -133,16 +133,18 @@ Supported Roles: `Lead`, `SME`, `Mid`, `Junior`, `Sub Junior` (0 seeded), `New J
 - `src/constants.ts` — Ordered `SEED_ROSTER`, `ROLES`, `LOCATIONS`, `SHIFT_STYLES`, `WEEKEND_SHIFT_STYLE_OVERRIDES`, `getShiftStyle`
 - `src/engine/scheduler.ts` — Deterministic constraint scheduler (`generateRota`)
 - `src/engine/boundarySync.ts` — Bidirectional shared boundary diff & synchronization across adjacent months (`sharedBoundaryDates`, `changedBoundaryDates`, `applyBoundaryCells`)
+- `src/engine/monthSave.ts` — Atomic multi-month save planner and shared-boundary review helpers (`planMonthSave`, `reviewMonthSave`)
 - `src/engine/weekendWeekRules.ts` — Protected weekend weekday limits, inherited boundary conflict preservation (`isPreservedBoundaryWeekConflict`, `changedWeekendViolations`)
 - `src/engine/morningRoleRules.ts` — Mandatory weekday Morning role (`SLM`/`IML`) validation
 - `src/engine/stats.ts` — `computeMemberStats`, `computeDayCoverage`, `computeFairnessAlerts`, `computeFlagSummary`
 - `src/engine/carryOver.ts` — Multi-month carry-over & spillover continuity (`computeCarryOver`)
 - `src/utils/dateUtils.ts` — Date ISO helpers, `getExtendedMonthDays`, `buildWeekendsForMonth`, `formatShortDate`
 - `src/utils/storage.ts` — Versioned `localStorage` cache persistence helpers
-- `src/utils/cloudApi.ts` — Frontend API client for live Cloudflare Workers + D1 synchronization & session tokens
+- `src/utils/cloudApi.ts` — Frontend API client for live Cloudflare Workers + D1 synchronization & session tokens with bounded connect/body timeouts
+- `src/utils/rotaCellSelection.ts` — Row-scoped grid copy & bulk-edit helpers (`editRotaCells`, `isEditableGridDay`)
 - `src/utils/exportUtils.ts` — Styled Excel (`.xlsx`), `.csv`, and `.json` backup export/import
 - `src/components/ControlPanel.tsx` — Pre-generation inputs (auto-hidden on Published months and collapsible on mobile), draft/publish/edit/emergency-unlock toolbar, and export triggers
-- `src/components/RotaGridTable.tsx` — Sticky Excel-style rota grid (responsive sticky left `Member` on mobile), coverage footer, and click-to-edit shift/H popover
+- `src/components/RotaGridTable.tsx` — Memoized row rendering (`MemberDates`), sticky Excel-style rota grid (responsive sticky left `Member` on mobile), coverage footer, and click-to-edit shift/H popover
 - `src/components/DayCardView.tsx` — Mobile/tablet-friendly Day-by-Day Card View toggle grouping shifts cleanly per day with tap-to-edit support
 - `src/components/ViewerDashboard.tsx` — Read-only team dashboard (`Published`/`Draft` status, Grid/Day Cards toggle, Pending CO, Holidays, Leave list, Rules toggle)
 - `src/components/FairnessSummaryTable.tsx` — Sortable fairness metrics (`This Month` vs `Cumulative (with Prev Month)` tabs) and fairness alert flags banner

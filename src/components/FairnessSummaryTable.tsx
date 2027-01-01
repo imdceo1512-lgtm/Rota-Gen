@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, BarChart3, CheckCircle2 } from 'lucide-react';
 import { ROLE_BADGE_STYLES, getLocationBadgeStyle } from '../constants';
-import { computeFairnessAlerts } from '../engine/stats';
+import { computeDisplayPendingCO, computeFairnessAlerts, type UnbackedCOCell } from '../engine/stats';
 import { CarryOverMap, MemberStats } from '../types';
 
 type SortKey =
@@ -29,6 +29,7 @@ interface FairnessSummaryTableProps {
   carryOver?: CarryOverMap;
   locations?: string[];
   morningHeadcount?: number;
+  unbackedCOCells?: UnbackedCOCell[];
 }
 
 export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
@@ -36,6 +37,7 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
   carryOver,
   locations,
   morningHeadcount = 2,
+  unbackedCOCells = [],
 }) => {
   const [sortKey, setSortKey] = useState<SortKey>('totalShifts');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -75,10 +77,26 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
     }
   };
 
+  const unbackedCOByMember = useMemo(() => {
+    const map = new Map<string, UnbackedCOCell[]>();
+    for (const u of unbackedCOCells) {
+      const list = map.get(u.memberId) ?? [];
+      list.push(u);
+      map.set(u.memberId, list);
+    }
+    return map;
+  }, [unbackedCOCells]);
+
   const sorted = useMemo(() => {
     return [...displayStats].sort((a, b) => {
-      const av = a[sortKey];
-      const bv = b[sortKey];
+      const av =
+        sortKey === 'pendingCO'
+          ? computeDisplayPendingCO(a, unbackedCOByMember.get(a.memberId))
+          : a[sortKey];
+      const bv =
+        sortKey === 'pendingCO'
+          ? computeDisplayPendingCO(b, unbackedCOByMember.get(b.memberId))
+          : b[sortKey];
       let cmp = 0;
       if (typeof av === 'string' && typeof bv === 'string') {
         cmp = av.localeCompare(bv);
@@ -87,7 +105,7 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
       }
       return sortDir === 'asc' ? cmp : -cmp;
     });
-  }, [displayStats, sortKey, sortDir]);
+  }, [displayStats, sortKey, sortDir, unbackedCOByMember]);
 
   const renderSortIcon = (key: SortKey) => {
     if (sortKey !== key) return <ArrowUpDown className="h-3 w-3 text-slate-300" />;
@@ -132,8 +150,8 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
     return `${Math.min(...vals)}–${Math.max(...vals)}`;
   };
   const fairnessAlerts = useMemo(
-    () => computeFairnessAlerts(displayStats, { morningHeadcount }),
-    [displayStats, morningHeadcount]
+    () => computeFairnessAlerts(displayStats, { morningHeadcount, unbackedCOCells }),
+    [displayStats, morningHeadcount, unbackedCOCells]
   );
 
   return (
@@ -170,7 +188,7 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
             </div>
           )}
           <span className="text-xs text-slate-500 hidden sm:inline">Click column header to sort</span>
-          {workable.some((s) => s.totalShifts > 0) &&
+          {(workable.some((s) => s.totalShifts > 0) || fairnessAlerts.length > 0) &&
             (fairnessAlerts.length === 0 ? (
               <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
                 <CheckCircle2 className="h-3 w-3" /> Fairness OK
@@ -283,25 +301,44 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
                 <td className="px-3 py-2 text-center text-slate-700">{s.weekendShifts}</td>
                 <td className="px-3 py-2 text-center text-slate-700">{s.holidayShifts}</td>
                 <td className="px-3 py-2 text-center">
-                  {s.pendingCO > 0 ? (
-                    <span
-                      className="inline-flex min-w-[1.75rem] justify-center rounded-full bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-700"
-                      title={
-                        s.carryOverPendingCO > 0
-                          ? `Carry-over: ${s.carryOverPendingCO}, This month net: ${s.monthNetPendingCO}`
-                          : 'Earned this month'
-                      }
-                    >
-                      +{s.pendingCO}
-                      {s.carryOverPendingCO > 0 && (
-                        <span className="ml-1 text-[10px] font-normal text-rose-600">
-                          (prev {s.carryOverPendingCO})
+                  {(() => {
+                    const unbacked = unbackedCOByMember.get(s.memberId) ?? [];
+                    const displayPCO = computeDisplayPendingCO(s, unbacked);
+                    const pcoText = displayPCO > 0 ? `+${displayPCO}` : String(displayPCO);
+                    if (unbacked.length > 0 || displayPCO < 0) {
+                      return (
+                        <span
+                          className="inline-flex items-center justify-center gap-1 rounded-full border border-red-300 bg-red-100 px-2 py-0.5 text-xs font-bold text-red-800"
+                          title={
+                            unbacked.length > 0
+                              ? unbacked.map((u) => u.message).join(' · ')
+                              : `Pending CO deficit: ${displayPCO}`
+                          }
+                        >
+                          {pcoText} · ! {unbacked.length > 0 ? `${unbacked.length} unbacked` : 'deficit'}
                         </span>
-                      )}
-                    </span>
-                  ) : (
-                    <span className="text-slate-400">0</span>
-                  )}
+                      );
+                    }
+                    return displayPCO > 0 ? (
+                      <span
+                        className="inline-flex min-w-[1.75rem] justify-center rounded-full bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-700"
+                        title={
+                          s.carryOverPendingCO > 0
+                            ? `Carry-over: ${s.carryOverPendingCO}, This month net: ${s.monthNetPendingCO}`
+                            : 'Earned this month'
+                        }
+                      >
+                        +{displayPCO}
+                        {s.carryOverPendingCO > 0 && (
+                          <span className="ml-1 text-[10px] font-normal text-rose-600">
+                            (prev {s.carryOverPendingCO})
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">0</span>
+                    );
+                  })()}
                 </td>
                 <td className="px-3 py-2 text-center">
                   {s.slmSlaCount > 0 ? (
@@ -322,7 +359,22 @@ export const FairnessSummaryTable: React.FC<FairnessSummaryTableProps> = ({
                   )}
                 </td>
                 <td className="px-3 py-2 text-center text-slate-600">{s.standbyCount}</td>
-                <td className="px-3 py-2 text-center text-slate-600">{s.coTaken}</td>
+                <td className="px-3 py-2 text-center text-slate-600">
+                  {(() => {
+                    const unbacked = unbackedCOByMember.get(s.memberId) ?? [];
+                    if (unbacked.length > 0) {
+                      return (
+                        <span
+                          className="inline-flex min-w-[1.75rem] justify-center rounded border border-red-300 bg-red-100 px-1.5 py-0.5 text-xs font-bold text-red-800"
+                          title={unbacked.map((u) => u.message).join(' · ')}
+                        >
+                          {s.coTaken} !
+                        </span>
+                      );
+                    }
+                    return s.coTaken;
+                  })()}
+                </td>
                 <td className="px-3 py-2 text-center text-slate-600">{s.clTaken}</td>
                 <td className="px-3 py-2 text-center text-fuchsia-700 font-medium">{s.flTaken}</td>
                 <td className="px-3 py-2 text-center text-orange-800 font-medium">{s.slTaken}</td>

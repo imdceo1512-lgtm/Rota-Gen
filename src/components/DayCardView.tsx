@@ -20,12 +20,15 @@ import {
   getShiftStyle,
 } from '../constants';
 import {
+  CarryOverMap,
   DayCoverage,
   DayInfo,
   HolidayMap,
+  RotaMetadata,
   ShiftCode,
   TeamMember,
 } from '../types';
+import { getMemberCOStatusForDate } from '../engine/stats';
 import { formatShortDate, getTodayLocalIso } from '../utils/dateUtils';
 import { rotaCellKey, type RotaCellAddress } from '../utils/rotaCellSelection';
 
@@ -38,6 +41,10 @@ interface DayCardViewProps {
   coverage: DayCoverage[];
   redeemedCOCells?: Record<string, Record<string, boolean>>;
   holidayRefCells?: Record<string, Record<string, string>>;
+  metadata?: RotaMetadata | null;
+  carryOver?: CarryOverMap | null;
+  previousMonthGrid?: Record<string, Record<string, ShiftCode>> | null;
+  previousMonthRedeemed?: Record<string, Record<string, boolean>> | null;
   readOnly?: boolean;
   selectionMode?: boolean;
   selectedCells?: ReadonlyMap<string, RotaCellAddress>;
@@ -62,6 +69,10 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
   coverage,
   redeemedCOCells,
   holidayRefCells,
+  metadata,
+  carryOver,
+  previousMonthGrid,
+  previousMonthRedeemed,
   readOnly = false,
   selectionMode = false,
   selectedCells,
@@ -479,6 +490,37 @@ export const DayCardView: React.FC<DayCardViewProps> = ({
                 CO (Redeem Pending CO)
               </button>
             </div>
+            {(() => {
+              const coInfo = getMemberCOStatusForDate({
+                member: editingMember,
+                dateIso: activeDay.iso,
+                days,
+                grid,
+                holidays,
+                metadata: metadata ?? { holidayWorkedCells: {}, redeemedCOCells: redeemedCOCells ?? {}, holidayRefCells: holidayRefCells ?? {}, warnings: [], generatedAt: '' },
+                carryOver,
+                previousMonthGrid,
+                previousMonthRedeemed,
+              });
+              const hasNoCO = coInfo.remainingRecoveryCO === 0 && coInfo.pendingCO === 0;
+              return (
+                <div
+                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                    hasNoCO
+                      ? 'border-rose-200 bg-rose-50 text-rose-900'
+                      : coInfo.workedPriorWeekend && coInfo.remainingRecoveryCO > 0
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : 'border-amber-200 bg-amber-50 text-amber-900'
+                  }`}
+                >
+                  {hasNoCO
+                    ? `No weekend comp-off or Pending CO available — assigning CO here will warn in Flag Summary and block Publish.`
+                    : coInfo.workedPriorWeekend && coInfo.remainingRecoveryCO > 0
+                    ? `Weekend comp-off available: ${coInfo.remainingRecoveryCO} day(s) left · Pending CO: +${coInfo.pendingCO}`
+                    : `No prior weekend comp-off · Pending CO: +${coInfo.pendingCO} (use CO (Redeem Pending CO))`}
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

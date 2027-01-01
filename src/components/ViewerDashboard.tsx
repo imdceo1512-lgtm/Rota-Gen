@@ -7,6 +7,7 @@ import {
   getLocationBadgeStyle,
 } from '../constants';
 import { DayInfo, HolidayMap, LeaveRequest, MemberStats, RotaGrid, TeamMember } from '../types';
+import { computeDisplayPendingCO, type UnbackedCOCell } from '../engine/stats';
 import { formatShortDate } from '../utils/dateUtils';
 import { DayCardView } from './DayCardView';
 import { RotaGridTable } from './RotaGridTable';
@@ -25,6 +26,7 @@ interface ViewerDashboardProps {
   holidayRefCells?: Record<string, Record<string, string>>;
   leaveRequests: LeaveRequest[];
   stats: MemberStats[];
+  unbackedCOCells?: UnbackedCOCell[];
   hasGenerated: boolean;
   isPublished: boolean;
   publishedBy?: string;
@@ -46,6 +48,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
   holidayRefCells,
   leaveRequests,
   stats,
+  unbackedCOCells = [],
   hasGenerated,
   isPublished,
   publishedBy,
@@ -56,7 +59,17 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
   const [viewMode, setViewMode] = useState<'grid' | 'cards'>(() =>
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'grid'
   );
-  const pendingCOMembers = stats.filter((s) => s.pendingCO > 0);
+  const unbackedCOByMember = new Map<string, UnbackedCOCell[]>();
+  for (const u of unbackedCOCells) {
+    const list = unbackedCOByMember.get(u.memberId) ?? [];
+    list.push(u);
+    unbackedCOByMember.set(u.memberId, list);
+  }
+  const pendingCOMembers = stats.filter(
+    (s) =>
+      computeDisplayPendingCO(s, unbackedCOByMember.get(s.memberId)) !== 0 ||
+      (unbackedCOByMember.get(s.memberId)?.length ?? 0) > 0
+  );
   const memberById = new Map(roster.map((m) => [m.id, m]));
 
   // Derive CL / FL / SL dates from grid so manual edits also appear
@@ -274,6 +287,7 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
               holidays={holidays}
               holidayRefCells={holidayRefCells}
               stats={stats}
+              unbackedCOCells={unbackedCOCells}
               coverage={[]}
               onCellChange={() => {}}
               readOnly
@@ -292,8 +306,15 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
                 Pending CO List
               </h3>
             </div>
-            <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
-              {pendingCOMembers.reduce((sum, s) => sum + s.pendingCO, 0)} total
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                unbackedCOCells.length > 0
+                  ? 'border border-red-300 bg-red-100 text-red-800'
+                  : 'bg-rose-100 text-rose-700'
+              }`}
+            >
+              {stats.reduce((sum, s) => sum + s.pendingCO, 0)} total
+              {unbackedCOCells.length > 0 ? ` · ${unbackedCOCells.length} CO flagged` : ''}
             </span>
           </div>
           <div className="divide-y divide-slate-100 p-3">
@@ -302,10 +323,14 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
                 No pending comp-offs currently.
               </p>
             ) : (
-              pendingCOMembers.map((s) => (
+              pendingCOMembers.map((s) => {
+                const unbacked = unbackedCOByMember.get(s.memberId) ?? [];
+                const displayPCO = computeDisplayPendingCO(s, unbacked);
+                const pcoText = displayPCO > 0 ? `+${displayPCO}` : String(displayPCO);
+                return (
                 <div
                   key={s.memberId}
-                  className="flex items-center justify-between py-2 text-xs"
+                  className="flex items-center justify-between gap-2 py-2 text-xs"
                 >
                   <div className="flex items-center gap-2">
                     <span className="font-semibold text-slate-800">{s.name}</span>
@@ -315,13 +340,28 @@ export const ViewerDashboard: React.FC<ViewerDashboardProps> = ({
                       {s.location}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="inline-flex min-w-[2rem] justify-center rounded-full bg-rose-100 px-2 py-0.5 font-bold text-rose-700">
-                      +{s.pendingCO}
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {unbacked.length > 0 && (
+                      <span
+                        className="inline-flex rounded-full border border-red-300 bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-800"
+                        title={unbacked.map((u) => u.message).join(' · ')}
+                      >
+                        ! Unbacked CO ({unbacked.map((u) => u.dateLabel).join(', ')})
+                      </span>
+                    )}
+                    <span
+                      className={`inline-flex min-w-[2rem] justify-center rounded-full px-2 py-0.5 font-bold ${
+                        unbacked.length > 0 || displayPCO < 0
+                          ? 'border border-red-300 bg-red-100 text-red-800'
+                          : 'bg-rose-100 text-rose-700'
+                      }`}
+                    >
+                      {pcoText}{unbacked.length > 0 ? ' !' : ''}
                     </span>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

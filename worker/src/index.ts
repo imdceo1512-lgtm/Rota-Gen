@@ -5,10 +5,11 @@ import { env } from "cloudflare:workers";
 import { scryptSync } from "node:crypto";
 import { validateMonth, validateCredits, findCreditIssues, validateBackup, RotaValidationError } from "../../src/utils/validateBackup";
 import type { MonthRecord, TeamMember } from "../../src/types";
-import { changedMorningRoleViolations } from "../../src/engine/morningRoleRules";
-import { changedShiftDates, computeDayCoverage } from "../../src/engine/stats";
+import { planMonthSave, reviewMonthSave } from "../../src/engine/monthSave";
+import { computeCarryOver } from "../../src/engine/carryOver";
+import { computeDayCoverage, findUnbackedCOCells } from "../../src/engine/stats";
 import { getExtendedMonthDays } from "../../src/utils/dateUtils";
-import { applyBoundaryCells, boundaryRangeLabel, changedBoundaryDates, sharedBoundaryDates } from "../../src/engine/boundarySync";
+import { boundaryRangeLabel } from "../../src/engine/boundarySync";
 import { adjacentMonth, weekendWriteConflict, weekendWriteConflicts } from './weekendValidation';
 
 type AdminRole = "super_admin" | "admin" | "editor";
@@ -2132,6 +2133,7 @@ export default {
 					expectedUpdatedAt?: string;
 					acknowledgeCoverage?: boolean;
 					manualSaveReason?: string;
+					expectedAdjacent?: Record<string, string | null>;
 				};
 				const targetTeam = await resolveTeam(env.DB, url.searchParams.get("team") ?? body.teamId);
 				const teamId = targetTeam.id;
@@ -2187,11 +2189,18 @@ export default {
 				const savedRowByKey = new Map(saved.results.map(r => [r.month_key, r]));
 				const month = { ...rec, manualSaveOverride: undefined } as unknown as MonthRecord;
 				validateMonth(monthKey, month, members.results);
-				const history = Object.fromEntries(saved.results.map(r => [r.month_key, JSON.parse(r.payload) as MonthRecord]));
-				const savedHistory = { ...history };
-				const previousMonth = history[monthKey];
+				const savedHistory: Record<string, MonthRecord> = Object.fromEntries(saved.results.map(r => [r.month_key, JSON.parse(r.payload)]));
+				const previousMonth = savedHistory[monthKey];
 				month.manualSaveOverride = previousMonth?.manualSaveOverride;
-				history[monthKey] = month;
+				if ((savedRowByKey.get(monthKey)?.updated_at ?? null) !== (body.expectedUpdatedAt ?? null))
+					throw new ClientError("This rota changed. Review the latest version before saving.", 409);
+				const plan = planMonthSave(month, savedHistory, members.results);
+				const { history, synced, keys } = plan;
+				for (const { key } of synced) {
+					if (body.expectedAdjacent && body.expectedAdjacent[key] !== savedRowByKey.get(key)?.updated_at)
+						throw new ClientError("An overlapping month changed. Reload before saving.", 409);
+					validateMonth(key, history[key], members.results);
+				}
 				const currentMemberIds = new Set(members.results.map(m => m.id));
 				const eligibilityRoster = [...members.results, ...(previousMonth?.rosterSnapshot ?? []).filter(m => !currentMemberIds.has(m.id))];
 				const reason = typeof body.manualSaveReason === "string" ? body.manualSaveReason.trim() : "";
@@ -2201,31 +2210,58 @@ export default {
 				if (body.manualSaveReason !== undefined && (!isManualReviewSave ||
 					!!rec.isPublished !== !!existing?.is_published || reason.length < 3 || reason.length > 500))
 					throw new ClientError("A manual save acknowledgement requires an existing rota and a reason of 3 to 500 characters.");
-				const invalidMorningRoles = changedMorningRoleViolations(month.grid, eligibilityRoster, previousMonth?.grid);
-				const weekendConflicts = weekendWriteConflicts(history, savedHistory, [monthKey]);
+				const { invalidMorningRoles, weekendConflicts, gaps } = reviewMonthSave(plan, savedHistory, members.results, isManualReviewSave);
 				const blocked = weekendConflicts.find(c => c.hasMorning);
 				if (blocked) throw new ClientError(blocked.detail);
-				const creditIssues = findCreditIssues(members.results, history, monthKey);
-				const changedDates = isManualReviewSave
-					? changedShiftDates(previousMonth?.grid ?? {}, month.grid)
-					: new Set<string>();
-				const coverageDates = changedDates.size ? computeDayCoverage(month.rosterSnapshot ?? members.results,
-					getExtendedMonthDays(month.year, month.monthIndex), month.grid, month.morningHeadcount, month.afternoonHeadcount)
-					.filter(d => d.isCritical && changedDates.has(d.iso)).map(d => d.iso) : [];
+				const creditIssues = findCreditIssues(members.results, history, keys[0]);
+				const acknowledgedKeys = new Set(
+					Object.values(history).flatMap(r => r.manualSaveOverride?.creditIssueKeys ?? [])
+				);
+				const unbackedCOCells = keys.flatMap(k => {
+					const monthItem = history[k];
+					if (!monthItem?.hasGenerated) return [];
+					const prevK = adjacentMonth(k, -1);
+					const prevM = history[prevK]?.hasGenerated ? history[prevK] : null;
+					const mRoster = monthItem.rosterSnapshot ?? members.results;
+					const mCarry = computeCarryOver(mRoster, history, monthItem.year, monthItem.monthIndex);
+					return findUnbackedCOCells({
+						roster: mRoster,
+						days: getExtendedMonthDays(monthItem.year, monthItem.monthIndex),
+						grid: monthItem.grid,
+						holidays: monthItem.holidays,
+						metadata: monthItem.metadata,
+						carryOver: mCarry,
+						previousMonthGrid: prevM?.grid ?? null,
+						previousMonthRedeemed: prevM?.metadata?.redeemedCOCells ?? null,
+					}).map(u => ({
+						...u,
+						key: JSON.stringify([k, u.memberId, "co", u.dateIso, u.reason]),
+					}));
+				});
+				const unacknowledgedCOCells = unbackedCOCells.filter(u => !acknowledgedKeys.has(u.key));
+				const coverageDates = [...new Set(gaps.map(day => day.iso))];
 				const canOverrideSave = isManualReviewSave && reason.length >= 3;
 				if (invalidMorningRoles.length && !canOverrideSave)
 					throw new ClientError("SLM requires an SME and IML requires an eligible DBA. Provide an override approval reason to save.");
 				if (weekendConflicts.length && !canOverrideSave)
 					throw new ClientError(`Weekend weekday roles conflict in ${weekendConflicts[0].monthKey}. Provide an override approval reason to save.`);
-				if (creditIssues.length && !reason) validateCredits(members.results, history, monthKey);
+				if (creditIssues.length && !reason) validateCredits(members.results, history, keys[0]);
+				if (unbackedCOCells.length && !isManualReviewSave)
+					throw new ClientError(unbackedCOCells[0].message);
+				if (unacknowledgedCOCells.length && !canOverrideSave)
+					throw new ClientError(unacknowledgedCOCells[0].message);
 				if (coverageDates.length && !reason) throw new ClientError("Review critical coverage on " + coverageDates.join(", ") + " before saving.");
 				const hasManualException = Boolean(
-					invalidMorningRoles.length || weekendConflicts.length || creditIssues.length || coverageDates.length
+					invalidMorningRoles.length || weekendConflicts.length || creditIssues.length || unacknowledgedCOCells.length || coverageDates.length
 				);
 				if (reason && hasManualException) {
 					month.manualSaveOverride = {
 						reason, acknowledgedAt: new Date().toISOString(), acknowledgedBy: sessionUser.name,
-						creditIssueKeys: [...new Set([...(month.manualSaveOverride?.creditIssueKeys ?? []), ...creditIssues.map(i => i.key)])],
+						creditIssueKeys: [...new Set([
+							...(month.manualSaveOverride?.creditIssueKeys ?? []),
+							...creditIssues.map(i => i.key),
+							...unacknowledgedCOCells.map(u => u.key),
+						])],
 						coverageDates,
 					};
 				}
@@ -2240,9 +2276,18 @@ export default {
 					for (const v of invalidMorningRoles) details.push(`Morning role override: ${memberName(v.memberId)} (${v.date}) assigned ${v.code}`);
 					for (const c of weekendConflicts) details.push(`Weekend weekday-role override: ${memberName(c.memberId)} (week of ${c.weekMon} in ${c.monthKey}) — ${c.detail}`);
 					for (const issue of creditIssues) details.push(issue.message);
+					for (const u of unacknowledgedCOCells) details.push(u.message);
 					if (coverageDates.length) details.push("Critical coverage: " + coverageDates.join(", "));
 				}
 				if (publishing) {
+					const publishCreditDeficits = findCreditIssues(members.results, history, keys[0], monthKey);
+					if (unbackedCOCells.length || publishCreditDeficits.length) {
+						throw new ClientError(
+							unbackedCOCells[0]?.message ??
+							publishCreditDeficits[0]?.message ??
+							"Cannot publish rota with CO assigned without comp-offs or Pending CO."
+						);
+					}
 					const critical = computeDayCoverage(month.rosterSnapshot ?? members.results,
 						getExtendedMonthDays(month.year,month.monthIndex), month.grid, month.morningHeadcount,month.afternoonHeadcount)
 						.filter(d => d.isCritical).map(d => d.iso);
@@ -2261,103 +2306,58 @@ export default {
 				const values = [stored.year, stored.monthIndex, stored.isPublished ? 1 : 0,
 					stored.firstPublishedAt ?? null, stored.firstPublishedBy ?? null, stored.publishedAt ?? null,
 					stored.publishedBy ?? null, nowIso, JSON.stringify(stored), teamId, monthKey];
+				// D1 executes a batch in one transaction. Compare both neighboring revisions
+				// in the first write, and chain the remaining writes with changes().
+				const adjacent = [-1, 1].map(offset => adjacentMonth(monthKey, offset));
+				const neighborsMatch = adjacent.map(() =>
+					"(SELECT updated_at FROM rota_months WHERE team_id=? AND month_key=?) IS ?"
+				).join(" AND ");
+				const revisions = adjacent.flatMap(key => [teamId, key, savedRowByKey.get(key)?.updated_at ?? null]);
 				const write = existing
-					? env.DB.prepare("UPDATE rota_months SET year=?,month_index=?,is_published=?,first_published_at=?,first_published_by=?,published_at=?,published_by=?,updated_at=?,payload=? WHERE team_id=? AND month_key=? AND updated_at=?")
-						.bind(...values, body.expectedUpdatedAt)
-					: env.DB.prepare("INSERT INTO rota_months (year,month_index,is_published,first_published_at,first_published_by,published_at,published_by,updated_at,payload,team_id,month_key) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(team_id,month_key) DO NOTHING")
-						.bind(...values);
+					? env.DB.prepare("UPDATE rota_months SET year=?,month_index=?,is_published=?,first_published_at=?,first_published_by=?,published_at=?,published_by=?,updated_at=?,payload=? WHERE team_id=? AND month_key=? AND updated_at=? AND " + neighborsMatch)
+						.bind(...values, body.expectedUpdatedAt, ...revisions)
+					: env.DB.prepare("INSERT INTO rota_months (year,month_index,is_published,first_published_at,first_published_by,published_at,published_by,updated_at,payload,team_id,month_key) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE " + neighborsMatch + " ON CONFLICT(team_id,month_key) DO NOTHING")
+						.bind(...values, ...revisions);
 				const category = publishing ? "publish" : publishedEdit || body.audit?.category === "manual_edit" ? "manual_edit" :
 					!previous.hasGenerated && month.hasGenerated ? "generate" : "other";
 				const action = publishing ? (existing?.first_published_at ? "RE-PUBLISHED " : "FIRST PUBLISH ") + monthKey :
 					publishedEdit ? "Manual edit to published rota " + monthKey :
 					category === "generate" ? "Generated draft " + monthKey : "Saved draft " + monthKey;
-				const batchStmts: D1PreparedStatement[] = [
-					snapshotMonth(env.DB, teamId, monthKey, body.expectedUpdatedAt ?? "", null),
-					write,
-					buildAuditInsert(env.DB, {
-						teamId, actor: sessionUser.name, actorRole: sessionUser.role, monthKey, action, category,
-						isPostPublish: !!existing?.first_published_at || publishedEdit, details, onlyAfterChange: true,
-					}),
-					snapshotMonth(env.DB, teamId, monthKey, nowIso, sessionUser.name),
-					pruneVersions(env.DB, new Date(), teamId, { monthKey, updatedAt: nowIso }),
-				];
-				const primaryWriteIdx = 1;
-				const adjWriteIndices: number[] = [];
+				const snapshots = keys.map(key => snapshotMonth(env.DB, teamId, key, savedRowByKey.get(key)?.updated_at ?? "", null));
+				const writes = [write];
+				const audits = [buildAuditInsert(env.DB, {
+					teamId, actor: sessionUser.name, actorRole: sessionUser.role, monthKey, action, category,
+					isPostPublish: !!existing?.first_published_at || publishedEdit, details, onlyAfterChange: true,
+				})];
 				const syncedMonths: Record<string, { updatedAt: string }> = {};
-
-				const enqueueAdjacentBoundarySync = (adjKey: string, sharedIsos: string[]) => {
-					const adjRow = savedRowByKey.get(adjKey);
-					const adjSaved = savedHistory[adjKey];
-					if (!adjRow || !adjSaved?.hasGenerated || !month.hasGenerated || !sharedIsos.length) return;
-					const storedRecord = stored as unknown as MonthRecord;
-					const datesWrittenByRequest = previousMonth?.hasGenerated
-						? changedBoundaryDates(storedRecord, previousMonth, sharedIsos, members.results)
-						: sharedIsos.filter((iso) => Object.values(storedRecord.grid ?? {}).some((row) => row?.[iso] !== undefined));
-					const datesToSync = changedBoundaryDates(
-						storedRecord,
-						adjSaved,
-						datesWrittenByRequest,
-						members.results
-					);
-					if (!datesToSync.length) return;
-					const adjNowIso = new Date(Math.max(Date.now(), Date.parse(adjRow.updated_at) + 1, Date.parse(nowIso) + 1)).toISOString();
-					const syncedAdj = applyBoundaryCells(
-						storedRecord,
-						adjSaved,
-						datesToSync,
-						members.results,
-						adjNowIso
-					);
-					validateMonth(adjKey, syncedAdj, members.results);
-					const adjDetails = monthChanges(adjSaved, syncedAdj, members.results);
-					batchStmts.push(
-						snapshotMonth(env.DB, teamId, adjKey, adjRow.updated_at, null),
-						env.DB.prepare("UPDATE rota_months SET year=?,month_index=?,is_published=?,first_published_at=?,first_published_by=?,published_at=?,published_by=?,updated_at=?,payload=? WHERE team_id=? AND month_key=? AND updated_at=?")
-							.bind(
-								syncedAdj.year,
-								syncedAdj.monthIndex,
-								adjRow.is_published,
-								adjRow.first_published_at,
-								adjRow.first_published_by,
-								adjRow.published_at,
-								adjRow.published_by,
-								adjNowIso,
-								JSON.stringify(syncedAdj),
-								teamId,
-								adjKey,
-								adjRow.updated_at
-							),
-						buildAuditInsert(env.DB, {
-							teamId,
-							actor: sessionUser.name,
-							actorRole: sessionUser.role,
-							monthKey: adjKey,
-							action: `Synced shared boundary (${boundaryRangeLabel(datesToSync)}) from ${monthKey}`,
-							category: category === "manual_edit" ? "manual_edit" : "other",
-							isPostPublish: Boolean(adjRow.first_published_at || adjRow.is_published),
-							details: adjDetails,
-							onlyAfterChange: true,
-						}),
-						snapshotMonth(env.DB, teamId, adjKey, adjNowIso, sessionUser.name),
-						pruneVersions(env.DB, new Date(), teamId, { monthKey: adjKey, updatedAt: adjNowIso })
-					);
-					adjWriteIndices.push(batchStmts.length - 4);
-					syncedMonths[adjKey] = { updatedAt: adjNowIso };
-				};
-
-				// Forward sync overflow boundary cells (e.g. Jan 1–3 edited in Dec -> update Jan)
-				enqueueAdjacentBoundarySync(adjacentMonth(monthKey, 1), sharedBoundaryDates(stored.year, stored.monthIndex));
-
-				// Reverse sync shared opening cells back to previous month when Draft or explicitly edited post-publish
-				const prevKey = adjacentMonth(monthKey, -1);
-				const prevRow = savedRowByKey.get(prevKey);
-				const prevSaved = savedHistory[prevKey];
-				if (prevRow && prevSaved?.hasGenerated && (prevRow.is_published === 0 || (Boolean(stored.isPublished) && isManualReviewSave))) {
-					enqueueAdjacentBoundarySync(prevKey, sharedBoundaryDates(prevSaved.year, prevSaved.monthIndex));
+				for (const { key, dates } of synced) {
+					const row = savedRowByKey.get(key)!;
+					const updatedAt = new Date(Math.max(Date.parse(row.updated_at) + 1, Date.parse(nowIso) + 1)).toISOString();
+					const neighbor = { ...history[key], updatedAt };
+					const changes = monthChanges(savedHistory[key], neighbor, members.results);
+					if (reason && hasManualException) changes.push("Manual save acknowledged: " + reason);
+					writes.push(env.DB.prepare(
+						"UPDATE rota_months SET updated_at=?,payload=? WHERE team_id=? AND month_key=? AND updated_at=? AND changes()=1"
+					).bind(updatedAt, JSON.stringify(neighbor), teamId, key, row.updated_at));
+					audits.push(buildAuditInsert(env.DB, {
+						teamId, actor: sessionUser.name, actorRole: sessionUser.role, monthKey: key,
+						action: `Synced shared boundary (${boundaryRangeLabel(dates)}) from ${monthKey}`,
+						category: category === "manual_edit" ? "manual_edit" : "other",
+						isPostPublish: Boolean(row.first_published_at || row.is_published),
+						details: changes, onlyAfterChange: true,
+					}));
+					syncedMonths[key] = { updatedAt };
 				}
-
-				const batchResults = await env.DB.batch(batchStmts);
-				if (!batchResults[primaryWriteIdx]?.meta.changes || adjWriteIndices.some(i => !batchResults[i]?.meta.changes)) {
+				// Nothing may run between guarded writes and their conditional audits.
+				const versions = keys.flatMap(key => {
+					const updatedAt = key === monthKey ? nowIso : syncedMonths[key].updatedAt;
+					return [
+						snapshotMonth(env.DB, teamId, key, updatedAt, sessionUser.name),
+						pruneVersions(env.DB, new Date(), teamId, { monthKey: key, updatedAt }),
+					];
+				});
+				const batchResults = await env.DB.batch([...snapshots, ...writes, ...audits, ...versions]);
+				if (writes.some((_, i) => batchResults[snapshots.length + i]?.meta.changes !== 1)) {
 					throw new ClientError("Concurrent change. Review the latest rota.", 409);
 				}
 				return jsonResponse(request, allowedOrigin, {

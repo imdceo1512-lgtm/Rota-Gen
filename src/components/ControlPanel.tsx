@@ -24,17 +24,21 @@ import {
 } from 'lucide-react';
 import { LOCATIONS, MONTH_NAMES, getLocationBadgeStyle } from '../constants';
 import {
+  CarryOverMap,
+  DayInfo,
   HolidayMap,
   LeaveRequest,
   LeaveRequestType,
   Location,
   MemberStats,
   RotaGrid,
+  RotaMetadata,
   TeamMember,
   WeekendConfig,
   WeekendMode,
 } from '../types';
-import { addDaysIso, expandDateRange, formatShortDate, pad2 } from '../utils/dateUtils';
+import { getMemberCOStatusForDate, isHolidayForMember } from '../engine/stats';
+import { addDaysIso, expandDateRange, formatShortDate, getWeekMondayIso, pad2 } from '../utils/dateUtils';
 
 function formatDateRangesSummary(dates: string[]): string {
   const sorted = Array.from(new Set(dates)).sort();
@@ -79,6 +83,11 @@ interface ControlPanelProps {
   stats: MemberStats[];
   holidays: HolidayMap;
   grid: RotaGrid;
+  days: DayInfo[];
+  metadata?: RotaMetadata | null;
+  carryOver?: CarryOverMap | null;
+  previousMonthGrid?: RotaGrid | null;
+  previousMonthRedeemed?: Record<string, Record<string, boolean>> | null;
   onAddHoliday: (location: Location, dateIso: string) => void;
   onAddHolidayAll: (dateIso: string) => void;
   onRemoveHoliday: (location: Location, dateIso: string) => void;
@@ -128,6 +137,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   stats,
   holidays,
   grid,
+  days,
+  metadata,
+  carryOver,
+  previousMonthGrid,
+  previousMonthRedeemed,
   onAddHoliday,
   onAddHolidayAll,
   onRemoveHoliday,
@@ -310,6 +324,40 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     if (datesToCharge.length > selectedPendingCO) {
       window.alert(memberObj.name + ' has ' + selectedPendingCO + ' available opening CO credits. Review ' + datesToCharge.join(', ')+'.');
       return;
+    }
+    if (leaveType === 'CO') {
+      const weekdayDates = requested.filter((d) => {
+        const dow = new Date(d).getUTCDay();
+        return dow !== 0 && dow !== 6 && !isHolidayForMember(d, memberObj, holidays);
+      });
+      const firstInMonthIso = days.find((d) => !d.isOverflow)?.iso ?? `${year}-${pad2(monthIndex + 1)}-01`;
+      const weekUsed = new Map<string, number>();
+      for (const d of weekdayDates) {
+        const wkMon = getWeekMondayIso(d);
+        const weekendKnown = hasGenerated || addDaysIso(wkMon, -1) < firstInMonthIso;
+        if (!weekendKnown) continue;
+        const status = getMemberCOStatusForDate({
+          member: memberObj,
+          dateIso: d,
+          days,
+          grid,
+          holidays,
+          metadata,
+          carryOver,
+          previousMonthGrid,
+          previousMonthRedeemed,
+        });
+        const extraAlreadyInReq = weekUsed.get(wkMon) ?? 0;
+        if (status.remainingRecoveryCO - extraAlreadyInReq <= 0) {
+          window.alert(
+            selectedPendingCO > 0
+              ? `${memberObj.name} has no earned weekend comp-off for ${formatShortDate(d)}. Select "Redeem Pending CO" to use their +${selectedPendingCO} Pending CO, or choose CL/FL/SL.`
+              : `${memberObj.name} has no earned weekend comp-off and 0 Pending CO available for ${formatShortDate(d)}. Choose CL/FL/SL instead.`
+          );
+          return;
+        }
+        weekUsed.set(wkMon, extraAlreadyInReq + 1);
+      }
     }
     if (editingLeaveId) {
       const dates = editingCustomDates
@@ -955,10 +1003,36 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               {/* Pending CO check helper when requesting CO / Redeem Pending CO / Mixed */}
               {(leaveType === 'CO' ||
                 leaveType === 'Redeem Pending CO' ||
-                leaveType === 'Mixed (Auto)') && (
+                leaveType === 'Mixed (Auto)') && (() => {
+                const requested = editingCustomDates ?? (leaveStart ? expandDateRange(leaveStart, leaveEnd || leaveStart) : []);
+                const weekdayDates = requested.filter((d) => {
+                  const dow = new Date(d).getUTCDay();
+                  return dow !== 0 && dow !== 6 && (!memberObj || !isHolidayForMember(d, memberObj, holidays));
+                });
+                const sampleDate = weekdayDates[0] ?? leaveStart ?? `${year}-${pad2(monthIndex + 1)}-01`;
+                const coStatus = memberObj
+                  ? getMemberCOStatusForDate({
+                      member: memberObj,
+                      dateIso: sampleDate,
+                      days,
+                      grid,
+                      holidays,
+                      metadata,
+                      carryOver,
+                      previousMonthGrid,
+                      previousMonthRedeemed,
+                    })
+                  : null;
+                const noRecoveryOrPCO = leaveType === 'CO' && !coStatus?.workedPriorWeekend && selectedPendingCO === 0;
+                const ok = leaveType === 'CO'
+                  ? (Boolean(coStatus?.workedPriorWeekend && (coStatus?.remainingRecoveryCO ?? 0) > 0) || selectedPendingCO > 0)
+                  : selectedPendingCO > 0;
+                return (
                 <div
                   className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
-                    selectedPendingCO > 0
+                    noRecoveryOrPCO
+                      ? 'border-red-300 bg-red-50 text-red-900'
+                      : ok
                       ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
                       : 'border-amber-200 bg-amber-50 text-amber-900'
                   }`}
@@ -969,6 +1043,14 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     {leaveType === 'Mixed (Auto)' ? (
                       <span className="ml-1 text-slate-600">
                         — auto-splits Holidays (H) → Pending CO → CL
+                      </span>
+                    ) : leaveType === 'CO' && coStatus?.workedPriorWeekend && coStatus.remainingRecoveryCO > 0 ? (
+                      <span className="ml-1 text-emerald-800">
+                        — {coStatus.remainingRecoveryCO} weekend recovery CO day(s) available
+                      </span>
+                    ) : noRecoveryOrPCO ? (
+                      <span className="ml-1 font-medium text-red-800">
+                        — no prior weekend comp-off or Pending CO (Generate &amp; Publish block unbacked CO)
                       </span>
                     ) : (
                       selectedPendingCO === 0 && (
@@ -988,7 +1070,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     </button>
                   )}
                 </div>
-              )}
+                );
+              })()}
             </form>
 
             {/* Existing Requests */}

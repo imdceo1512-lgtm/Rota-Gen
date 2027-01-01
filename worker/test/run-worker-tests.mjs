@@ -346,6 +346,43 @@ try {
 			manualSaveReason: "Approved emergency credit adjustment" },
 	})).status, 409);
 
+	// 9b. Generating or publishing a rota with unbacked CO (no prior weekend comp-off or Pending CO) is blocked
+	const unbackedGenDraft = {
+		monthKey: "2027-05", year: 2027, monthIndex: 4, isPublished: false, hasGenerated: true,
+		holidays: {}, weekends: [], leaveRequests: [], metadata: null,
+		grid: { "m-3": { "2027-05-05": "CO" } },
+	};
+	const genBlocked = await api(mf, "/api/months/2027-05?team=db2-oracle", {
+		method: "PUT", token: sandeepToken,
+		body: { record: unbackedGenDraft, audit: { action: "Generate May", category: "generate" } },
+	});
+	assert.equal(genBlocked.status, 400);
+
+	// Publishing a draft containing unbacked CO must fail even if saved earlier in draft mode
+	const cleanDraft = {
+		monthKey: "2027-05", year: 2027, monthIndex: 4, isPublished: false, hasGenerated: true,
+		holidays: {}, weekends: [], leaveRequests: [], metadata: null, grid: {},
+	};
+	const createdMay = await api(mf, "/api/months/2027-05?team=db2-oracle", {
+		method: "PUT", token: sandeepToken, body: { record: cleanDraft },
+	});
+	assert.equal(createdMay.status, 200);
+	const draftWithCO = { ...cleanDraft, grid: { "m-3": { "2027-05-05": "CO" } } };
+	assert.equal((await api(mf, "/api/months/2027-05?team=db2-oracle", {
+		method: "PUT", token: sandeepToken,
+		body: { record: draftWithCO, expectedUpdatedAt: createdMay.data.updatedAt, audit: manualAudit },
+	})).status, 400);
+	const forcedDraftCO = await api(mf, "/api/months/2027-05?team=db2-oracle", {
+		method: "PUT", token: sandeepToken,
+		body: { record: draftWithCO, expectedUpdatedAt: createdMay.data.updatedAt, audit: manualAudit, manualSaveReason: "Temporary note" },
+	});
+	assert.equal(forcedDraftCO.status, 200);
+	const publishBlocked = await api(mf, "/api/months/2027-05?team=db2-oracle", {
+		method: "PUT", token: sandeepToken,
+		body: { record: { ...draftWithCO, isPublished: true }, expectedUpdatedAt: forcedDraftCO.data.updatedAt, acknowledgeCoverage: true },
+	});
+	assert.equal(publishBlocked.status, 400);
+
 	// 10. Revoke Hari -> Hari token immediately gets 401
 	const revokeRes = await api(mf, "/api/access/revoke", {
 		method: "POST",

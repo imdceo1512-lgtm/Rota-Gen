@@ -118,9 +118,10 @@ async function promptLine(label, { masked = false } = {}) {
 }
 
 async function obtainReadOnlyLiveToken(userArg) {
+  if (process.argv.includes('--public-only')) return null;
   let name = userArg || (process.env.ROTA_LIVE_USER ?? '').trim();
   let pin = (process.env.ROTA_LIVE_PIN ?? '').trim();
-  if (!name && process.stdin.isTTY && !process.argv.includes('--public-only')) {
+  if (!name && process.stdin.isTTY) {
     name = (await promptLine(
       'Optional: sign in read-only to also load live Drafts & Inputs (e.g. Jan 2027).\nLive username (e.g. Sandeep, or press Enter for public-only): '
     )).trim();

@@ -27,9 +27,13 @@ export const RotaRulesPanel: React.FC = () => {
           </div>
           <ul className="list-disc pl-4 space-y-1.5 leading-relaxed">
             <li>
-              <strong>Lead:</strong> Fixed strictly to <code>IA</code> on non-holiday weekdays for
-              management duties; excluded from workable coverage counts, holiday credits, and
-              never works weekends.
+              <strong>Lead:</strong> Fixed automatically to <code>IA</code> on non-holiday weekdays
+              for management duties and excluded from automatic weekend/special-role scheduling and
+              holiday credits. If manually assigned a shift role (e.g. <code>SLM</code>,{' '}
+              <code>IML</code>, <code>IM</code>, <code>SLA</code>, <code>IAL</code>,{' '}
+              <code>Gen</code>, <code>STANDBY</code>, or weekend <code>IA</code>) on a case-by-case
+              basis, Coverage Check counts that Lead cover and Flag Summary reports a notice showing
+              which role the Lead covered instead of flagging it as missing.
             </li>
             <li>
               <strong>New Joinee (NJ):</strong> Onboarding/shadowing only — assigned weekday{' '}
@@ -135,14 +139,17 @@ export const RotaRulesPanel: React.FC = () => {
               off or leave on their Mon&ndash;Fri is flagged.
             </li>
             <li>
-              <strong>Weekend Spacing &amp; Weekday-Off Exclusion:</strong> Target{' '}
-              <strong>1 every 2–3 weekends</strong> (no continuous weekends or consecutive{' '}
-              <code>STANDBY</code>). DBAs with <strong>any weekday off</strong> (<code>CL</code>,{' '}
-              <code>CO</code>, <code>FL</code>, <code>SL</code>, <code>H</code>) on Mon–Fri of a
-              weekend week are excluded by default from that weekend &amp; <code>STANDBY</code>,
-              and are only proposed via an explicit approval popup when no valid 5-day-available
-              coverage exists. Under heavy leaves, fallback prioritizes DBAs with a following Monday
-              city holiday (paired with Mon–Tue <code>CO</code>).
+              <strong>Active weekend duty.</strong> Aim for one assignment every 2–3 weekends.
+              Anyone with weekday leave or a holiday off needs approval for active weekend duty.
+              When staffing is tight, the scheduler favors a following Monday city holiday
+              paired with Monday–Tuesday <code>CO</code>.
+            </li>
+            <li>
+              <strong>Weekend standby.</strong> Weekday leave, holidays and morning shifts are allowed.
+              Prefer a DBA who worked afternoons (<code>IA</code>, <code>SLA</code> or <code>IAL</code>)
+              on both Thursday and Friday, then one of those days. Neither day is required.
+              Avoid consecutive standby weekends when possible. Weekend leave and active weekend
+              duty still exclude a DBA from standby.
             </li>
             <li>
               <strong>Month-End Spillover &amp; Shared Boundary Sync:</strong> Months ending
@@ -189,10 +196,15 @@ export const RotaRulesPanel: React.FC = () => {
               <strong>+1 Pending CO</strong>.
             </li>
             <li>
-              <strong>Leave Types &amp; Mixed Requests:</strong> Supports <code>CL</code>,{' '}
+              <strong>Leave Types &amp; Comp-Off Validation:</strong> Supports <code>CL</code>,{' '}
               <code>FL</code>, <code>SL</code>, <code>CO</code>, <code>Redeem Pending CO</code>, and{' '}
               <code>Mixed (Auto: H &rarr; PCO &rarr; CL)</code> with preceding-weekend &amp;
-              explicit-CO pairing.
+              explicit-CO pairing. Assigning <code>CO</code> requires an earned preceding weekend
+              recovery comp-off (up to 2 days per worked weekend) or available <code>Pending CO</code>
+              ; unbacked <code>CO</code> shows negative PCO balances (<code>-1</code>,{' '}
+              <code>-2</code>) with warning flags in PCO boxes, Fairness Summary, Flag Summary,
+              and cell pickers, requires audited review on manual edit, and is blocked when
+              generating or publishing a rota.
             </li>
             <li>
               <strong>Fairness &amp; Multi-Month Carry-Over:</strong> Cumulative Shifts, Weekends,

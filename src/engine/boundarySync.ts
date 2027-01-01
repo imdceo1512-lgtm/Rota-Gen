@@ -30,23 +30,28 @@ function resolveMemberIds(source: MonthRecord, target: MonthRecord, roster: Team
   return ids;
 }
 
-/** Return which dates in `sharedIsos` actually differ between `source` and `target`. */
+// An absent source cell carries no instruction. An explicit blank can clear a shift.
+function differs(source: MonthRecord, other: MonthRecord, id: string, iso: string) {
+  return (source.grid[id]?.[iso] ?? '') !== (other.grid[id]?.[iso] ?? '') ||
+    Boolean(source.metadata?.redeemedCOCells?.[id]?.[iso]) !== Boolean(other.metadata?.redeemedCOCells?.[id]?.[iso]) ||
+    (source.metadata?.holidayRefCells?.[id]?.[iso] ?? '') !== (other.metadata?.holidayRefCells?.[id]?.[iso] ?? '');
+}
+
+function shouldSync(source: MonthRecord, target: MonthRecord, id: string, iso: string, before?: MonthRecord) {
+  return source.grid[id]?.[iso] !== undefined && differs(source, target, id, iso) &&
+    (!before || differs(source, before, id, iso));
+}
+
 export function changedBoundaryDates(
   source: MonthRecord | undefined,
   target: MonthRecord | undefined,
   sharedIsos: string[],
-  roster: TeamMember[] = []
+  roster: TeamMember[] = [],
+  before?: MonthRecord
 ): string[] {
-  if (!source || !target || sharedIsos.length === 0) return [];
-  const memberIds = resolveMemberIds(source, target, roster);
-  return sharedIsos.filter((iso) => {
-    for (const id of memberIds) {
-      if ((source.grid[id]?.[iso] ?? '') !== (target.grid[id]?.[iso] ?? '')) return true;
-      if (Boolean(source.metadata?.redeemedCOCells?.[id]?.[iso]) !== Boolean(target.metadata?.redeemedCOCells?.[id]?.[iso])) return true;
-      if ((source.metadata?.holidayRefCells?.[id]?.[iso] ?? '') !== (target.metadata?.holidayRefCells?.[id]?.[iso] ?? '')) return true;
-    }
-    return false;
-  });
+  if (!source || !target || !sharedIsos.length) return [];
+  const ids = [...resolveMemberIds(source, target, roster)];
+  return sharedIsos.filter(iso => ids.some(id => shouldSync(source, target, id, iso, before)));
 }
 
 /** Check whether shared boundary dates differ between `source` and `target`. */
@@ -65,7 +70,8 @@ export function applyBoundaryCells(
   target: MonthRecord,
   sharedIsos: string[],
   roster: TeamMember[],
-  nextUpdatedAt?: string
+  nextUpdatedAt?: string,
+  before?: MonthRecord
 ): MonthRecord {
   const targetMembers = target.rosterSnapshot?.length ? target.rosterSnapshot : roster;
   const memberById = new Map(targetMembers.map((m) => [m.id, m]));
@@ -90,17 +96,17 @@ export function applyBoundaryCells(
   }
 
   for (const id of memberIds) {
+    const changed = sharedIsos.filter(iso => shouldSync(source, target, id, iso, before));
+    if (!changed.length) continue;
     const member = memberById.get(id);
     const row = (nextGrid[id] = { ...(nextGrid[id] ?? {}) });
     const workedRow = (nextWorked[id] = { ...(nextWorked[id] ?? {}) });
     const redeemedRow = (nextRedeemed[id] = { ...(nextRedeemed[id] ?? {}) });
     const refRow = (nextRefs[id] = { ...(nextRefs[id] ?? {}) });
 
-    for (const iso of sharedIsos) {
-      const code = source.grid[id]?.[iso] ?? '';
-      if (iso in row || code !== '') {
-        row[iso] = code;
-      }
+    for (const iso of changed) {
+      const code = source.grid[id][iso];
+      row[iso] = code;
 
       const srcRedeemed = Boolean(source.metadata?.redeemedCOCells?.[id]?.[iso]);
       if (srcRedeemed && (code === 'CO' || code === 'H')) {
