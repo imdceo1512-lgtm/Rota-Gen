@@ -291,7 +291,8 @@ try {
 	});
 	assert.equal(threeRoles.status, 400);
 
-  // A forged client roster snapshot cannot grant Morning leadership eligibility.
+  // A forged client roster snapshot cannot hide Morning leadership overrides from review/audit.
+  let ruleUpdatedAt = twoRoles.data.updatedAt;
   for (const code of ['SLM', 'IML']) {
     const forged = structuredClone(ruleRecord);
     forged.grid['m-6'] = { '2027-03-01': code };
@@ -299,12 +300,24 @@ try {
       { id: 'm-3', name: 'Sandeep', location: 'Chennai', role: 'SME' },
       { id: 'm-6', name: 'Hari', location: 'Chennai', role: 'SME' },
     ];
-    const rejected = await api(mf, '/api/months/2027-03?team=db2-oracle', {
+    const rejectedWithoutReason = await api(mf, '/api/months/2027-03?team=db2-oracle', {
       method: 'PUT', token: sandeepToken,
-      body: { record: forged, expectedUpdatedAt: twoRoles.data.updatedAt,
-        audit: { action: 'Manual edit', category: 'manual_edit' }, manualSaveReason: 'Emergency test' },
+      body: { record: forged, expectedUpdatedAt: ruleUpdatedAt,
+        audit: { action: 'Manual edit', category: 'manual_edit' } },
     });
-    assert.equal(rejected.status, 400, code + ' must use the stored roster role');
+    assert.equal(rejectedWithoutReason.status, 400, code + ' must still require override approval when using stored roster role');
+    const approvedOverride = await api(mf, '/api/months/2027-03?team=db2-oracle', {
+      method: 'PUT', token: sandeepToken,
+      body: { record: forged, expectedUpdatedAt: ruleUpdatedAt,
+        audit: { action: 'Manual edit', category: 'manual_edit' }, manualSaveReason: 'Emergency ' + code + ' override' },
+    });
+    assert.equal(approvedOverride.status, 200, code + ' manual override should save with audited reason');
+    ruleUpdatedAt = approvedOverride.data.updatedAt;
+    const stateAfter = await api(mf, '/api/state?team=db2-oracle', { token: sandeepToken });
+    assert.ok(stateAfter.data.auditLog.some(a =>
+      a.details?.some(d => d.includes('Manual save acknowledged: Emergency ' + code + ' override')) &&
+      a.details?.some(d => d.includes('Morning role override:'))
+    ), code + ' override must be audited against stored roster');
   }
 
 

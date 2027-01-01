@@ -1,6 +1,6 @@
 import type { DayInfo, MonthRecord, RotaGrid, ShiftCode } from '../types';
 import { addDaysIso, getExtendedMonthDays, getMonthDays, getWeekMondayIso } from '../utils/dateUtils';
-import { isActiveWorkingShift, isAfternoonShift } from './stats';
+import { isActiveWorkingShift, isAfternoonShift, isMorningShift } from './stats';
 
 export interface ProtectedBoundary {
   cells: RotaGrid;
@@ -83,18 +83,39 @@ export function canUseWeekendWeekdayRole(
   return used.size <= 2;
 }
 
+export interface WeekendViolation {
+  memberId: string;
+  weekMon: string;
+  hasMorning: boolean;
+  detail: string;
+}
+
 /** Find conflicts in actual weekend duty, including a Saturday in the prior month. */
 export function weekendWeekViolations(
   grid: RotaGrid, days: DayInfo[], carryOver?: BoundaryCarry | null
-): Array<{ memberId: string; weekMon: string }> {
-  const found: Array<{ memberId: string; weekMon: string }> = [];
+): WeekendViolation[] {
+  const found: WeekendViolation[] = [];
   const firstWeek = days[0]?.weekMonIso;
   for (const [memberId, row] of Object.entries(grid)) {
     const weeks = new Set(days.filter(d => d.isWeekend && isActiveWorkingShift(row[d.iso] ?? '')).map(d => d.weekMonIso));
     if (firstWeek && carryOver?.[memberId]?.prevBoundaryWeekendWorked) weeks.add(firstWeek);
     for (const weekMon of weeks) {
-      if (!canWorkWeekend(grid, memberId, weekMon, carryOver?.[memberId]?.prevBoundaryWeekdayRoles))
-        found.push({ memberId, weekMon });
+      const prior = carryOver?.[memberId]?.prevBoundaryWeekdayRoles;
+      if (canWorkWeekend(grid, memberId, weekMon, prior)) continue;
+      const assignments = Object.entries(weekdayRoleAssignments(grid, memberId, weekMon, prior));
+      const mornings = assignments.filter(([, code]) => isMorningShift(code));
+      const reasons = [];
+      if (mornings.length) {
+        reasons.push('Weekend DBAs cannot work weekday mornings. Remove ' +
+          mornings.map(([date, code]) => code + ' on ' + date).join(', ') + ' or reassign weekend duty.');
+      }
+      for (const [date, code] of assignments) {
+        if (isMorningShift(code)) continue;
+        if (date === addDaysIso(weekMon, 3)) reasons.push(code + ' on ' + date + ' falls on Thursday.');
+        if (!isAfternoonShift(code)) reasons.push(code + ' on ' + date + ' is outside afternoon coverage.');
+      }
+      if (assignments.length > 2) reasons.push(assignments.length + ' weekday duties exceed the normal limit of two.');
+      found.push({ memberId, weekMon, hasMorning: mornings.length > 0, detail: reasons.join(' ') });
     }
   }
   return found;
@@ -103,7 +124,7 @@ export function weekendWeekViolations(
 /** Keep unchanged legacy conflicts readable while rejecting new conflicting edits. */
 export function changedWeekendViolations(
   record: MonthRecord, previousMonth?: MonthRecord, savedRecord?: MonthRecord, savedPreviousMonth?: MonthRecord | null
-): Array<{ memberId: string; weekMon: string }> {
+): WeekendViolation[] {
   const extended = getExtendedMonthDays(record.year, record.monthIndex);
   const carry = boundaryCarryFromPrevious(previousMonth, record.year, record.monthIndex);
   const oldCarry = boundaryCarryFromPrevious(savedPreviousMonth === undefined ? previousMonth : savedPreviousMonth ?? undefined,

@@ -372,8 +372,8 @@ export const RotaGridTable: React.FC<RotaGridTableProps> = ({
                     return (
                       <td
                         key={day.iso}
-                        data-rota-member={selectionMode && !readOnly ? member.id : undefined}
-                        data-rota-date={selectionMode && !readOnly ? day.iso : undefined}
+                        data-rota-member={!readOnly ? member.id : undefined}
+                        data-rota-date={!readOnly ? day.iso : undefined}
                         role={selectionMode && !readOnly ? 'button' : undefined}
                         tabIndex={selectionMode && !readOnly ? 0 : undefined}
                         aria-pressed={selectionMode && !readOnly ? cellSelected : undefined}

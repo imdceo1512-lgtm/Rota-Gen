@@ -66,21 +66,63 @@ try {
   const date='2027-03-01';
   const march='2027-03';
   const snapshot=async()=>{const s=await state();return {record:s.months[march],auditRows:s.auditLog.length}};
-  await check('Hard scheduling rules survive force save and failed requests leave no writes',async()=>{
+  await check('No reason overrides a weekday morning for a weekend DBA, including a shared week',async()=>{
+    const before=await snapshot();
+    for(const d of [date,'2027-03-29']) for(const code of ['IM','IML','SLM']){
+      const proposed=structuredClone(before.record);
+      proposed.grid.m5[d]=code;
+      const response=await put(proposed,{manualSaveReason:reason});
+      assert.equal(response.status,400);
+      assert.match(JSON.stringify(response.body),/cannot work weekday mornings/);
+    }
+    assert.deepEqual(await snapshot(),before);
+    return {blocked:6};
+  });
+  await check('Rule-overriding manual edits require an approved reason and log every exception',async()=>{
     const before=await snapshot();
     const cases=[
-      ['m5',{[date]:'SLM'}],['m5',{[date]:'IML'}],['m5',{[date]:'IM'}],['m5',{[date]:'Gen'}],
-      ['m4',{'2027-03-04':'IA'}],['m4',{[date]:'SLA','2027-03-02':'IAL','2027-03-03':'IA'}],
-      ['m6',{[date]:'IML'}],['m7',{[date]:'SLM'}],['m1',{[date]:'SLM'}],
+      ['m5',{[date]:'SLM'},'Weekend weekday-role override'],
+      ['m5',{[date]:'IML'},'Weekend weekday-role override'],
+      ['m5',{[date]:'IM'},'Weekend weekday-role override'],
+      ['m5',{[date]:'Gen'},'Weekend weekday-role override'],
+      ['m4',{'2027-03-04':'IA'},'Weekend weekday-role override'],
+      ['m4',{[date]:'SLA','2027-03-02':'IAL','2027-03-03':'IA'},'Weekend weekday-role override'],
+      ['m6',{[date]:'IML'},'Morning role override'],
+      ['m7',{[date]:'SLM'},'Morning role override'],
+      ['m1',{[date]:'SLM'},'Morning role override'],
     ];
     for(const [id,patch] of cases){
       const r=structuredClone(before.record);
       Object.assign(r.grid[id],patch);
-      const response=await put(r,{manualSaveReason:reason});
-      assert.equal(response.status,400,id+' '+JSON.stringify(patch));
+      for(const badReason of [undefined,'   ','ab','x'.repeat(501)]){
+        const response=await put(r,{manualSaveReason:badReason});
+        assert.equal(response.status,400,id+' '+JSON.stringify(patch)+' '+String(badReason));
+      }
     }
     assert.deepEqual(await snapshot(),before);
-    return {blocked:cases.length};
+    // Approving an override with a valid reason succeeds and records both Morning & Weekend overrides in audit
+    const overridden=structuredClone(before.record);
+    Object.assign(overridden.grid.m1,{[date]:'SLM'});
+    Object.assign(overridden.grid.m4,{'2027-03-04':'IA'});
+    const ok=await put(overridden,{manualSaveReason:'Emergency override approved'});
+    assert.equal(ok.status,200);
+    const after=await snapshot();
+    assert.equal(after.record.grid.m1[date],'SLM');
+    assert.equal(after.record.grid.m4['2027-03-04'],'IA');
+    assert.equal(after.record.manualSaveOverride.reason,'Emergency override approved');
+    const latestAudit=after.auditRows > before.auditRows ? (await state()).auditLog[0] : null;
+    assert.ok(latestAudit?.details?.some(l=>l.includes('Manual save acknowledged: Emergency override approved')));
+    assert.ok(latestAudit?.details?.some(l=>l.includes('Morning role override: Member 1')));
+    assert.ok(latestAudit?.details?.some(l=>l.includes('Weekend weekday-role override: Member 4')));
+    const publicView=await state(false);
+    assert.equal(publicView.months[march].manualSaveOverride,undefined);
+    assert.equal(JSON.stringify(publicView).includes('Emergency override approved'),false);
+    // Revert back cleanly so subsequent tests see clean fixture state
+    const reverted=structuredClone(after.record);
+    reverted.grid.m1[date]='IML';
+    reverted.grid.m4['2027-03-04']='Weekend';
+    assert.equal((await put(reverted)).status,200);
+    return {guardedWithoutReason:cases.length,approvedOverrideLogged:true};
   });
   await check('A two-person Morning losing one person requires a valid, bounded reason',async()=>{
     const before=await snapshot(),r=structuredClone(before.record);

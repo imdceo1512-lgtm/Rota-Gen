@@ -8,7 +8,7 @@ import type { MonthRecord, TeamMember } from "../../src/types";
 import { changedMorningRoleViolations } from "../../src/engine/morningRoleRules";
 import { changedShiftDates, computeDayCoverage } from "../../src/engine/stats";
 import { getExtendedMonthDays } from "../../src/utils/dateUtils";
-import { weekendWriteConflict } from './weekendValidation';
+import { weekendWriteConflict, weekendWriteConflicts } from './weekendValidation';
 
 type AdminRole = "super_admin" | "admin" | "editor";
 
@@ -2183,10 +2183,6 @@ export default {
 				history[monthKey] = month;
 				const currentMemberIds = new Set(members.results.map(m => m.id));
 				const eligibilityRoster = [...members.results, ...(previousMonth?.rosterSnapshot ?? []).filter(m => !currentMemberIds.has(m.id))];
-				const invalidMorningRoles = changedMorningRoleViolations(month.grid, eligibilityRoster, previousMonth?.grid);
-				if (invalidMorningRoles.length) throw new ClientError("SLM requires an SME and IML requires an eligible DBA.");
-				const weekendConflict = weekendWriteConflict(history, savedHistory, [monthKey]);
-				if (weekendConflict) throw new ClientError(`Weekend weekday roles conflict in ${weekendConflict}. Morning and Thursday roles are blocked; the limit is two afternoon roles.`);
 				const reason = typeof body.manualSaveReason === "string" ? body.manualSaveReason.trim() : "";
 				const isManualReviewSave = Boolean(
 					existing && (existing.is_published === 1 || body.audit?.category === "manual_edit")
@@ -2194,16 +2190,28 @@ export default {
 				if (body.manualSaveReason !== undefined && (!isManualReviewSave ||
 					!!rec.isPublished !== !!existing?.is_published || reason.length < 3 || reason.length > 500))
 					throw new ClientError("A manual save acknowledgement requires an existing rota and a reason of 3 to 500 characters.");
+				const invalidMorningRoles = changedMorningRoleViolations(month.grid, eligibilityRoster, previousMonth?.grid);
+				const weekendConflicts = weekendWriteConflicts(history, savedHistory, [monthKey]);
+				const blocked = weekendConflicts.find(c => c.hasMorning);
+				if (blocked) throw new ClientError(blocked.detail);
 				const creditIssues = findCreditIssues(members.results, history, monthKey);
-				if (creditIssues.length && !reason) validateCredits(members.results, history, monthKey);
 				const changedDates = isManualReviewSave
 					? changedShiftDates(previousMonth?.grid ?? {}, month.grid)
 					: new Set<string>();
 				const coverageDates = changedDates.size ? computeDayCoverage(month.rosterSnapshot ?? members.results,
 					getExtendedMonthDays(month.year, month.monthIndex), month.grid, month.morningHeadcount, month.afternoonHeadcount)
 					.filter(d => d.isCritical && changedDates.has(d.iso)).map(d => d.iso) : [];
+				const canOverrideSave = isManualReviewSave && reason.length >= 3;
+				if (invalidMorningRoles.length && !canOverrideSave)
+					throw new ClientError("SLM requires an SME and IML requires an eligible DBA. Provide an override approval reason to save.");
+				if (weekendConflicts.length && !canOverrideSave)
+					throw new ClientError(`Weekend weekday roles conflict in ${weekendConflicts[0].monthKey}. Provide an override approval reason to save.`);
+				if (creditIssues.length && !reason) validateCredits(members.results, history, monthKey);
 				if (coverageDates.length && !reason) throw new ClientError("Review critical coverage on " + coverageDates.join(", ") + " before saving.");
-				if (reason && (creditIssues.length || coverageDates.length)) {
+				const hasManualException = Boolean(
+					invalidMorningRoles.length || weekendConflicts.length || creditIssues.length || coverageDates.length
+				);
+				if (reason && hasManualException) {
 					month.manualSaveOverride = {
 						reason, acknowledgedAt: new Date().toISOString(), acknowledgedBy: sessionUser.name,
 						creditIssueKeys: [...new Set([...(month.manualSaveOverride?.creditIssueKeys ?? []), ...creditIssues.map(i => i.key)])],
@@ -2215,8 +2223,11 @@ export default {
 				const nowIso = new Date(Math.max(Date.now(), existing?.updated_at ? Date.parse(existing.updated_at)+1 : 0)).toISOString();
 				const previous = JSON.parse(saved.results.find(r => r.month_key === monthKey)?.payload ?? "{}") as MonthPayload;
 				const details = monthChanges(existing ? previous as unknown as MonthRecord : undefined, month, members.results);
-				if (reason && (creditIssues.length || coverageDates.length)) {
+				const memberName = (id: string) => eligibilityRoster.find(m => m.id === id)?.name ?? id;
+				if (reason && hasManualException) {
 					details.push("Manual save acknowledged: " + reason);
+					for (const v of invalidMorningRoles) details.push(`Morning role override: ${memberName(v.memberId)} (${v.date}) assigned ${v.code}`);
+					for (const c of weekendConflicts) details.push(`Weekend weekday-role override: ${memberName(c.memberId)} (week of ${c.weekMon} in ${c.monthKey}) — ${c.detail}`);
 					for (const issue of creditIssues) details.push(issue.message);
 					if (coverageDates.length) details.push("Critical coverage: " + coverageDates.join(", "));
 				}
@@ -2315,8 +2326,9 @@ export default {
 				const oldRows = await env.DB.prepare('SELECT month_key, payload FROM rota_months WHERE team_id = ?')
 					.bind(teamId).all<{ month_key: string; payload: string }>();
 				const oldMonths = Object.fromEntries(oldRows.results.map(r => [r.month_key, JSON.parse(r.payload) as MonthRecord]));
-				const importConflict = weekendWriteConflict(body.months as unknown as Record<string, MonthRecord>, oldMonths, Object.keys(body.months));
-				if (importConflict) throw new ClientError(`Weekend staff cannot work weekday mornings or more than two weekday roles in ${importConflict}.`);
+				const importConflicts = weekendWriteConflicts(body.months as unknown as Record<string, MonthRecord>, oldMonths, Object.keys(body.months))
+					.filter(c => c.hasMorning || !body.months?.[c.monthKey]?.manualSaveOverride?.reason);
+				if (importConflicts.length) throw new ClientError(`Weekend staff cannot work weekday mornings or more than two weekday roles in ${importConflicts[0].monthKey}.`);
 				const nowIso = new Date().toISOString();
 				const stmts: D1PreparedStatement[] = [
 					env.DB.prepare("INSERT OR IGNORE INTO rota_month_versions (team_id, month_key, updated_at, saved_by, payload) SELECT team_id, month_key, updated_at, NULL, payload FROM rota_months WHERE team_id = ?").bind(teamId),

@@ -129,7 +129,7 @@ class CDP {
     await this.ready;
     const id = ++this.id;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(Error('CDP timeout ' + method)); }, 15000);
+      const timer = setTimeout(() => { this.pending.delete(id); reject(Error('CDP timeout ' + method)); }, method === 'Page.navigate' ? 60000 : 15000);
       this.pending.set(id, { resolve, reject, timer }); this.ws.send(JSON.stringify({ id, method, params }));
     });
   }
@@ -484,7 +484,7 @@ async function browserRun(label, exe) {
       await click('Save Changes');
       if (await page.eval("!!document.querySelector('#manual-save-reason')")) {
         await setFormValue('#manual-save-reason','Automated test of acknowledged coverage exception');
-        await click('Force save');
+        await click('Approve & Force save');
       }
     };
     await check(label+' draft opens as a list until Edit Inputs',async()=>{
@@ -655,16 +655,68 @@ async function browserRun(label, exe) {
       await sleep(300);
       await page.eval("document.querySelector('button[title=\"Sick Leave\"]').click()");
       await sleep(300); await click('Save Changes');
-      const blocked=await page.eval("({dialog:!!document.querySelector('#manual-save-reason'), disabled:[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='Force save')?.disabled})");
-      if(!blocked.dialog||!blocked.disabled)throw Error(JSON.stringify(blocked));
+      const dialog=await page.eval("({title:document.querySelector('#manual-save-title')?.innerText, reason:!!document.querySelector('#manual-save-reason'), disabled:[...document.querySelectorAll('button')].find(b=>b.innerText.includes('Force save'))?.disabled})");
+      if(!dialog.reason||!dialog.disabled||dialog.title?.includes('blocked'))throw Error(JSON.stringify(dialog));
       if(!await page.eval("document.querySelector('#manual-save-title').closest('[role=dialog]').innerText.includes('missing SLM')"))
         throw Error('The force-save dialog must name the missing SLM role');
       await setFormValue('#manual-save-reason','Emergency test coverage adjustment');
-      await click('Force save');
+      await click('Approve & Force save');
       const saved=await waitFor(async () => { const r=await readMonth(); return r.manualSaveOverride?.reason==='Emergency test coverage adjustment' ? r : false; }, 'force save persistence');
       const audit=await db.prepare("SELECT details FROM rota_audit_log WHERE month_key=? AND category='manual_edit' ORDER BY timestamp DESC LIMIT 1").bind(key).first();
       if(saved.manualSaveOverride?.reason!=='Emergency test coverage adjustment'||!audit?.details?.includes('Emergency test coverage adjustment'))throw Error(JSON.stringify({override:saved.manualSaveOverride,audit}));
       return {reasonRecorded:true,forceRequired:true};
+    });
+    // Select against the saved grid. A displayed Weekend placeholder alone does not prove active duty.
+    const editWeekdayCell = async (record, kind, code) => {
+      const cells = await page.eval(`[...document.querySelectorAll('td[data-rota-member]')].map(e=>({member:e.dataset.rotaMember,date:e.dataset.rotaDate}))`);
+      const target = cells.find(({member,date}) => {
+        const row=record.grid[member], dow=new Date(date).getUTCDay();
+        if(!row||dow===0||dow===6)return false;
+        const hasWeekend=[6,7].some(day=>api.isActiveWorkingShift(row[api.addDaysIso(date,day-dow)]??''));
+        if(kind==='mid')return !hasWeekend && roster.find(m=>m.id===member)?.role==='Mid' && api.isActiveWorkingShift(row[date]??'');
+        return hasWeekend && row[date]==='Weekend' && dow===4;
+      });
+      if(!target)throw Error('No eligible test cell for '+kind);
+      const selector='td[data-rota-member="'+target.member+'"][data-rota-date="'+target.date+'"]';
+      await page.eval('document.querySelector('+JSON.stringify(selector)+').click()');
+      await waitFor(()=>page.eval(`(()=>{const btn=[...document.querySelectorAll('button[title]')].find(b=>b.innerText.trim()===${JSON.stringify(code)} && b.parentElement.parentElement.innerText.includes('Close (Esc)'));if(!btn)return false;btn.click();return true})()`),'shift picker '+code);
+      await waitFor(()=>page.eval(`document.querySelector(${JSON.stringify(selector)})?.innerText.trim()===${JSON.stringify(code)}`),'changed cell '+code);
+      await click('Save Changes');
+      return target;
+    };
+    await check(label+' weekend mornings cannot be approved and leave the database unchanged',async()=>{
+      const before=await readMonth();
+      await click('Manual Edit'); await click('Grid');
+      const {date}=await editWeekdayCell(before,'weekend','SLM');
+      const dialog=await page.eval(`(()=>{const el=document.querySelector('#manual-save-title')?.closest('[role=dialog]');return {text:el?.textContent,force:!!el?.querySelector('textarea,button[type=submit]')}})()`);
+      if(dialog.text)await click('Review edits');
+      if(await page.eval("!!document.querySelector('td[data-rota-member]')"))await click('Cancel');
+      if(dialog.force||!dialog.text?.includes(date)||!dialog.text?.includes('cannot work weekday mornings'))throw Error(JSON.stringify({date,dialog}));
+      const after=await readMonth();
+      if(JSON.stringify(after)!==JSON.stringify(before))throw Error('Blocked save persisted a change');
+      return {date,unchanged:true};
+    });
+    await check(label+' manual exceptions require approval and persist the exact cell and audit event',async()=>{
+      await click('Manual Edit'); await click('Grid');
+      const wkCell=await editWeekdayCell(await readMonth(),'weekend','IA');
+      const wkDialog=await page.eval("({reason:!!document.querySelector('#manual-save-reason'), disabled:document.querySelector('#manual-save-title')?.closest('[role=dialog]')?.querySelector('button[type=submit]')?.disabled, issues:document.querySelector('[aria-label=\"Manual save issues\"]')?.innerText||''})");
+      if(!wkDialog.reason||!wkDialog.disabled||!wkDialog.issues.includes('Thursday')||!wkDialog.issues.includes(wkCell.date))throw Error(JSON.stringify(wkDialog));
+      await setFormValue('#manual-save-reason','Emergency Thursday afternoon coverage');
+      await click('Approve & Force save');
+      await waitFor(async () => { const r=await readMonth(); return r.manualSaveOverride?.reason==='Emergency Thursday afternoon coverage' && r.grid?.[wkCell.member]?.[wkCell.date]==='IA'; }, 'Thursday override save');
+      const wkAudit=await db.prepare("SELECT details FROM rota_audit_log WHERE month_key=? AND category='manual_edit' ORDER BY timestamp DESC LIMIT 1").bind(key).first();
+      if(!wkAudit?.details?.includes('Weekend weekday-role override:'))throw Error(JSON.stringify({wkAudit}));
+      // Also test Mid member assigned SLM (Morning role eligibility override)
+      await click('Manual Edit'); await click('Grid');
+      const midCell=await editWeekdayCell(await readMonth(),'mid','SLM');
+      const midDialog=await page.eval("({reason:!!document.querySelector('#manual-save-reason'), issues:document.querySelector('[aria-label=\"Manual save issues\"]')?.innerText||''})");
+      if(!midDialog.reason||!midDialog.issues.includes('SLM requires an SME role'))throw Error(JSON.stringify(midDialog));
+      await setFormValue('#manual-save-reason','Emergency SME absence SLM override');
+      await click('Approve & Force save');
+      const midSaved=await waitFor(async () => { const r=await readMonth(); return r.manualSaveOverride?.reason==='Emergency SME absence SLM override' && r.grid?.[midCell.member]?.[midCell.date]==='SLM' ? r : false; }, 'morning role override save');
+      const midAudit=await db.prepare("SELECT details FROM rota_audit_log WHERE month_key=? AND category='manual_edit' ORDER BY timestamp DESC LIMIT 1").bind(key).first();
+      if(!midSaved||!midAudit?.details?.includes('Morning role override:'))throw Error(JSON.stringify({midAudit}));
+      return {weekendOverride:true,morningRoleOverride:true};
     });
     await check(label+' fairness and audit',async()=>{
       await page.eval("[...document.querySelectorAll('button')].find(b=>b.innerText.startsWith('Fairness')).click()");

@@ -45,7 +45,7 @@ import { validateCredits, validateMonth, requestedCredits, findCreditIssues } fr
 import { computeCarryOver } from './engine/carryOver';
 import { generateRota } from './engine/scheduler';
 import { changedMorningRoleViolations } from './engine/morningRoleRules';
-import { canUseWeekendWeekdayRole, canWorkWeekend, protectedEndBoundary, weekendWeekViolations } from './engine/weekendWeekRules';
+import { canUseWeekendWeekdayRole, canWorkWeekend, changedWeekendViolations, protectedEndBoundary, weekendWeekViolations } from './engine/weekendWeekRules';
 import {
   changedShiftDates,
   computeDayCoverage,
@@ -1400,28 +1400,40 @@ export function App() {
 
   const handleSaveManualEdits = (reason?: string) => {
     if (!canEditCurrentTeam || !draftGrid) return;
-    const invalidMorningRoles = changedMorningRoleViolations(draftGrid, displayedRoster, activeRecord.grid);
-    if (invalidMorningRoles.length) {
-      setManualSaveWarning({ blocked: true, issues: invalidMorningRoles.map(v =>
-        (displayedRoster.find(m => m.id === v.memberId)?.name ?? v.memberId) + ' · ' + v.date + ' — ' + v.code + ' requires an eligible role.') });
-      return;
-    }
-    const conflicts = weekendWeekViolations(draftGrid, days, carryOver).filter(({ memberId, weekMon }) =>
-      days.some(d => d.weekMonIso === weekMon &&
-        (draftGrid[memberId]?.[d.iso] ?? '') !== (activeRecord.grid[memberId]?.[d.iso] ?? ''))
-    );
-    if (conflicts.length) {
-      setManualSaveWarning({
-        blocked: true,
-        issues: conflicts.map(c => (displayedRoster.find(m => m.id === c.memberId)?.name ?? c.memberId) +
-          ' · week of ' + c.weekMon + ' — weekend staff may take at most two non-Thursday afternoon roles and no weekday Morning roles.'),
-      });
-      return;
-    }
     const candidate: MonthRecord = {
       ...activeRecord, grid: draftGrid, metadata: displayedMetadata,
       rosterSnapshot: displayedRoster, hasGenerated: true,
     };
+    const invalidMorningRoles = changedMorningRoleViolations(draftGrid, displayedRoster, activeRecord.grid);
+    const morningRoleIssues = invalidMorningRoles.map(v => {
+      const member = displayedRoster.find(m => m.id === v.memberId);
+      const memberLabel = member ? `${member.name} (${member.role})` : v.memberId;
+      return v.code === 'SLM'
+        ? `${memberLabel} · ${v.date} — SLM requires an SME role.`
+        : `${memberLabel} · ${v.date} — ${v.code} is normally restricted for ${member?.role ?? 'this role'} (requires SME, Mid, Junior, or Sub Junior).`;
+    });
+    const currentConflicts = weekendWeekViolations(draftGrid, days, carryOver).filter(({ memberId, weekMon }) =>
+      days.some(d => d.weekMonIso === weekMon &&
+        (draftGrid[memberId]?.[d.iso] ?? '') !== (activeRecord.grid[memberId]?.[d.iso] ?? ''))
+    );
+    const nextMonthDt = new Date(year, monthIndex + 1, 1);
+    const nextRec = allRecords[toMonthKey(nextMonthDt.getFullYear(), nextMonthDt.getMonth())];
+    const nextBoundaryConflicts = nextRec?.hasGenerated
+      ? changedWeekendViolations(nextRec, candidate, nextRec, activeRecord)
+      : [];
+    const weekendConflicts = [...currentConflicts, ...nextBoundaryConflicts];
+    const blocked = weekendConflicts.some(c => c.hasMorning);
+    const seenConflictWeeks = new Set<string>();
+    const weekendConflictIssues: string[] = [];
+    for (const c of weekendConflicts) {
+      const pairKey = `${c.memberId}|${c.weekMon}|${c.detail}`;
+      if (seenConflictWeeks.has(pairKey)) continue;
+      seenConflictWeeks.add(pairKey);
+      const name = displayedRoster.find(m => m.id === c.memberId)?.name ?? c.memberId;
+      weekendConflictIssues.push(
+        `${name} · week of ${c.weekMon} — ${c.detail}`
+      );
+    }
     const creditIssues = findCreditIssues(roster, { ...allRecords, [currentMonthKey]: candidate }, currentMonthKey);
     const changedDates = changedShiftDates(activeRecord.grid, draftGrid);
     const gaps = computeDayCoverage(displayedRoster, days, draftGrid,
@@ -1429,11 +1441,13 @@ export function App() {
       .filter(d => d.isCritical && changedDates.has(d.iso));
     const coverageDates = gaps.map(d => d.iso);
     const issues = [
+      ...morningRoleIssues,
+      ...weekendConflictIssues,
       ...creditIssues.map(i => i.message),
       ...gaps.map(day => day.iso + ' — ' + day.warnings.join(', ')),
     ];
-    if (issues.length && !reason) {
-      setManualSaveWarning({ issues, blocked: false });
+    if (blocked || (issues.length && !reason)) {
+      setManualSaveWarning({ issues, blocked });
       return;
     }
     const manualReason = issues.length && reason ? reason : undefined;
@@ -1525,7 +1539,7 @@ export function App() {
             }): ${preview}${extra}`,
             category: 'manual_edit',
             isPostPublish: postPublish,
-            details: netDetails,
+            details: manualReason ? [...netDetails, `Override approved: ${manualReason}`, ...issues] : netDetails,
           }
         : undefined,
       manualReason

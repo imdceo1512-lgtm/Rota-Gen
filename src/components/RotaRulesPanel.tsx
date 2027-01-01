@@ -40,16 +40,16 @@ export const RotaRulesPanel: React.FC = () => {
             <li>
               <strong>SME:</strong> At least <strong>1 SME mandatory</strong> on every shift (
               <code>IM</code> and <code>IA</code>, weekdays &amp; weekends). <code>SLM</code>{' '}
-              (Morning Shift Lead) is strictly <strong>SME only</strong>, and <code>SLA</code>{' '}
+              (Morning Shift Lead) requires an SME during generation, and <code>SLA</code>{' '}
               primarily rotates among SMEs. Eligible for Alerts (<code>IML</code> /{' '}
               <code>IAL</code>) <strong>only in rare/no-option cases</strong> when no{' '}
               <code>Mid</code>, <code>Junior</code>, or <code>Sub Junior</code> is free.
             </li>
             <li>
               <strong>Mid:</strong> Rotates regular shifts, Alerts (<code>IML</code> /{' '}
-              <code>IAL</code>), and weekends. Eligible for <strong><code>SLA</code></strong> only
-              when another <code>SME</code> is also on <code>IA</code> and enough primary Alert DBAs
-              remain free for <code>IML</code>/<code>IAL</code> (never <code>SLM</code>).
+              <code>IAL</code>), and weekends. After filling <code>SLM</code> and <code>IML</code>,
+              the scheduler gives an available Mid <code>SLA</code> before asking a weekend DBA
+              if no weekday SME is free. Missing SME coverage still raises a warning.
             </li>
             <li>
               <strong>Junior:</strong> Rotates regular shifts, Alerts (<code>IML</code> /{' '}
@@ -140,10 +140,11 @@ export const RotaRulesPanel: React.FC = () => {
               carry seamlessly into the next month without breaking the week mid-way or double-counting totals.
             </li>
             <li>
-              <strong>Extreme No-Go Overrides:</strong> Afternoon-only (<code>SLA</code>,{' '}
-              <code>IAL</code>, <code>IA</code>) on non-Thursday weekdays, requiring admin approval.
-              Morning roles are always blocked and each weekend DBA can hold at most two weekday
-              roles in the same Mon–Sun week, including dates in an adjacent month.
+              <strong>Manual overrides.</strong> Weekend DBAs cannot work weekday mornings in the same
+              week, including weeks split across months. This restriction applies even to manual edits.
+              Generated exceptions allow at most two afternoon duties and exclude Thursdays.
+              For other manual exceptions, review the affected dates and enter an approval reason.
+              History &amp; Audit records who approved the change and why.
             </li>
           </ul>
         </section>

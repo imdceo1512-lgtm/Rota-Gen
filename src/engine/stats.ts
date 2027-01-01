@@ -866,6 +866,16 @@ export function computeFlagSummary(input: {
             severity: 'info',
           });
         }
+        if ((code === 'SLM' || code === 'IML') && !validMorningRole(code, m)) {
+          pushFlag({
+            id: `flag-morning-override-${day.iso}-${m.id}`,
+            category: 'rare_role',
+            dateIso: day.iso,
+            dateLabel: day.shortLabel,
+            message: `${day.shortLabel}: ${code} overridden onto ${m.role} (${m.name})`,
+            severity: 'error',
+          });
+        }
       }
 
       for (const wkMember of weekendWorkersByWeek.get(day.weekMonIso) ?? []) {

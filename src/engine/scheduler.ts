@@ -977,10 +977,36 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       }
     }
 
+    // Keep both mandatory morning roles when a weekend replacement is available.
+    // A replacement with weekday leave still goes through the approval proposal below.
+    const morningPools = days.filter(d => d.weekMonIso === wk.weekMonDate && !d.isWeekend &&
+      !preservedBoundaryWeekdayIsos.has(d.iso)).map(d =>
+      nonLeadRoster.filter(m => m.role !== 'New Joinee' && grid[m.id]?.[d.iso] === ''));
+    const morningLoss = (candidate: TeamMember) => {
+      let lost = 0;
+      for (const pool of morningPools) {
+        if (!pool.includes(candidate)) continue;
+        const others = pool.filter(m => m.id !== candidate.id && !usedIds.has(m.id));
+        // One available DBA can cover one role. Two can cover both if one is an SME.
+        if (!others.length || (candidate.role === 'SME' && !others.some(m => m.role === 'SME')) ||
+            (others.length === 1 && others[0].role === 'SME')) lost++;
+      }
+      return lost;
+    };
     const pickOne = (pool: TeamMember[]): TeamMember | null => {
-      const found = pool.find((m) => !usedIds.has(m.id));
-      if (found) usedIds.add(found.id);
-      return found ?? null;
+      const choices = pool.filter(m => !usedIds.has(m.id));
+      const found = choices.sort((a, b) => morningLoss(a) - morningLoss(b))[0];
+      if (!found) return null;
+      const loss = morningLoss(found);
+      const openSmeSlots = Number(!chosenIM.some(m => m.role === 'SME')) +
+        Number(!chosenIA.some(m => m.role === 'SME'));
+      // Keep enough weekend SMEs to fill both sides, including any reserved slot.
+      if (loss && found.role === 'SME' &&
+          availWeekendStaff.filter(m => m.role === 'SME' && !usedIds.has(m.id)).length > openSmeSlots &&
+          weekdayOffPool.some(m =>
+        m.role === 'SME' && !usedIds.has(m.id) && morningLoss(m) < loss)) return null;
+      usedIds.add(found.id);
+      return found;
     };
 
     const eligibleSMEs = sortByWeekendFairness(
@@ -1118,7 +1144,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       );
       // A non-SME cannot resolve a missing-SME warning. A later generic
       // slot proposal may still offer non-SME coverage when the slot is empty.
-      const cand = pool[0];
+      const cand = pool.sort((a, b) => morningLoss(a) - morningLoss(b))[0];
       if (!cand) return;
       proposedWeekendIds.add(cand.id);
       proposedWeekendRoles.add(missingRole);
@@ -1762,12 +1788,39 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       if (slmCandidate) holders.SLM = slmCandidate.id;
     }
 
+    const hasFreeNonWeekendSmeForIa = available.some(
+      (m) => canHoldWeekdaySpecialRole(m) && !assignedIds.has(m.id) && m.role === 'SME'
+    );
+    const alertPoolForIml = (nonHolidayAvailable.length > 0 ? nonHolidayAvailable : holidayAvailable).filter(
+      (m) =>
+        canHoldWeekdaySpecialRole(m) &&
+        !assignedIds.has(m.id) &&
+        (m.role === 'Junior' || m.role === 'Sub Junior')
+    );
+    const preserveMidForSla =
+      !hasFreeNonWeekendSmeForIa &&
+      available.some((m) => canHoldWeekdaySpecialRole(m) && !assignedIds.has(m.id) && m.role === 'Mid') &&
+      alertPoolForIml.length > 0;
+    const sortForIml = (a: TeamMember, b: TeamMember) => {
+      if (preserveMidForSla) {
+        const rank = (m: TeamMember) => (m.role === 'Junior' || m.role === 'Sub Junior' ? 0 : m.role === 'Mid' ? 1 : 2);
+        const rDiff = rank(a) - rank(b);
+        if (rDiff !== 0) return rDiff;
+        const aIsIal = a.id === holders.IAL ? 1 : 0;
+        const bIsIal = b.id === holders.IAL ? 1 : 0;
+        if (aIsIal !== bIsIal) return aIsIal - bIsIal;
+      }
+      return byFewestAlerts('IM')(a, b);
+    };
+
     const prevImlRole = holders.IML ? memberById.get(holders.IML)?.role : undefined;
     const otherPrimaryAlertFree = nonHolidayAvailable.some(
       (x) => canHoldWeekdaySpecialRole(x) && !assignedIds.has(x.id) && isPrimaryAlertRole(x.role)
     );
     let imlCandidate: TeamMember | undefined =
-      prevImlRole && isPrimaryAlertRole(prevImlRole)
+      prevImlRole &&
+      isPrimaryAlertRole(prevImlRole) &&
+      !(prevImlRole === 'Mid' && preserveMidForSla)
         ? reuseHolderIfAvailable(holders.IML, 'IM') ?? undefined
         : undefined;
     if (!imlCandidate && prevImlRole === 'SME' && !otherPrimaryAlertFree) {
@@ -1784,14 +1837,14 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
             isAlertEligibleRole(m.role) &&
             m.id !== slmCandidate?.id
         )
-        .sort(byFewestAlerts('IM'))[0];
+        .sort(sortForIml)[0];
       if (existing && (isPrimaryAlertRole(existing.role) || !nonHolidayAvailable.some((x) => canHoldWeekdaySpecialRole(x) && !assignedIds.has(x.id) && isPrimaryAlertRole(x.role)))) {
         imlCandidate = existing;
       } else {
         const picked = pickWithHolidayPriority(
           (m) => canHoldWeekdaySpecialRole(m) && isAlertEligibleRole(m.role),
           'IM',
-          byFewestAlerts('IM')
+          sortForIml
         );
         if (picked) {
           imAssigned.push(picked);
@@ -1816,14 +1869,18 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     const otherSmeIfReusingMid = nonHolidayAvailable.some(
       (x) => !assignedIds.has(x.id) && x.role === 'SME'
     );
-    const allowReuseSlaMid = !anyFreeSmeForSla && otherSmeIfReusingMid && otherAlertsIfReusingMid >= 2;
+    const allowReuseSlaMid =
+      !anyFreeSmeForSla &&
+      (!hasFreeNonWeekendSmeForIa || (otherSmeIfReusingMid && otherAlertsIfReusingMid >= 2));
     let slaCandidate: TeamMember | undefined =
       !(prevSlaRole === 'Mid' && !allowReuseSlaMid)
         ? reuseHolderIfAvailable(holders.SLA, 'IA') ?? undefined
         : undefined;
     const prevIalRole = holders.IAL ? memberById.get(holders.IAL)?.role : undefined;
     let ialCandidate: TeamMember | undefined =
-      prevIalRole && isPrimaryAlertRole(prevIalRole)
+      prevIalRole &&
+      isPrimaryAlertRole(prevIalRole) &&
+      !(prevIalRole === 'Mid' && !hasFreeNonWeekendSmeForIa)
         ? reuseHolderIfAvailable(holders.IAL, 'IA') ?? undefined
         : undefined;
     if (!ialCandidate && prevIalRole === 'SME' &&
@@ -1839,10 +1896,10 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       if (iaSme) iaAssigned.push(iaSme);
     }
 
-    // Fill missing SLA: SME, OR Mid ONLY when another SME is also in IA and >= 2 other Alert DBAs remain free
+    // Fill missing SLA: SME, OR Mid when another SME is in IA with alert support OR when no non-weekend SME option exists
     const iaHasSMEOnShift = iaAssigned.some((m) => m.role === 'SME');
-    if (slaCandidate && slaCandidate.role === 'Mid' && !iaHasSMEOnShift) {
-      // Mid cannot hold SLA without another SME in IA shift
+    if (slaCandidate && slaCandidate.role === 'Mid' && !iaHasSMEOnShift && hasFreeNonWeekendSmeForIa) {
+      // Mid cannot hold SLA when an SME option is available without SME guidance
       slaCandidate = undefined;
       delete holders.SLA;
     }
@@ -1861,10 +1918,12 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
           x.role !== 'Mid' &&
           isPrimaryAlertRole(x.role)
       ).length;
+      const noNonWeekendSmeOption = !iaHasSMEOnShift && !hasFreeNonWeekendSmeForIa;
       const canMidTakeSLA =
-        iaHasSMEOnShift &&
-        nonHolidayAvailable.length > 0 &&
-        coveredAlertsNonMid + freeAlertsNonMid >= 2;
+        noNonWeekendSmeOption ||
+        (iaHasSMEOnShift &&
+          nonHolidayAvailable.length > 0 &&
+          coveredAlertsNonMid + freeAlertsNonMid >= 2);
 
       const inIaPool = [...iaAssigned].filter(
         (m) =>
@@ -1901,6 +1960,10 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         if (picked) {
           iaAssigned.push(picked);
           slaCandidate = picked;
+        } else if (noNonWeekendSmeOption && ialCandidate?.role === 'Mid') {
+          slaCandidate = ialCandidate;
+          ialCandidate = undefined;
+          delete holders.IAL;
         }
       }
       if (slaCandidate) holders.SLA = slaCandidate.id;
@@ -2176,7 +2239,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       const iaProjectedCount =
         iaAssigned.length + (slaProposed ? 1 : 0) + (ialProposed ? 1 : 0);
       const iaHasSme =
-        iaAssigned.some((m) => m.role === 'SME') || slaProposed?.role === 'SME';
+        iaAssigned.some((m) => m.role === 'SME') || slaProposed?.role === 'SME' || ialProposed?.role === 'SME';
       if (!iaHasSme) {
         proposeWeekendOverride(
           'IA',
