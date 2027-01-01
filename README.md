@@ -7,7 +7,8 @@ Real-time React + TypeScript + Tailwind CSS shift scheduling dashboard for multi
 - **Excel-Style Monthly Grid & Mobile Cards:** Sticky Member/Location/Role and Fairness summary columns, multi-city holiday dots, distinct weekend vs. weekday colors (`Wknd IM`, `Wknd IA`, `Wknd Gen`), month-end spillover through Sunday, daily shift coverage checks, and a responsive Day-by-Day Card View highlighting today&apos;s date automatically.
 - **Role-Aware Scheduling Engine:**
   - Enforces mandatory `SME` presence on every shift (`IM` & `IA`, weekdays & weekends).
-  - Continuous weekly `SLM` (`SME` only), `IML` / `IAL` (`Mid` / `Junior` / `Sub Junior`), and `SLA` (`SME`, or `Mid` when another `SME` is in shift and Alert DBAs remain available).
+  - Continuous weekly `SLM` (`SME` only), `IML` / `IAL` (`Mid` / `Junior` / `Sub Junior` prioritizing consecutive unbroken days and same-week shift consistency), and `SLA` (`SME`, or `Mid` when no non-weekend `SME` is free, under `SME` guidance, or anchoring a week ahead of a mid-week `SME` gap). Plain `IA` is non-mandatory (least preference) and bargains down to `0` under heavy leaves without pulling Weekend DBAs into plain `IA`; weekend `IAL` exceptions prefer `Mid`/`Junior` before `SME`.
+  - Bidirectional shared month-boundary sync (`worker/` + UI preview/pull) keeps split-week boundary dates (`Mon–Sun`) aligned across adjacent months while preserving inherited boundary notices across Draft regeneration.
   - Supports `Lead` and `New Joinee` (`IA`-only weekdays, excluded from workable coverage & weekends) and `Sub Junior` (weekday shifts & Alerts, excluded from weekends & `STANDBY`).
   - Default **3-person** weekends (`IM`, `IA`, `Gen` + `STANDBY`) and **4-person** weekends (`IM`, `IML`, `IA`, `IAL`), staggered next-week `CO`, multi-month weekend spacing, and Extreme No-Go override confirmation modal (never Thursdays or Morning roles).
 - **Holidays, Mixed Leave & Pending CO:**
@@ -33,6 +34,14 @@ npm ci
 npm ci --prefix worker
 npm run dev
 ```
+
+For an isolated local QA session seeded read-only with live data (without ever touching live D1), run:
+
+```powershell
+npm run dev:live
+```
+
+Sign in read-only when prompted if you also want private live Drafts & Inputs (such as `2027-01`) pulled into the local temporary database, or press Enter for public-only teams and published months (or pass `--backup="path/to/backup.json"`).
 
 Open the local URL printed in the terminal. The same terminal shows the temporary Super Admin password for Sandeep. Look for **Test Member 1** and **Local QA** before editing. Use only sample data and test credentials.
 

@@ -193,10 +193,10 @@ for (const d of ['2027-01-12', '2027-01-13', '2027-01-14']) {
   assert.equal(fixedWeek.grid.r11[d], 'SLA');
   assert.equal(fixedWeek.grid.r5[d], 'SLM');
   assert.equal(Object.values(fixedWeek.grid).filter(row => row[d] === 'IML').length, 1);
-  assert.ok(!fixedWeek.extremeOverrides.some(o => o.dateIso===d && o.role==='SLA'));
+  assert.ok(!fixedWeek.extremeOverrides.some(o => o.dateIso===d && (o.role==='SLA' || o.role==='IA')));
   console.log(d, 'fixed lineup', ['SLM','IML','SLA','IAL'].map(code => [code,midSlaRoster.find(m=>fixedWeek.grid[m.id][d]===code)?.id]),'proposals', fixedWeek.extremeOverrides.filter(o=>o.dateIso===d).map(o=>[o.memberId,o.role]));
   assert.equal(midSlaOut.grid.r11[d], 'SLA', 'Available non-weekend Mid should cover SLA on ' + d);
-  assert.equal(midSlaOut.extremeOverrides.some(o => o.dateIso === d && o.role === 'SLA'), false, 'Weekend DBA must not be proposed for SLA when Mid can cover ' + d);
+  assert.equal(midSlaOut.extremeOverrides.some(o => o.dateIso === d && (o.role === 'SLA' || o.role === 'IA')), false, 'Weekend DBA must not be proposed for SLA or non-mandatory IA on ' + d);
 }
 
 // With a single SME and Mid, retain both morning roles unless a Junior can cover IML.
@@ -224,6 +224,64 @@ for (const index of [0, 1, 2, 9]) for (const reverse of [false, true]) {
   }
 }
 console.log('General Mid SLA and mandatory IML fallback cases passed', midChecks);
+
+// When only a 1-day SME is free before an upcoming SME gap in the same week,
+// anchor SLA with a continuous Mid for the full week so IML/IAL stay continuous without mid-week flips,
+// and prefer a Weekend Mid over a Weekend SME for mandatory IAL proposals.
+const contRoster = [
+  { id: 'c-v', name: 'Vinay', role: 'SME', location: 'Bangalore' },
+  { id: 'c-k', name: 'Kiran', role: 'SME', location: 'Bangalore' },
+  { id: 'c-h', name: 'Hari', role: 'Lead', location: 'Chennai' },
+  { id: 'c-a', name: 'Alisha', role: 'SME', location: 'Pune' },
+  { id: 'c-su', name: 'Sudhakar', role: 'SME', location: 'Bangalore' },
+  { id: 'c-n', name: 'Niveththa', role: 'SME', location: 'Chennai' },
+  { id: 'c-sa', name: 'Sandeep', role: 'SME', location: 'Chennai' },
+  { id: 'c-sr', name: 'Sriram', role: 'Junior', location: 'Chennai' },
+  { id: 'c-l', name: 'Lavanth', role: 'Junior', location: 'Chennai' },
+  { id: 'c-srk', name: 'Surekha', role: 'Junior', location: 'Bangalore' },
+  { id: 'c-vb', name: 'Vaibhav', role: 'Mid', location: 'Pune' },
+  { id: 'c-d', name: 'Dnyandip', role: 'Mid', location: 'Pune' },
+];
+const contOut = api.generateRota({
+  roster: contRoster,
+  days: slaDays,
+  holidays: { Chennai: ['2027-01-01', '2027-01-15'], Pune: ['2027-01-15', '2027-01-26'], Bangalore: ['2027-01-15', '2027-01-26'] },
+  leaveRequests: [
+    { id: 'cl-v', memberId: 'c-v', dates: ['2027-01-12', '2027-01-13', '2027-01-14'], type: 'Mixed (Auto)' },
+    { id: 'cl-a', memberId: 'c-a', dates: ['2027-01-12'], type: 'CL' },
+    { id: 'cl-su', memberId: 'c-su', dates: ['2027-01-11', '2027-01-12', '2027-01-13', '2027-01-14'], type: 'CL' },
+    { id: 'cl-sa1', memberId: 'c-sa', dates: ['2027-01-11', '2027-01-12'], type: 'CO' },
+    { id: 'cl-sa2', memberId: 'c-sa', dates: ['2027-01-13', '2027-01-14'], type: 'CL' },
+    { id: 'cl-sr', memberId: 'c-sr', dates: ['2027-01-14'], type: 'CL' },
+    { id: 'cl-l', memberId: 'c-l', dates: ['2027-01-12', '2027-01-13'], type: 'CL' },
+    { id: 'cl-srk', memberId: 'c-srk', dates: ['2027-01-13', '2027-01-14'], type: 'CO' },
+    ...['c-su', 'c-n', 'c-sa', 'c-sr', 'c-srk'].map((id, i) => ({
+      id: 'h15-' + i, memberId: id, dates: ['2027-01-15'], type: 'Holiday Off (H)',
+    })),
+  ],
+  weekends: api.buildWeekendsForMonth(2027, 0),
+  protectedEndBoundary: {
+    cells: {
+      'c-k': { '2027-01-16': 'IM', '2027-01-17': 'IM' },
+      'c-a': { '2027-01-16': 'IA', '2027-01-17': 'IA' },
+      'c-vb': { '2027-01-16': 'Gen', '2027-01-17': 'Gen' },
+      'c-sr': { '2027-01-16': 'STANDBY', '2027-01-17': 'STANDBY' },
+    },
+    redeemed: {},
+    holidayRefs: {},
+  },
+});
+for (const d of ['2027-01-11', '2027-01-12', '2027-01-13', '2027-01-14', '2027-01-15']) {
+  assert.equal(contOut.grid['c-d'][d], 'SLA', 'Dnyandip continuous SLA on ' + d);
+}
+for (const d of ['2027-01-11', '2027-01-12', '2027-01-13']) {
+  assert.equal(contOut.grid['c-sr'][d], 'IML', 'Sriram continuous IML on ' + d);
+}
+for (const d of ['2027-01-11', '2027-01-12']) {
+  assert.equal(contOut.grid['c-srk'][d], 'IAL', 'Surekha continuous IAL on ' + d);
+}
+assert.equal(contOut.extremeOverrides.some(o => ['2027-01-11','2027-01-12','2027-01-13','2027-01-14','2027-01-15'].includes(o.dateIso) && o.role === 'IA'), false);
+assert.equal(contOut.extremeOverrides.some(o => o.dateIso === '2027-01-15' && o.role === 'IAL' && o.memberId === 'c-vb'), true, 'Weekend Mid preferred over Weekend SME for IAL on Jan 15');
 
 console.log('Version retention, rollover, scope, direct cell selection, full-month regeneration and scheduler rules passed.');
 await import('./audit-weekend-boundaries.mjs');

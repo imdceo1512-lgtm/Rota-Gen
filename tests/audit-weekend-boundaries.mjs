@@ -5,6 +5,7 @@ const bundle = await build({
   stdin: { contents: `export * from './src/engine/scheduler';
     export * from './src/engine/carryOver';
     export * from './src/engine/stats';
+    export * from './src/engine/boundarySync';
     export * from './src/engine/weekendWeekRules';
     export * from './worker/src/weekendValidation';
     export * from './src/utils/dateUtils';`, resolveDir: process.cwd(), loader: 'ts' },
@@ -124,4 +125,68 @@ badDec.grid[weekendMember.id]['2027-01-02'] = '';
 badDec.grid[weekendMember.id]['2027-01-03'] = '';
 assert.equal(api.weekendWriteConflict({ '2026-12': badDec, '2027-01': jan.record },
   { '2026-12': dec.record, '2027-01': jan.record }, ['2026-12']), '2027-01', 'Check the successor too');
+
+// Syncing overflow boundary edits from Dec into Jan keeps grids & holidayWorkedCells aligned
+const decEdited = structuredClone(dec.record);
+const sme0 = roster.find(m => m.role === 'SME');
+const nextCode = dec.record.grid[sme0.id]['2027-01-01'] === 'SLA' ? 'IA' : 'SLA';
+decEdited.grid[sme0.id]['2027-01-01'] = nextCode;
+const janWithHol = structuredClone(jan.record);
+janWithHol.holidays = { X: ['2027-01-01'] };
+const janShared = api.sharedBoundaryDates(2026, 11);
+assert.deepEqual(janShared, ['2027-01-01', '2027-01-02', '2027-01-03']);
+assert.equal(api.hasBoundaryDifference(decEdited, janWithHol, janShared, roster), true);
+const syncedJan = api.applyBoundaryCells(decEdited, janWithHol, janShared, roster, '2027-01-01T00:00:00Z');
+assert.equal(syncedJan.grid[sme0.id]['2027-01-01'], nextCode);
+assert.equal(syncedJan.metadata.holidayWorkedCells[sme0.id]['2027-01-01'], true);
+assert.equal(api.hasBoundaryDifference(decEdited, syncedJan, janShared, roster), false);
+
+// Inherited boundary conflicts already saved in Dec must not block regenerating Jan
+const decConflict = structuredClone(dec.record);
+decConflict.grid[weekendMember.id]['2026-12-31'] = 'IA';
+decConflict.grid[weekendMember.id]['2027-01-01'] = 'IA';
+const conflictCarry = api.computeCarryOver(roster, { '2026-12': decConflict }, 2027, 0);
+const janRegen = api.generateRota({
+  roster, days: jan.days, weekends: api.buildWeekendsForMonth(2027, 0),
+  holidays: {}, leaveRequests: [], carryOver: conflictCarry, preserveBoundaryCells: true,
+});
+const regenConflicts = api.weekendWeekViolations(janRegen.grid, jan.days, conflictCarry);
+assert.ok(regenConflicts.some(c => c.memberId === weekendMember.id && c.weekMon === '2026-12-28'));
+assert.equal(
+  regenConflicts.every(c => api.isPreservedBoundaryWeekConflict(c, janRegen.grid, jan.days, decConflict, undefined)),
+  true,
+  'Inherited boundary conflicts must be recognized as preserved from prior month'
+);
+assert.equal(
+  api.weekendWriteConflict(
+    { '2027-01': { ...jan.record, grid: janRegen.grid }, '2026-12': decConflict },
+    { '2027-01': jan.record, '2026-12': decConflict },
+    ['2027-01']
+  ),
+  undefined,
+  'Regenerated Jan inheriting Dec saved boundary conflict must not trigger changedWeekendViolations'
+);
+
+// Friday SME returning from leave must take SLA rather than sitting on plain IA behind a Mid
+const friRoster = [
+  { id: 's0', name: 'SME Keep', role: 'SME', location: 'X' },
+  { id: 's1', name: 'SME Fri', role: 'SME', location: 'X' },
+  { id: 'm0', name: 'Mid Only', role: 'Mid', location: 'X' },
+  { id: 'j0', name: 'Jun One', role: 'Junior', location: 'X' },
+  { id: 'j1', name: 'Jun Two', role: 'Junior', location: 'X' },
+  { id: 'j2', name: 'Jun Three', role: 'Junior', location: 'X' },
+];
+const friWeekDays = api.getMonthDays(2027, 0).filter(d => d.weekMonIso === '2027-01-04');
+const friOut = api.generateRota({
+  roster: friRoster,
+  days: friWeekDays,
+  weekends: [],
+  holidays: {},
+  leaveRequests: [
+    { id: 's1-off', memberId: 's1', type: 'CL', dates: ['2027-01-04', '2027-01-05', '2027-01-06', '2027-01-07'] },
+  ],
+});
+assert.equal(friOut.grid.s1['2027-01-08'], 'SLA', 'SME returning on Friday must take SLA instead of plain IA');
+assert.notEqual(friOut.grid.m0['2027-01-08'], 'SLA');
+
 console.log('Weekend limits and shared month-boundary regression tests passed.');

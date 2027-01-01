@@ -25,6 +25,14 @@ npm ci --prefix worker
 npm run dev
 ```
 
+To open the local server seeded read-only from live data (still backed by an isolated temporary local D1 database so zero writes touch production), run:
+
+```powershell
+npm run dev:live
+```
+
+When prompted in `npm run dev:live`, enter your live username and hidden password to pull both published months (`2026-12`) and private Drafts + Inputs (`2027-01`) read-only, or press Enter for public-only live data (`--public-only`), or pass `--backup="C:\path\to\backup.json"` using an exported JSON backup file.
+
 Open the local URL printed in the terminal. The terminal prints a temporary password for the test Super Admin, Sandeep. Confirm the roster shows **Test Member 1** and **Local QA** before making changes. The test credentials and sample data are created for each run.
 
 Stop with Ctrl+C. Restarting resets the temporary database and password. Restart after Worker changes. Keep the terminal and credentials private.
@@ -47,7 +55,12 @@ npx tsc --noEmit
 npm run build
 npm --prefix worker run typecheck
 npm --prefix worker test
+node tests/audit-worst-case-worker.mjs
+node tests/audit-weekend-boundaries.mjs
 node tests/audit-new-features.mjs
+node tests/audit-worst-case.mjs
+node tests/audit-morning-priority.mjs
+node tests/audit-schedule-properties.mjs
 node tests/audit-engine.mjs
 node tests/audit-rules.mjs
 node tests/audit-exports.mjs

@@ -92,21 +92,22 @@ Supported Roles: `Lead`, `SME`, `Mid`, `Junior`, `Sub Junior` (0 seeded), `New J
    - **`Lead`:** Fixed strictly to `IA` on non-holiday weekdays (`H` on city holidays); excluded from workable shift coverage, holiday credits, and weekends (Sat/Sun always blank).
    - **`New Joinee`:** Onboarding/shadowing only — fixed weekday `IA` (`H` on city holidays), never assigned `SLM`, `SLA`, `IML`, `IAL`, `STANDBY`, or weekends, excluded from workable coverage & holiday credits.
    - **`SME`:** **Mandatory >= 1 SME on every shift** (`IM` & `IA`, weekdays & weekends). `SLM` is strictly **`SME` only**.
-   - **`Mid`:** Regular shifts, Alerts (`IML`/`IAL`), and weekends. Eligible for **`SLA` only when** another `SME` is also in `IA` shift and enough Alert DBAs (`>= 2` non-Mid/remaining) remain free for `IML`/`IAL` (never `SLM`).
+   - **`Mid`:** Regular shifts, Alerts (`IML`/`IAL`), and weekends. Eligible for **`SLA` when** no non-weekend `SME` is free, another `SME` is in `IA` with sufficient Alert DBAs free (`>= 2`), or today's only free Afternoon `SME` leaves after `1` day ahead of an upcoming weekly `SME` gap while a continuous `Mid` (`>= 3` consecutive days) can anchor `SLA` across the week (never `SLM`).
    - **`Junior`:** Regular shifts, Alerts (`IML`/`IAL`), and weekends (`IM`, `IA`, `Gen`, `IML`, `IAL`).
    - **`Sub Junior`:** Eligible for weekday `IM`, `IA`, `IML`, `IAL` (never `SLM`/`SLA`), **never weekends or `STANDBY`** (Sat/Sun blank).
 
 2. **Weekday Shifts, Coverage & Continuity:**
-   - **Morning (`IM`):** Mandatory `SLM` + `IML` (`morningHeadcount` = `2` default, or `3` with `+IM`).
-   - **Afternoon (`IA`):** Mandatory `SLA` + `IAL` + **at least 2 plain `IA`** (target `4` workable DBAs excl. Lead & NJ). Under heavy leaves/holidays where fewer than `4` workable DBAs exist, IA headcount may bargain to `3` or `2` (`SLA+IAL`) with explicit flags in Coverage Check and Scheduling Notices.
-   - **Weekly Continuity:** Keep `SLM`, `SLA`, `IML`, `IAL` holders continuous Mon–Fri when available, rotating fairly by cumulative counts and Morning/Afternoon balance.
+   - **Morning (`IM`):** Mandatory `SLM` + `IML` (`morningHeadcount` = `2` default, configurable `2–6`).
+   - **Afternoon (`IA`):** Mandatory `SLA` + `IAL` (when target `>= 2`) + optional plain `IA` (least preference) targeting configured headcount (`afternoonHeadcount` = `4` default, configurable `1–8` excl. Lead & NJ). Under heavy leaves/holidays where non-weekend availability cannot fill plain `IA`, headcount may bargain down to **`0` plain `IA`** (`SLA+IAL` only) with explicit flags in Coverage Check, Flag Summary, and Scheduling Notices — never pulling Weekend DBAs into plain `IA`.
+   - **Weekly Continuity:** Prioritize **consecutive uninterrupted days** starting today (`3+` > `2` > `1`, ignoring scattered days after mid-week leave/CO gaps), preserve each DBA's same-week shift side (Morning vs Afternoon) when reassigning holders or balancing shifts, and rotate fairly by cumulative counts.
 
 3. **Weekend Rotation, Weekday Marker, Spacing & Recovery `CO`:**
    - **Modes:** `3` (`IM`, `IA`, `Gen` + `STANDBY`) vs `4` (`IM`, `IML`, `IA`, `IAL`).
    - **Weekend Eligibility & Spacing:** Target `1 every 2–3 weekends`, **no continuous weekends**, **no consecutive `STANDBY`**, avoid `STANDBY` right after working a weekend. Prefer DBAs free all 5 weekdays; at most 1 weekday off (`Monday` preferred > `Tuesday` > `Friday`) with **Wed & Thu mandatory available**; `>= 2` weekday offs or Wed/Thu unavailability defers to fallback only. Leave requested on Sat/Sun excludes that DBA cleanly without filling blank Sat/Sun cells. Under heavy leaves, fallback prioritizes DBAs with a **Monday holiday** paired with Mon–Tue `CO`.
    - **Weekday `Weekend` Marker:** Active weekend DBAs have Mon–Fri of that week marked `Weekend` (counted in `Total Shifts`; earns holiday credit if on a weekday city holiday without an off), do **not** get default `H`, and cannot hold weekday special roles. Any off/leave on their Mon–Fri is flagged.
    - **Staggered Next-Week `CO`:** Assign 2 consecutive `CO` days (`Mon–Tue`, `Tue–Wed`, `Wed–Thu`, or `Thu–Fri`) in the following week (crossing month boundaries via `carryOver`), or defer unplaced recovery days to `Pending CO` if the following week is packed with leaves.
-   - **Extreme No-Go Override Approval (`ExtremeOverrideModal`):** Under severe staffing gaps (>1 weekday off or missing mandatory Afternoon role), Weekend DBAs may be proposed for Afternoon-only roles (`SLA`, `IAL`, `IA`), **strictly blocked on Thursdays** and **never Morning weekday roles (`SLM`, `IML`, `IM`)**, requiring explicit Admin checkbox approval.
+   - **Extreme No-Go Override Approval (`ExtremeOverrideModal`):** Under severe staffing gaps where no non-weekend candidate exists, Weekend DBAs may be proposed **only** for missing mandatory Afternoon roles (`SLA` prioritizing `SME > Mid`; `IAL` prioritizing `Mid / Junior > SME` fallback; never plain `IA`), **strictly blocked on Thursdays** and **never Morning weekday roles (`SLM`, `IML`, `IM`)**, with a hard cap of `2` weekday duties per week including shared month boundaries.
+   - **Live Cross-Month Shared Boundary Sync (`boundarySync` & `weekendWeekRules`):** Editing shared month-end overflow dates (e.g., `Jan 1–3`) atomically synchronizes changes across adjacent generated months in D1 and previews newer adjacent edits live on Drafts with a one-click sync banner. Pre-existing conflicts inherited unchanged from an adjacent month's boundary week remain visible in notices without blocking Draft regeneration, while newly introduced conflicts remain strictly blocked.
 
 4. **Holidays, Auto Compensatory `H` & `Mixed (Auto)` Leave:**
    - **City Holiday Priority:** Cover shifts from non-holiday cities first; excess holiday-city staff receive `H` **only after** all mandatory roles and shift headcounts are satisfied. Any leave requested on a city holiday defaults to `H`.
@@ -131,7 +132,10 @@ Supported Roles: `Lead`, `SME`, `Mid`, `Junior`, `Sub Junior` (0 seeded), `New J
 - `src/types.ts` — Core domain types (`TeamMember`, `ShiftCode`, `LeaveRequest`, `WeekendConfig`, `MonthRecord`, `MemberStats`, `DayCoverage`, `MemberCarryOver`, `AccessConfig`, `FairnessAlert`, etc.)
 - `src/constants.ts` — Ordered `SEED_ROSTER`, `ROLES`, `LOCATIONS`, `SHIFT_STYLES`, `WEEKEND_SHIFT_STYLE_OVERRIDES`, `getShiftStyle`
 - `src/engine/scheduler.ts` — Deterministic constraint scheduler (`generateRota`)
-- `src/engine/stats.ts` — `computeMemberStats`, `computeDayCoverage`, `computeFairnessAlerts`
+- `src/engine/boundarySync.ts` — Bidirectional shared boundary diff & synchronization across adjacent months (`sharedBoundaryDates`, `changedBoundaryDates`, `applyBoundaryCells`)
+- `src/engine/weekendWeekRules.ts` — Protected weekend weekday limits, inherited boundary conflict preservation (`isPreservedBoundaryWeekConflict`, `changedWeekendViolations`)
+- `src/engine/morningRoleRules.ts` — Mandatory weekday Morning role (`SLM`/`IML`) validation
+- `src/engine/stats.ts` — `computeMemberStats`, `computeDayCoverage`, `computeFairnessAlerts`, `computeFlagSummary`
 - `src/engine/carryOver.ts` — Multi-month carry-over & spillover continuity (`computeCarryOver`)
 - `src/utils/dateUtils.ts` — Date ISO helpers, `getExtendedMonthDays`, `buildWeekendsForMonth`, `formatShortDate`
 - `src/utils/storage.ts` — Versioned `localStorage` cache persistence helpers
@@ -150,6 +154,6 @@ Supported Roles: `Lead`, `SME`, `Mid`, `Junior`, `Sub Junior` (0 seeded), `New J
 - `src/components/ExtremeOverrideModal.tsx` — Approval modal for Weekend weekday-off exceptions & Afternoon-only fallback proposals
 - `src/components/EmergencyUnpublishModal.tsx` — Password / PIN + reason-gated emergency unlock modal for Published months
 - `src/App.tsx` — Application state orchestration, cloud sync, edit buffers, audit logging, and modal wiring
-- `worker/src/index.ts`, `worker/schema.sql`, `worker/cloudflare.config.ts` — Cloudflare Workers + D1 live API backend with HMAC session auth, publish-only viewer filtering, access requests, and shared state storage
+- `worker/src/index.ts`, `worker/src/weekendValidation.ts`, `worker/schema.sql`, `worker/cloudflare.config.ts` — Multi-team Cloudflare Workers + D1 live API backend with HMAC session auth, publish-only viewer filtering, atomic shared-boundary month synchronization, version retention snapshots, access requests, and shared state storage
 - `vite.config.ts` — Vite + Tailwind v4 config (`base: './'` on production builds for subpath/GitHub Pages hosting)
 - `.github/workflows/deploy.yml` — Automated GitHub Actions build & GitHub Pages deployment on push to `main`

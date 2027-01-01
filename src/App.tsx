@@ -45,7 +45,21 @@ import { validateCredits, validateMonth, requestedCredits, findCreditIssues } fr
 import { computeCarryOver } from './engine/carryOver';
 import { generateRota } from './engine/scheduler';
 import { changedMorningRoleViolations } from './engine/morningRoleRules';
-import { canUseWeekendWeekdayRole, canWorkWeekend, changedWeekendViolations, protectedEndBoundary, weekendWeekViolations } from './engine/weekendWeekRules';
+import {
+  applyBoundaryCells,
+  boundaryRangeLabel,
+  changedBoundaryDates,
+  hasBoundaryDifference,
+  sharedBoundaryDates,
+} from './engine/boundarySync';
+import {
+  canUseWeekendWeekdayRole,
+  canWorkWeekend,
+  changedWeekendViolations,
+  isPreservedBoundaryWeekConflict,
+  protectedEndBoundary,
+  weekendWeekViolations,
+} from './engine/weekendWeekRules';
 import {
   changedShiftDates,
   computeDayCoverage,
@@ -672,19 +686,28 @@ export function App() {
           if (res?.updatedAt) {
             serverUpdatedAtRef.current[key] = res.updatedAt;
             setAllRecords((prev) => {
-              const cur = prev[targetMonthKey];
-              if (!cur || cur.updatedAt === res.updatedAt) return prev;
-              return {
-                ...prev,
-                [targetMonthKey]: { ...cur, updatedAt: res.updatedAt },
-              };
+              const nextMap = { ...prev };
+              const cur = nextMap[targetMonthKey];
+              if (cur && cur.updatedAt !== res.updatedAt) {
+                nextMap[targetMonthKey] = { ...cur, updatedAt: res.updatedAt };
+              }
+              if (res.syncedMonths) {
+                for (const [adjKey, adjInfo] of Object.entries(res.syncedMonths)) {
+                  serverUpdatedAtRef.current[`${teamId}|${adjKey}`] = adjInfo.updatedAt;
+                  const adjCur = nextMap[adjKey];
+                  if (adjCur) {
+                    nextMap[adjKey] = { ...adjCur, updatedAt: adjInfo.updatedAt };
+                  }
+                }
+              }
+              return nextMap;
             });
           }
           pendingRetryRef.current = null;
           setCanRetrySync(false);
           setSyncState('synced');
           setLastSync(new Date().toLocaleTimeString());
-          if (audit) {
+          if (audit || res?.syncedMonths) {
             const refreshed = await fetchCloudState(teamId).catch(() => null);
             if (refreshed && refreshed.activeTeam.id === activeTeamRef.current.id) {
               setAuditLog(refreshed.auditLog);
@@ -746,10 +769,53 @@ export function App() {
       ...updater(existing),
       updatedAt: new Date().toISOString(),
     };
-    setAllRecords((prev) => ({
-      ...prev,
-      [currentMonthKey]: updatedRec,
-    }));
+    const nextMonthDt = new Date(year, monthIndex + 1, 1);
+    const nextKey = toMonthKey(nextMonthDt.getFullYear(), nextMonthDt.getMonth());
+    setAllRecords((prev) => {
+      const nextState: Record<string, MonthRecord> = {
+        ...prev,
+        [currentMonthKey]: updatedRec,
+      };
+      if (updatedRec.hasGenerated) {
+        const nextSaved = nextState[nextKey];
+        const nextShared = sharedBoundaryDates(updatedRec.year, updatedRec.monthIndex);
+        const nextWritten = existing.hasGenerated
+          ? changedBoundaryDates(updatedRec, existing, nextShared, rosterRef.current)
+          : nextShared.filter((iso) => Object.values(updatedRec.grid ?? {}).some((row) => row?.[iso] !== undefined));
+        const nextToSync = nextSaved?.hasGenerated
+          ? changedBoundaryDates(updatedRec, nextSaved, nextWritten, rosterRef.current)
+          : [];
+        if (nextSaved && nextToSync.length > 0) {
+          nextState[nextKey] = applyBoundaryCells(
+            updatedRec,
+            nextSaved,
+            nextToSync,
+            rosterRef.current
+          );
+        }
+        const prevSaved = nextState[prevKey];
+        if (prevSaved?.hasGenerated) {
+          const prevShared = sharedBoundaryDates(prevSaved.year, prevSaved.monthIndex);
+          const isExplicitManual = auditOpts?.category === 'manual_edit';
+          const prevWritten = existing.hasGenerated
+            ? changedBoundaryDates(updatedRec, existing, prevShared, rosterRef.current)
+            : prevShared.filter((iso) => Object.values(updatedRec.grid ?? {}).some((row) => row?.[iso] !== undefined));
+          const prevToSync = changedBoundaryDates(updatedRec, prevSaved, prevWritten, rosterRef.current);
+          if (
+            prevToSync.length > 0 &&
+            (!prevSaved.isPublished || (Boolean(updatedRec.isPublished) && isExplicitManual))
+          ) {
+            nextState[prevKey] = applyBoundaryCells(
+              updatedRec,
+              prevSaved,
+              prevToSync,
+              rosterRef.current
+            );
+          }
+        }
+      }
+      return nextState;
+    });
     const cloudAudit: CloudAuditInput | undefined = auditOpts
       ? {
           action: auditOpts.action,
@@ -799,19 +865,44 @@ export function App() {
     return roster;
   }, [activeRecord.isPublished, activeRecord.rosterSnapshot, isEditMode, roster]);
 
-  // Displayed grid & metadata (uses draft buffers during Manual Edit mode)
-  const displayedGrid = isEditMode && draftGrid ? draftGrid : activeRecord.grid;
-  const displayedMetadata = useMemo(() => {
-    if (!isEditMode) return activeRecord.metadata;
+  const prevBoundaryState = useMemo(() => {
+    const prevRec = allRecords[prevMonthKey];
+    if (!prevRec?.hasGenerated || !activeRecord.hasGenerated) return null;
+    const sharedIsos = sharedBoundaryDates(prevRec.year, prevRec.monthIndex);
+    if (sharedIsos.length === 0) return null;
+    if (!hasBoundaryDifference(prevRec, activeRecord, sharedIsos, roster)) return null;
+    const autoPreview = !activeRecord.isPublished && prevRec.updatedAt > activeRecord.updatedAt;
     return {
-      holidayWorkedCells: activeRecord.metadata?.holidayWorkedCells ?? {},
+      prevRec,
+      sharedIsos,
+      rangeLabel: boundaryRangeLabel(sharedIsos),
+      autoPreview,
+    };
+  }, [allRecords, prevMonthKey, activeRecord, roster]);
+
+  const effectiveRecord = useMemo(() => {
+    if (!prevBoundaryState?.autoPreview) return activeRecord;
+    return applyBoundaryCells(
+      prevBoundaryState.prevRec,
+      activeRecord,
+      prevBoundaryState.sharedIsos,
+      displayedRoster
+    );
+  }, [prevBoundaryState, activeRecord, displayedRoster]);
+
+  // Displayed grid & metadata (uses draft buffers during Manual Edit mode)
+  const displayedGrid = isEditMode && draftGrid ? draftGrid : effectiveRecord.grid;
+  const displayedMetadata = useMemo(() => {
+    if (!isEditMode) return effectiveRecord.metadata;
+    return {
+      holidayWorkedCells: effectiveRecord.metadata?.holidayWorkedCells ?? {},
       redeemedCOCells: draftRedeemedCO,
       holidayRefCells: draftHolidayRef,
-      deferredWeekendPendingCO: activeRecord.metadata?.deferredWeekendPendingCO,
-      warnings: activeRecord.metadata?.warnings ?? [],
-      generatedAt: activeRecord.metadata?.generatedAt ?? new Date().toISOString(),
+      deferredWeekendPendingCO: effectiveRecord.metadata?.deferredWeekendPendingCO,
+      warnings: effectiveRecord.metadata?.warnings ?? [],
+      generatedAt: effectiveRecord.metadata?.generatedAt ?? new Date().toISOString(),
     };
-  }, [isEditMode, activeRecord.metadata, draftRedeemedCO, draftHolidayRef]);
+  }, [isEditMode, effectiveRecord.metadata, draftRedeemedCO, draftHolidayRef]);
 
   const stats = useMemo(
     () =>
@@ -1068,22 +1159,31 @@ export function App() {
     if (activeRecord.hasGenerated && !window.confirm('Regenerate the selected month? Shared weeks with generated adjacent months and carried recovery days remain protected.')) return;
     const nextDate = new Date(year, monthIndex + 1, 1);
     const nextRecord = allRecords[toMonthKey(nextDate.getFullYear(), nextDate.getMonth())];
+    const prevRecord = allRecords[prevMonthKey];
     const out = generateRota({
       roster,
       days,
-      holidays: activeRecord.holidays,
-      leaveRequests: activeRecord.leaveRequests,
-      weekends: activeRecord.weekends,
+      holidays: effectiveRecord.holidays,
+      leaveRequests: effectiveRecord.leaveRequests,
+      weekends: effectiveRecord.weekends,
       carryOver,
       preserveBoundaryCells: true,
-      protectedEndBoundary: protectedEndBoundary(days, activeRecord, nextRecord),
+      protectedEndBoundary: protectedEndBoundary(days, effectiveRecord, nextRecord),
       morningHeadcount: activeMorningHeadcount,
       afternoonHeadcount: activeAfternoonHeadcount,
     });
-    const conflicts = weekendWeekViolations(out.grid, days, carryOver);
-    if (conflicts.length) {
+    const allConflicts = weekendWeekViolations(out.grid, days, carryOver);
+    const blockingConflicts = allConflicts.filter(
+      (c) => !isPreservedBoundaryWeekConflict(c, out.grid, days, prevRecord, nextRecord)
+    );
+    if (blockingConflicts.length) {
       window.alert('Generation was stopped because a protected shared week conflicts with weekend duty. Review the adjacent months before generating.');
       return;
+    }
+    if (allConflicts.length > blockingConflicts.length) {
+      setSyncNotice(
+        `Generated rota. Shared boundary week retains an existing weekend conflict from adjacent month — review Notices / Flag Summary.`
+      );
     }
     updateActiveRecord(
       (rec) => ({
@@ -1183,9 +1283,9 @@ export function App() {
                   row[wdIso] = 'Weekend';
                 }
               }
-              // Grant 2 Pending CO only when recovery falls inside this month (month-end weekends get Week-1 CO via carryOver)
-              const touchesMonthEnd = sat <= lastMonthDayIso && sun >= lastMonthDayIso;
-              if (!touchesMonthEnd) {
+              // Grant 2 Pending CO only when recovery falls inside this month (next week's Monday <= month end)
+              const recoveryWeekInMonth = addDaysIso(sat, 2) <= lastMonthDayIso;
+              if (recoveryWeekInMonth) {
                 nextDeferred[p.memberId] = (nextDeferred[p.memberId] ?? 0) + 2;
               }
             }
@@ -1272,15 +1372,25 @@ export function App() {
     const firstPubBy = activeRecord.firstPublishedBy ?? actor;
     const isFirstPublish = !activeRecord.firstPublishedAt;
     updateActiveRecord(
-      (rec) => ({
-        ...rec,
-        isPublished: true,
-        firstPublishedAt: rec.firstPublishedAt ?? nowIso,
-        firstPublishedBy: rec.firstPublishedBy ?? actor,
-        rosterSnapshot: roster.map((m) => ({ ...m })),
-        publishedAt: nowIso,
-        publishedBy: actor,
-      }),
+      (rec) => {
+        const synced = prevBoundaryState?.autoPreview
+          ? applyBoundaryCells(
+              prevBoundaryState.prevRec,
+              rec,
+              prevBoundaryState.sharedIsos,
+              rosterRef.current
+            )
+          : rec;
+        return {
+          ...synced,
+          isPublished: true,
+          firstPublishedAt: synced.firstPublishedAt ?? nowIso,
+          firstPublishedBy: synced.firstPublishedBy ?? actor,
+          rosterSnapshot: roster.map((m) => ({ ...m })),
+          publishedAt: nowIso,
+          publishedBy: actor,
+        };
+      },
       {
         action: isFirstPublish
           ? `FIRST PUBLISH: Published ${MONTH_NAMES[monthIndex]} ${year} rota (locked)`
@@ -1380,15 +1490,28 @@ export function App() {
     );
   };
 
+  const handleSyncBoundaryFromPrev = () => {
+    if (!canEditCurrentTeam || activeRecord.isPublished || !prevBoundaryState) return;
+    const { prevRec, sharedIsos, rangeLabel } = prevBoundaryState;
+    updateActiveRecord(
+      (rec) => applyBoundaryCells(prevRec, rec, sharedIsos, displayedRoster),
+      {
+        action: `Synced shared boundary (${rangeLabel}) from ${MONTH_NAMES[prevRec.monthIndex]} ${prevRec.year}`,
+        category: 'other',
+      }
+    );
+    setSyncNotice(`Synced shared dates (${rangeLabel}) into ${MONTH_NAMES[monthIndex]} ${year}.`);
+  };
+
   const handleToggleEditMode = () => {
     if (!canEditCurrentTeam || !activeRecord.hasGenerated) return;
     const clonedGrid: RotaGrid = {};
     const clonedRedeemed: Record<string, Record<string, boolean>> = {};
     const clonedHolRef: Record<string, Record<string, string>> = {};
     for (const m of displayedRoster) {
-      clonedGrid[m.id] = { ...(activeRecord.grid[m.id] ?? {}) };
-      clonedRedeemed[m.id] = { ...(activeRecord.metadata?.redeemedCOCells?.[m.id] ?? {}) };
-      clonedHolRef[m.id] = { ...(activeRecord.metadata?.holidayRefCells?.[m.id] ?? {}) };
+      clonedGrid[m.id] = { ...(effectiveRecord.grid[m.id] ?? {}) };
+      clonedRedeemed[m.id] = { ...(effectiveRecord.metadata?.redeemedCOCells?.[m.id] ?? {}) };
+      clonedHolRef[m.id] = { ...(effectiveRecord.metadata?.holidayRefCells?.[m.id] ?? {}) };
     }
     setDraftGrid(clonedGrid);
     setDraftRedeemedCO(clonedRedeemed);
@@ -1401,10 +1524,10 @@ export function App() {
   const handleSaveManualEdits = (reason?: string) => {
     if (!canEditCurrentTeam || !draftGrid) return;
     const candidate: MonthRecord = {
-      ...activeRecord, grid: draftGrid, metadata: displayedMetadata,
+      ...effectiveRecord, grid: draftGrid, metadata: displayedMetadata,
       rosterSnapshot: displayedRoster, hasGenerated: true,
     };
-    const invalidMorningRoles = changedMorningRoleViolations(draftGrid, displayedRoster, activeRecord.grid);
+    const invalidMorningRoles = changedMorningRoleViolations(draftGrid, displayedRoster, effectiveRecord.grid);
     const morningRoleIssues = invalidMorningRoles.map(v => {
       const member = displayedRoster.find(m => m.id === v.memberId);
       const memberLabel = member ? `${member.name} (${member.role})` : v.memberId;
@@ -1414,7 +1537,7 @@ export function App() {
     });
     const currentConflicts = weekendWeekViolations(draftGrid, days, carryOver).filter(({ memberId, weekMon }) =>
       days.some(d => d.weekMonIso === weekMon &&
-        (draftGrid[memberId]?.[d.iso] ?? '') !== (activeRecord.grid[memberId]?.[d.iso] ?? ''))
+        (draftGrid[memberId]?.[d.iso] ?? '') !== (effectiveRecord.grid[memberId]?.[d.iso] ?? ''))
     );
     const nextMonthDt = new Date(year, monthIndex + 1, 1);
     const nextRec = allRecords[toMonthKey(nextMonthDt.getFullYear(), nextMonthDt.getMonth())];
@@ -1638,9 +1761,9 @@ export function App() {
       monthIndex,
       roster: displayedRoster,
       days,
-      grid: activeRecord.grid,
+      grid: effectiveRecord.grid,
       holidays: activeRecord.holidays,
-      holidayRefCells: activeRecord.metadata?.holidayRefCells,
+      holidayRefCells: effectiveRecord.metadata?.holidayRefCells,
       stats,
       coverage,
       });
@@ -1658,9 +1781,9 @@ export function App() {
       monthIndex,
       roster: displayedRoster,
       days,
-      grid: activeRecord.grid,
+      grid: effectiveRecord.grid,
       holidays: activeRecord.holidays,
-      holidayRefCells: activeRecord.metadata?.holidayRefCells,
+      holidayRefCells: effectiveRecord.metadata?.holidayRefCells,
       stats,
       coverage,
     });
@@ -2495,9 +2618,9 @@ export function App() {
             onChangeMonthYear={handleChangeMonthYear}
             roster={displayedRoster}
             days={days}
-            grid={activeRecord.grid}
+            grid={effectiveRecord.grid}
             holidays={activeRecord.holidays}
-            holidayRefCells={activeRecord.metadata?.holidayRefCells}
+            holidayRefCells={effectiveRecord.metadata?.holidayRefCells}
             leaveRequests={activeRecord.leaveRequests}
             stats={stats}
             hasGenerated={activeRecord.hasGenerated}
@@ -2657,6 +2780,47 @@ export function App() {
 
             {activeTab === 'grid' && (
               <>
+                {prevBoundaryState && (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-xs text-sky-950"
+                  >
+                    <span>
+                      {prevBoundaryState.autoPreview ? (
+                        <>
+                          <strong>Synced boundary preview:</strong> Shared dates{' '}
+                          <code>{prevBoundaryState.rangeLabel}</code> show newer updates from{' '}
+                          <strong>
+                            {MONTH_NAMES[prevBoundaryState.prevRec.monthIndex]}{' '}
+                            {prevBoundaryState.prevRec.year}
+                          </strong>
+                          .
+                        </>
+                      ) : (
+                        <>
+                          <strong>Shared boundary mismatch:</strong> Dates{' '}
+                          <code>{prevBoundaryState.rangeLabel}</code> differ from{' '}
+                          <strong>
+                            {MONTH_NAMES[prevBoundaryState.prevRec.monthIndex]}{' '}
+                            {prevBoundaryState.prevRec.year}
+                          </strong>
+                          .
+                        </>
+                      )}
+                    </span>
+                    {canEditCurrentTeam && !activeRecord.isPublished && (
+                      <button
+                        type="button"
+                        onClick={handleSyncBoundaryFromPrev}
+                        className="rounded-md bg-sky-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-800"
+                      >
+                        {prevBoundaryState.autoPreview
+                          ? `Save synced ${prevBoundaryState.rangeLabel} to Draft`
+                          : `Pull from ${MONTH_NAMES[prevBoundaryState.prevRec.monthIndex]}`}
+                      </button>
+                    )}
+                  </div>
+                )}
                 {canEditCurrentTeam && activeRecord.manualSaveOverride && (
                   <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
                     Manual save exception acknowledged by {activeRecord.manualSaveOverride.acknowledgedBy}. Review History &amp; Audit for details.

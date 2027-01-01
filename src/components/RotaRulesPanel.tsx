@@ -48,8 +48,11 @@ export const RotaRulesPanel: React.FC = () => {
             <li>
               <strong>Mid:</strong> Rotates regular shifts, Alerts (<code>IML</code> /{' '}
               <code>IAL</code>), and weekends. After filling <code>SLM</code> and <code>IML</code>,
-              the scheduler gives an available Mid <code>SLA</code> before asking a weekend DBA
-              if no weekday SME is free. Missing SME coverage still raises a warning.
+              the scheduler assigns an available Mid to <code>SLA</code> before proposing a Weekend
+              DBA when no non-weekend SME is free — or anchors <code>SLA</code> for the full week
+              when today&apos;s only free SME leaves after 1 day ahead of an upcoming SME shortage
+              (keeping that SME in Afternoon <code>IA</code> on day 1 and preserving &ge; 2 primary
+              Alert DBAs). Missing SME coverage still raises a warning.
             </li>
             <li>
               <strong>Junior:</strong> Rotates regular shifts, Alerts (<code>IML</code> /{' '}
@@ -81,20 +84,25 @@ export const RotaRulesPanel: React.FC = () => {
             <li>
               <strong>Afternoon (<code>IA</code>):</strong> Mandatory <code>SLA</code> (SME, or
               conditional Mid) + <code>IAL</code> (Mid / Junior / Sub Junior; rare SME fallback when
-              size ≥ 2) + remaining plain <code>IA</code>. Default target is <strong>4</strong>{' '}
-              workable DBAs (excluding Lead &amp; New Joinee), configurable <code>1–8</code> per
-              team or month.
+              size &ge; 2) + optional plain <code>IA</code> (least preference) to help meet the
+              configured ticket-handling target (default <strong>4</strong> workable DBAs excluding
+              Lead &amp; New Joinee; configurable <code>1&ndash;8</code> per team or month).
             </li>
             <li>
-              <strong>Exception Bargaining:</strong> Under heavy leaves/holidays where fewer than 4
-              workable DBAs remain for Afternoon, <code>IA</code> headcount may drop to 3 (1{' '}
-              <code>IA</code>) or 2 (<code>SLA + IAL</code>) and is explicitly flagged in Coverage
+              <strong>Exception Bargaining:</strong> Other roles (<code>SLM</code>,{' '}
+              <code>IML</code>, <code>SLA</code>, <code>IAL</code>) are mandatory; plain{' '}
+              <code>IA</code> is not mandatory. We try to maintain the configured count (e.g. 2,
+              3, or 4) when non-weekend staff are free, and under heavy leaves/availability gaps
+              plain <code>IA</code> bargains down to <strong>0</strong> (<code>SLA + IAL</code> only)
+              without pulling Weekend DBAs into plain <code>IA</code>; gaps are flagged in Coverage
               Check and <strong>Flag Summary</strong>.
             </li>
             <li>
               <strong>Weekly Continuity &amp; Shift Totals:</strong> <code>SLM</code>,{' '}
-              <code>SLA</code>, <code>IML</code>, and <code>IAL</code> holders stay continuous
-              Mon–Fri across each week when available, rotating fairly by cumulative counts and
+              <code>SLA</code>, <code>IML</code>, and <code>IAL</code> holders prioritize{' '}
+              <strong>consecutive uninterrupted days</strong> from today (ahead of scattered
+              post-leave availability), preserve each DBA&apos;s shift side (Morning vs Afternoon)
+              within the same week whenever possible, and rotate fairly by cumulative counts and
               Morning/Afternoon balance. Active shifts plus weekday <code>Weekend</code> roles
               all count toward <code>Total Shifts</code>.
             </li>
@@ -119,9 +127,12 @@ export const RotaRulesPanel: React.FC = () => {
             </li>
             <li>
               <strong>Weekday <code>Weekend</code> Status:</strong> Active weekend DBAs normally have
-              Mon–Fri marked <code>Weekend</code> and cannot hold any weekday Morning role. Prefer
-              zero weekday shift roles. One afternoon role is a rare exception and two is the hard
-              weekly maximum. Any off or leave on their Mon–Fri is flagged.
+              Mon&ndash;Fri marked <code>Weekend</code> and cannot hold any weekday Morning role. Prefer
+              zero weekday shift roles. At most two non-Thursday mandatory afternoon exceptions (
+              <code>SLA</code> preferring <code>SME</code> before <code>Mid</code>, or{' '}
+              <code>IAL</code> preferring <code>Mid / Junior</code> before <code>SME</code> fallback;
+              never plain <code>IA</code>) may be proposed when no non-weekend candidate exists. Any
+              off or leave on their Mon&ndash;Fri is flagged.
             </li>
             <li>
               <strong>Weekend Spacing &amp; Weekday-Off Exclusion:</strong> Target{' '}
@@ -134,10 +145,13 @@ export const RotaRulesPanel: React.FC = () => {
               city holiday (paired with Mon–Tue <code>CO</code>).
             </li>
             <li>
-              <strong>Month-End Spillover &amp; Boundary Continuity:</strong> Months ending
+              <strong>Month-End Spillover &amp; Shared Boundary Sync:</strong> Months ending
               mid-week extend through Sunday (<code>Mon–Sun</code> boundary week). Assigned shifts and
               recovery <code>CO</code> from a straddling boundary week (e.g., <code>Dec 28 – Jan 3</code>)
-              carry seamlessly into the next month without breaking the week mid-way or double-counting totals.
+              carry smoothly into the next month without breaking the week mid-way or double-counting
+              totals. Edits to shared boundary dates synchronize across adjacent generated months, and
+              regeneration preserves pre-existing boundary conflicts from the adjacent month as
+              visible notices without blocking Draft generation.
             </li>
             <li>
               <strong>Manual overrides.</strong> Weekend DBAs cannot work weekday mornings in the same

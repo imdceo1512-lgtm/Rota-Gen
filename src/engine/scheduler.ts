@@ -1436,6 +1436,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         if (preservedBoundaryWeekdayIsos.has(wdIso)) {
           if (grid[m.id][wdIso] === 'Weekend') {
             counters[m.id].totalShifts++;
+            monthCounters[m.id].totalShifts++;
             if (isHolidayForMember(wdIso, m, holidays)) {
               holidayWorkedCells[m.id][wdIso] = true;
               counters[m.id].holidayShifts++;
@@ -1621,6 +1622,9 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
             const bNeedIm = mcb.imShifts === 0 && mcb.iaShifts >= 3 ? 1 : 0;
             if (aNeedIm !== bNeedIm) return bNeedIm - aNeedIm;
           }
+          const aFlip = priorWeekShiftSide(a.id) && priorWeekShiftSide(a.id) !== side ? 1 : 0;
+          const bFlip = priorWeekShiftSide(b.id) && priorWeekShiftSide(b.id) !== side ? 1 : 0;
+          if (aFlip !== bFlip) return aFlip - bFlip;
           const sideDiff = blendedBias(a, side) - blendedBias(b, side);
           if (Math.abs(sideDiff) > 0.001) return sideDiff;
           if (mca.totalShifts !== mcb.totalShifts) return mca.totalShifts - mcb.totalShifts;
@@ -1686,37 +1690,87 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       return null;
     };
 
-    // Count how many remaining weekdays (today..Fri) of this week a member is actually free
-    // so we pick weekly SLM/SLA/IML/IAL holders who stay continuous across the whole week!
-    const remainingFreeDaysInWeek = (member: TeamMember): number => {
-      let free = 0;
+    // Count consecutive free weekdays (starting today) without a mid-week leave/holiday break
+    // so multi-day unbroken availability (e.g. Mon-Wed) always outranks 1-day-before-leave availability.
+    const consecutiveFreeDaysInWeek = (member: TeamMember): number => {
+      let run = 0;
       for (let offset = 0; offset < 5; offset++) {
         const wdIso = addDaysIso(day.weekMonIso, offset);
         if (wdIso < day.iso) continue;
         const dObj = dayByIso.get(wdIso);
         if (!dObj || dObj.isWeekend) continue;
         if (grid[member.id]?.[wdIso] === '' && !isHolidayForMember(wdIso, member, holidays)) {
-          free++;
+          run++;
+        } else {
+          break;
         }
       }
-      return free;
+      return run;
     };
 
-    // Availability tier keeps 3-5 day weeks in the same continuity bucket so fairness counts govern weekly rotation
+    const priorWeekShiftSide = (memberId: string): 'IM' | 'IA' | null => {
+      let lastSide: 'IM' | 'IA' | null = null;
+      for (let offset = 0; offset < 5; offset++) {
+        const wdIso = addDaysIso(day.weekMonIso, offset);
+        if (wdIso >= day.iso) break;
+        const code = grid[memberId]?.[wdIso] ?? '';
+        if (isMorningShift(code)) lastSide = 'IM';
+        else if (isAfternoonShift(code)) lastSide = 'IA';
+      }
+      return lastSide;
+    };
+
+    // Availability tier keeps 3+ consecutive free days in top tier, then 2 consecutive, then 1
     const availTier = (member: TeamMember): number => {
-      const free = remainingFreeDaysInWeek(member);
+      const free = consecutiveFreeDaysInWeek(member);
       if (free >= 3) return 2;
       if (free === 2) return 1;
       return 0;
     };
 
+    const hasSmeFutureGapInWeek = () =>
+      [1, 2, 3, 4].some((offset) => {
+        const wdIso = addDaysIso(day.weekMonIso, offset);
+        if (wdIso <= day.iso || !dayByIso.get(wdIso)) return false;
+        const freeSmes = nonLeadRoster.filter(
+          (s) =>
+            s.role === 'SME' &&
+            !thisWeekWeekendIds.has(s.id) &&
+            grid[s.id]?.[wdIso] === '' &&
+            !isHolidayForMember(wdIso, s, holidays)
+        ).length;
+        return freeSmes <= 1;
+      });
+
+    let preferContinuousMidForSla = false;
+
     const byFewestSL = (targetSide: 'IM' | 'IA') => (a: TeamMember, b: TeamMember) => {
-      // Strictly prefer SME over Mid before carryover/continuity so Mid never steals SLA from available SMEs
-      const ra = a.role === 'SME' ? 0 : 1;
-      const rb = b.role === 'SME' ? 0 : 1;
+      // Strictly prefer SME over Mid before carryover/continuity, except when only a 1-day SME exists today
+      // and a continuous Mid must anchor weekly SLA through an upcoming SME shortage.
+      const rankSL = (m: TeamMember) => {
+        if (
+          targetSide === 'IA' &&
+          preferContinuousMidForSla &&
+          m.role === 'Mid' &&
+          consecutiveFreeDaysInWeek(m) >= 3
+        ) {
+          return 0;
+        }
+        if (m.role === 'SME') {
+          return targetSide === 'IA' && preferContinuousMidForSla && consecutiveFreeDaysInWeek(m) < 2
+            ? 1
+            : 0;
+        }
+        return 2;
+      };
+      const ra = rankSL(a);
+      const rb = rankSL(b);
       if (ra !== rb) return ra - rb;
       const tierDiff = availTier(b) - availTier(a);
       if (tierDiff !== 0) return tierDiff;
+      const aFlip = priorWeekShiftSide(a.id) && priorWeekShiftSide(a.id) !== targetSide ? 1 : 0;
+      const bFlip = priorWeekShiftSide(b.id) && priorWeekShiftSide(b.id) !== targetSide ? 1 : 0;
+      if (aFlip !== bFlip) return aFlip - bFlip;
       const mca = monthCounters[a.id];
       const mcb = monthCounters[b.id];
       if (targetSide === 'IM') {
@@ -1729,7 +1783,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       if (Math.abs(aEffSL - bEffSL) > 0.001) return aEffSL - bEffSL;
       const sideBias = blendedBias(a, targetSide) - blendedBias(b, targetSide);
       if (Math.abs(sideBias) > 0.001) return sideBias;
-      return remainingFreeDaysInWeek(b) - remainingFreeDaysInWeek(a);
+      return consecutiveFreeDaysInWeek(b) - consecutiveFreeDaysInWeek(a);
     };
     const byFewestAlerts = (targetSide: 'IM' | 'IA') => (a: TeamMember, b: TeamMember) => {
       // Strictly prefer Mid / Junior / Sub Junior; SME is rare fallback only
@@ -1738,6 +1792,9 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       if (aPrimaryRank !== bPrimaryRank) return aPrimaryRank - bPrimaryRank;
       const tierDiff = availTier(b) - availTier(a);
       if (tierDiff !== 0) return tierDiff;
+      const aFlip = priorWeekShiftSide(a.id) && priorWeekShiftSide(a.id) !== targetSide ? 1 : 0;
+      const bFlip = priorWeekShiftSide(b.id) && priorWeekShiftSide(b.id) !== targetSide ? 1 : 0;
+      if (aFlip !== bFlip) return aFlip - bFlip;
       const mca = monthCounters[a.id];
       const mcb = monthCounters[b.id];
       // Ensure nobody eligible ends the month with 0 Morning shifts while peers already hold Morning shifts
@@ -1753,7 +1810,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       if (Math.abs(aEffAl - bEffAl) > 0.001) return aEffAl - bEffAl;
       const sideBias = blendedBias(a, targetSide) - blendedBias(b, targetSide);
       if (Math.abs(sideBias) > 0.001) return sideBias;
-      return remainingFreeDaysInWeek(b) - remainingFreeDaysInWeek(a);
+      return consecutiveFreeDaysInWeek(b) - consecutiveFreeDaysInWeek(a);
     };
 
     // Morning roles take priority over all afternoon assignments.
@@ -1791,14 +1848,34 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     const hasFreeNonWeekendSmeForIa = available.some(
       (m) => canHoldWeekdaySpecialRole(m) && !assignedIds.has(m.id) && m.role === 'SME'
     );
+    const hasMultiDayFreeSmeForIa = available.some(
+      (m) =>
+        canHoldWeekdaySpecialRole(m) &&
+        !assignedIds.has(m.id) &&
+        m.role === 'SME' &&
+        consecutiveFreeDaysInWeek(m) >= 2
+    );
     const alertPoolForIml = (nonHolidayAvailable.length > 0 ? nonHolidayAvailable : holidayAvailable).filter(
       (m) =>
         canHoldWeekdaySpecialRole(m) &&
         !assignedIds.has(m.id) &&
         (m.role === 'Junior' || m.role === 'Sub Junior')
     );
+    const weekHasAfternoonSmeGap = hasSmeFutureGapInWeek();
+    preferContinuousMidForSla =
+      !holders.SLA &&
+      !hasMultiDayFreeSmeForIa &&
+      weekHasAfternoonSmeGap &&
+      alertPoolForIml.length >= 2 &&
+      nonHolidayAvailable.some(
+        (m) =>
+          canHoldWeekdaySpecialRole(m) &&
+          !assignedIds.has(m.id) &&
+          m.role === 'Mid' &&
+          consecutiveFreeDaysInWeek(m) >= 3
+      );
     const preserveMidForSla =
-      !hasFreeNonWeekendSmeForIa &&
+      (!hasFreeNonWeekendSmeForIa || preferContinuousMidForSla) &&
       available.some((m) => canHoldWeekdaySpecialRole(m) && !assignedIds.has(m.id) && m.role === 'Mid') &&
       alertPoolForIml.length > 0;
     const sortForIml = (a: TeamMember, b: TeamMember) => {
@@ -1858,9 +1935,17 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
 
     // Afternoon holders may use staff left after the mandatory Morning roles.
     const prevSlaRole = holders.SLA ? memberById.get(holders.SLA)?.role : undefined;
+    const remainingWeekdaysInWeek = [0, 1, 2, 3, 4].filter((offset) => {
+      const wdIso = addDaysIso(day.weekMonIso, offset);
+      return wdIso >= day.iso && Boolean(dayByIso.get(wdIso));
+    }).length;
+    const minFreeForSlaTakeover = Math.max(1, Math.min(2, remainingWeekdaysInWeek));
     const anyFreeSmeForSla = nonHolidayAvailable.some(
       (x) => canHoldWeekdaySpecialRole(x) && !assignedIds.has(x.id) &&
-        x.role === 'SME' && remainingFreeDaysInWeek(x) >= 2
+        x.role === 'SME' &&
+        (preferContinuousMidForSla
+          ? consecutiveFreeDaysInWeek(x) >= 2
+          : consecutiveFreeDaysInWeek(x) >= minFreeForSlaTakeover)
     );
     const otherAlertsIfReusingMid = nonHolidayAvailable.filter(
       (x) => canHoldWeekdaySpecialRole(x) && !assignedIds.has(x.id) &&
@@ -1929,7 +2014,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         (m) =>
           canHoldWeekdaySpecialRole(m) &&
           (m.role === 'SME' ||
-            (m.role === 'Mid' && canMidTakeSLA && remainingFreeDaysInWeek(m) >= 3)) &&
+            (m.role === 'Mid' && canMidTakeSLA && consecutiveFreeDaysInWeek(m) >= 3)) &&
           m.id !== ialCandidate?.id
       );
       const unassignedMidPool = canMidTakeSLA
@@ -1938,7 +2023,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
               canHoldWeekdaySpecialRole(m) &&
               !assignedIds.has(m.id) &&
               m.role === 'Mid' &&
-              remainingFreeDaysInWeek(m) >= 3
+              consecutiveFreeDaysInWeek(m) >= 3
           )
         : [];
       const combinedPool = [...inIaPool, ...unassignedMidPool].sort(byFewestSL('IA'));
@@ -2021,6 +2106,9 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       slmCandidate &&
       slaCandidate &&
       slaCandidate.role === 'SME' &&
+      availTier(slmCandidate) === availTier(slaCandidate) &&
+      priorWeekShiftSide(slmCandidate.id) !== 'IA' &&
+      priorWeekShiftSide(slaCandidate.id) !== 'IM' &&
       isHolidayForMember(day.iso, slmCandidate, holidays) ===
         isHolidayForMember(day.iso, slaCandidate, holidays)
     ) {
@@ -2050,6 +2138,9 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       !reusedIal &&
       imlCandidate &&
       ialCandidate &&
+      availTier(imlCandidate) === availTier(ialCandidate) &&
+      priorWeekShiftSide(imlCandidate.id) !== 'IA' &&
+      priorWeekShiftSide(ialCandidate.id) !== 'IM' &&
       isHolidayForMember(day.iso, imlCandidate, holidays) ===
         isHolidayForMember(day.iso, ialCandidate, holidays)
     ) {
@@ -2138,9 +2229,8 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
     // Weekend DBAs can NEVER be assigned Morning weekday roles (SLM, IML, IM) even in extreme cases.
     const usedOverrideIds = new Set<string>();
     const proposeWeekendOverride = (
-      missingRole: 'SLA' | 'IAL' | 'IA',
-      preferRoles: Array<'SME' | 'Mid' | 'Junior'>,
-      customReason?: string
+      missingRole: 'SLA' | 'IAL',
+      preferRoles: Array<'SME' | 'Mid' | 'Junior'>
     ): TeamMember | null => {
       if (day.dow === 4) {
         warnings.push({
@@ -2162,26 +2252,26 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
             preferRoles.includes(m.role as 'SME' | 'Mid' | 'Junior')
         )
         .sort((a, b) => {
+          // Respect role eligibility priority (e.g. Mid/Junior for IAL before SME; SME before Mid for SLA)
+          // while staying within the <= 2 weekly duty limit.
+          const ra = preferRoles.indexOf(a.role as 'SME' | 'Mid' | 'Junior');
+          const rb = preferRoles.indexOf(b.role as 'SME' | 'Mid' | 'Junior');
+          if (ra !== rb) return ra - rb;
           const count = (m: TeamMember) => new Set([
             ...Object.keys(weekdayRoleAssignments(grid, m.id, day.weekMonIso, carryOver?.[m.id]?.prevBoundaryWeekdayRoles)),
             ...(reservedWeekdayOverrides.get(reservationKey(m.id)) ?? []),
           ]).size;
           const load = count(a) - count(b);
           if (load !== 0) return load;
-          const ra = preferRoles.indexOf(a.role as 'SME' | 'Mid' | 'Junior');
-          const rb = preferRoles.indexOf(b.role as 'SME' | 'Mid' | 'Junior');
-          if (ra !== rb) return ra - rb;
           return a.name.localeCompare(b.name);
         });
       const pick = candidates[0];
       if (!pick) {
-        if (missingRole !== 'IA') {
-          warnings.push({
-            dateIso: day.iso,
-            message: `${day.shortLabel}: ${missingRole} unfilled (no eligible non-weekend or weekend candidate).`,
-            severity: 'warning',
-          });
-        }
+        warnings.push({
+          dateIso: day.iso,
+          message: `${day.shortLabel}: ${missingRole} unfilled (no eligible non-weekend or weekend candidate).`,
+          severity: 'warning',
+        });
         return null;
       }
       usedOverrideIds.add(pick.id);
@@ -2198,9 +2288,7 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
         memberName: pick.name,
         memberLocation: pick.location,
         memberRole: pick.role,
-        reason:
-          customReason ??
-          `No eligible non-weekend DBA available for mandatory ${missingRole}.`,
+        reason: `No eligible non-weekend DBA available for mandatory ${missingRole}.`,
       });
       return pick;
     };
@@ -2221,39 +2309,14 @@ export function generateRota(input: GenerateRotaInput): GenerateRotaOutput {
       });
     }
 
-    const slaProposed = !slaCandidate
-      ? proposeWeekendOverride('SLA', iaHasSMEOnShift ? ['SME', 'Mid'] : ['SME'])
-      : null;
-    const ialProposed =
-      afternoonHeadcount >= 2 && !ialCandidate
-        ? proposeWeekendOverride('IAL', ['Mid', 'Junior', 'SME'])
-        : null;
-
-    // Also propose Weekend DBA for Afternoon (IA) SME or minimum headcount gap when >1 person is on weekday offs
-    const weekdayOffCount = nonLeadRoster.filter((m) => {
-      const c = grid[m.id][day.iso];
-      return c === 'CO' || c === 'CL' || c === 'FL' || c === 'SL';
-    }).length;
-
-    if (weekdayOffCount > 1) {
-      const iaProjectedCount =
-        iaAssigned.length + (slaProposed ? 1 : 0) + (ialProposed ? 1 : 0);
-      const iaHasSme =
-        iaAssigned.some((m) => m.role === 'SME') || slaProposed?.role === 'SME' || ialProposed?.role === 'SME';
-      if (!iaHasSme) {
-        proposeWeekendOverride(
-          'IA',
-          ['SME'],
-          `>1 DBA on weekday off (${weekdayOffCount}) — Weekend SME proposed for IA SME coverage.`
-        );
-      } else if (iaProjectedCount < Math.min(2, afternoonHeadcount)) {
-        proposeWeekendOverride(
-          'IA',
-          ['SME', 'Mid', 'Junior'],
-          `>1 DBA on weekday off (${weekdayOffCount}) — Weekend DBA proposed for IA headcount.`
-        );
-      }
+    if (!slaCandidate) {
+      proposeWeekendOverride('SLA', iaHasSMEOnShift ? ['SME', 'Mid'] : ['SME']);
     }
+    if (afternoonHeadcount >= 2 && !ialCandidate) {
+      proposeWeekendOverride('IAL', ['Mid', 'Junior', 'SME']);
+    }
+    // Plain 'IA' is non-mandatory (least preference): when non-weekend staff are scarce, plain IA
+    // may bargain down to 0 (keeping SLA + IAL) without pulling Weekend DBAs into plain IA.
 
     // Commit shift codes for this day
     const commitSide = (

@@ -598,8 +598,9 @@ async function browserRun(label, exe) {
       await setFormValue('select[aria-label="Bulk shift code"]','SL');
       await click('Apply to selected cells');
       await click('Exit selection');
-      await saveManual(); await sleep(1100);
-      const saved=await readMonth();
+      const beforeSave=await readMonth();
+      await saveManual();
+      const saved=await waitFor(async()=>{const r=await readMonth();return r.updatedAt!==beforeSave.updatedAt?r:false;},'bulk select manual save');
       const selected=[...gridCells,cardCell];
       if(selected.some(c=>saved.grid[c.memberId]?.[c.dateIso]!=='SL'))throw Error('Selected cells were not saved');
       await click('Manual Edit'); await click('Select multiple cells');
@@ -616,8 +617,8 @@ async function browserRun(label, exe) {
       const old=await readMonth();
       await page.eval("document.querySelector('td.cursor-pointer').click()");await sleep(300);
       await page.eval("document.querySelector('button[title=\"Sick Leave\"]').click()");await sleep(300);
-      await saveManual();await sleep(1100);
-      const rec=await readMonth();
+      await saveManual();
+      const rec=await waitFor(async()=>{const r=await readMonth();return r.updatedAt!==old.updatedAt?r:false;},'published cell manual save');
       const changed=Object.keys(rec.grid).flatMap(id=>Object.keys(rec.grid[id]).filter(d=>rec.grid[id][d]!==old.grid[id][d]).map(d=>rec.grid[id][d]));
       const audit=await db.prepare("SELECT is_post_publish AS post, actor_role, details FROM rota_audit_log WHERE category='manual_edit' AND month_key=? ORDER BY timestamp DESC LIMIT 1").bind(key).first();
       if(changed.join()!=='SL'||audit?.post!==1||audit.actor_role!=='super_admin'||!audit.details?.includes('→ SL')||!rec.isPublished)throw Error(JSON.stringify({changed,audit}));

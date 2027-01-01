@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "node worker/test/local-qa.mjs",
+    "dev:live": "node worker/test/local-qa.mjs --live",
     "build": "vite build",
     "preview": "node worker/test/local-qa.mjs --preview"
   },

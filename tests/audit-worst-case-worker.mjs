@@ -178,6 +178,32 @@ try {
     assert.ok(after.auditLog.some(row=>row.details?.some(line=>line.includes(reason))));
     return {saved:true,priorAudit:true};
   });
+  await check('Editing shared boundary overflow syncs to adjacent month and lets Draft regeneration inherit saved conflicts',async()=>{
+    const beforeAll=await state();
+    const marRec=structuredClone(beforeAll.months['2027-03']);
+    // 2027-03 ends Wed Mar 31, so 2027-04-01..04 are shared overflow cells with 2027-04
+    marRec.grid.m7['2027-04-01']='SL';
+    marRec.grid.m4['2027-04-01']='IA'; // Thursday + weekend duty override on 2027-04-03/04
+    const marSave=await put(marRec,{manualSaveReason:'Sync boundary and Thursday override test'});
+    assert.equal(marSave.status,200);
+    assert.ok(marSave.body.syncedMonths?.['2027-04']?.updatedAt);
+    const midAll=await state();
+    assert.equal(midAll.months['2027-04'].grid.m7['2027-04-01'],'SL');
+    assert.equal(midAll.months['2027-04'].grid.m4['2027-04-01'],'IA');
+    assert.ok(midAll.auditLog.some(row=>row.monthKey==='2027-04'&&row.action.includes('Synced shared boundary')));
+    // Unpublish 2027-04 to Draft and verify regenerating it (with m4 inheriting the already-saved boundary conflict) saves 200
+    const unpub=await request('months/2027-04/unpublish','POST',{pin:pass,reason:'Prepare draft regen check',expectedUpdatedAt:midAll.months['2027-04'].updatedAt});
+    assert.equal(unpub.status,200);
+    const aprDraft=structuredClone((await state()).months['2027-04']);
+    aprDraft.grid.m4['2027-04-02']='Weekend'; // unchanged valid cell on non-conflict day; inherited conflict remains on 2027-04-01
+    const aprRegen=await request('months/2027-04','PUT',{
+      record:aprDraft,
+      expectedUpdatedAt:aprDraft.updatedAt,
+      audit:{category:'generate',action:'Regenerated 2027-04 preserving shared boundary'},
+    });
+    assert.equal(aprRegen.status,200);
+    return {syncedNext:true,regenInheritedConflictAllowed:true};
+  });
   const db=await worker.getD1Database('DB');
   assert.equal((await db.prepare('PRAGMA quick_check').first()).quick_check,'ok');
   await mkdir('audit-results',{recursive:true});

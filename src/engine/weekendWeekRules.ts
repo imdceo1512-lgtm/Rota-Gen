@@ -121,7 +121,7 @@ export function weekendWeekViolations(
   return found;
 }
 
-/** Keep unchanged legacy conflicts readable while rejecting new conflicting edits. */
+/** Keep unchanged or inherited boundary conflicts readable while rejecting new conflicting edits. */
 export function changedWeekendViolations(
   record: MonthRecord, previousMonth?: MonthRecord, savedRecord?: MonthRecord, savedPreviousMonth?: MonthRecord | null
 ): WeekendViolation[] {
@@ -131,10 +131,73 @@ export function changedWeekendViolations(
     record.year, record.monthIndex);
   const oldIssues = new Set(savedRecord ? weekendWeekViolations(savedRecord.grid, extended, oldCarry)
     .map(v => `${v.memberId}|${v.weekMon}`) : []);
-  return weekendWeekViolations(record.grid, extended, carry).filter(({ memberId, weekMon }) =>
-    !savedRecord || !oldIssues.has(`${memberId}|${weekMon}`) ||
-    JSON.stringify(carry[memberId] ?? {}) !== JSON.stringify(oldCarry[memberId] ?? {}) ||
-    extended.some(d => d.weekMonIso === weekMon &&
-      (record.grid[memberId]?.[d.iso] ?? '') !== (savedRecord.grid[memberId]?.[d.iso] ?? ''))
+  const firstWeek = extended[0]?.weekMonIso;
+  const prevSavedExtended = savedPreviousMonth?.hasGenerated
+    ? getExtendedMonthDays(savedPreviousMonth.year, savedPreviousMonth.monthIndex)
+    : [];
+  const prevSavedIssues = new Set(
+    savedPreviousMonth?.hasGenerated
+      ? weekendWeekViolations(savedPreviousMonth.grid, prevSavedExtended).map(v => `${v.memberId}|${v.weekMon}`)
+      : []
   );
+  const matchesSavedPreviousBoundary = (memberId: string, weekMon: string): boolean => {
+    if (!firstWeek || weekMon !== firstWeek || !savedPreviousMonth?.hasGenerated || !previousMonth?.hasGenerated) {
+      return false;
+    }
+    if (!prevSavedIssues.has(`${memberId}|${weekMon}`)) return false;
+    const prevOverlapWeekDays = prevSavedExtended.filter(
+      d => d.weekMonIso === weekMon && extended.some(ed => ed.iso === d.iso)
+    );
+    return (
+      prevOverlapWeekDays.length > 0 &&
+      prevOverlapWeekDays.every(
+        d =>
+          (record.grid[memberId]?.[d.iso] ?? '') === (savedPreviousMonth.grid[memberId]?.[d.iso] ?? '') &&
+          (previousMonth.grid[memberId]?.[d.iso] ?? '') === (savedPreviousMonth.grid[memberId]?.[d.iso] ?? '')
+      )
+    );
+  };
+  return weekendWeekViolations(record.grid, extended, carry).filter(({ memberId, weekMon }) => {
+    if (matchesSavedPreviousBoundary(memberId, weekMon)) return false;
+    return (
+      !savedRecord || !oldIssues.has(`${memberId}|${weekMon}`) ||
+      JSON.stringify(carry[memberId] ?? {}) !== JSON.stringify(oldCarry[memberId] ?? {}) ||
+      extended.some(d => d.weekMonIso === weekMon &&
+        (record.grid[memberId]?.[d.iso] ?? '') !== (savedRecord.grid[memberId]?.[d.iso] ?? ''))
+    );
+  });
+}
+
+/** True when a post-generation conflict belongs strictly to an adjacent month's preserved boundary week. */
+export function isPreservedBoundaryWeekConflict(
+  violation: WeekendViolation,
+  generatedGrid: RotaGrid,
+  days: DayInfo[],
+  prevRecord?: MonthRecord,
+  nextRecord?: MonthRecord
+): boolean {
+  const { memberId, weekMon } = violation;
+  const firstWeek = days[0]?.weekMonIso;
+  if (firstWeek && weekMon === firstWeek && prevRecord?.hasGenerated) {
+    const prevExt = getExtendedMonthDays(prevRecord.year, prevRecord.monthIndex);
+    const prevConflicts = weekendWeekViolations(prevRecord.grid, prevExt);
+    if (prevConflicts.some(c => c.memberId === memberId && c.weekMon === weekMon)) {
+      const sharedDays = prevExt.filter(d => d.weekMonIso === weekMon && days.some(ed => ed.iso === d.iso));
+      if (sharedDays.every(d => (generatedGrid[memberId]?.[d.iso] ?? '') === (prevRecord.grid[memberId]?.[d.iso] ?? ''))) {
+        return true;
+      }
+    }
+  }
+  const firstOverflow = days.find(d => d.isOverflow);
+  if (firstOverflow && weekMon === firstOverflow.weekMonIso && nextRecord?.hasGenerated) {
+    const nextExt = getExtendedMonthDays(nextRecord.year, nextRecord.monthIndex);
+    const nextOverflowWeekDays = days.filter(d => d.isOverflow && d.weekMonIso === weekMon);
+    if (
+      nextExt.some(d => d.weekMonIso === weekMon) &&
+      nextOverflowWeekDays.every(d => (generatedGrid[memberId]?.[d.iso] ?? '') === (nextRecord.grid[memberId]?.[d.iso] ?? ''))
+    ) {
+      return true;
+    }
+  }
+  return false;
 }

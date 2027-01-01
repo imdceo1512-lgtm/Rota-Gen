@@ -8,7 +8,8 @@ import type { MonthRecord, TeamMember } from "../../src/types";
 import { changedMorningRoleViolations } from "../../src/engine/morningRoleRules";
 import { changedShiftDates, computeDayCoverage } from "../../src/engine/stats";
 import { getExtendedMonthDays } from "../../src/utils/dateUtils";
-import { weekendWriteConflict, weekendWriteConflicts } from './weekendValidation';
+import { applyBoundaryCells, boundaryRangeLabel, changedBoundaryDates, sharedBoundaryDates } from "../../src/engine/boundarySync";
+import { adjacentMonth, weekendWriteConflict, weekendWriteConflicts } from './weekendValidation';
 
 type AdminRole = "super_admin" | "admin" | "editor";
 
@@ -2172,8 +2173,18 @@ export default {
 
 				const [members, saved] = await Promise.all([
 					env.DB.prepare("SELECT id, name, role, location FROM rota_roster WHERE team_id = ?").bind(teamId).all<TeamMember>(),
-					env.DB.prepare("SELECT month_key, payload FROM rota_months WHERE team_id = ?").bind(teamId).all<{month_key:string; payload:string}>(),
+					env.DB.prepare("SELECT month_key, updated_at, is_published, first_published_at, first_published_by, published_at, published_by, payload FROM rota_months WHERE team_id = ?").bind(teamId).all<{
+						month_key: string;
+						updated_at: string;
+						is_published: number;
+						first_published_at: string | null;
+						first_published_by: string | null;
+						published_at: string | null;
+						published_by: string | null;
+						payload: string;
+					}>(),
 				]);
+				const savedRowByKey = new Map(saved.results.map(r => [r.month_key, r]));
 				const month = { ...rec, manualSaveOverride: undefined } as unknown as MonthRecord;
 				validateMonth(monthKey, month, members.results);
 				const history = Object.fromEntries(saved.results.map(r => [r.month_key, JSON.parse(r.payload) as MonthRecord]));
@@ -2260,15 +2271,100 @@ export default {
 				const action = publishing ? (existing?.first_published_at ? "RE-PUBLISHED " : "FIRST PUBLISH ") + monthKey :
 					publishedEdit ? "Manual edit to published rota " + monthKey :
 					category === "generate" ? "Generated draft " + monthKey : "Saved draft " + monthKey;
-				const [, result] = await env.DB.batch([
-					snapshotMonth(env.DB, teamId, monthKey, body.expectedUpdatedAt ?? "", null), write, buildAuditInsert(env.DB, {
-					teamId, actor: sessionUser.name, actorRole: sessionUser.role, monthKey, action, category,
-					isPostPublish: !!existing?.first_published_at || publishedEdit, details, onlyAfterChange: true,
-				}), snapshotMonth(env.DB, teamId, monthKey, nowIso, sessionUser.name),
+				const batchStmts: D1PreparedStatement[] = [
+					snapshotMonth(env.DB, teamId, monthKey, body.expectedUpdatedAt ?? "", null),
+					write,
+					buildAuditInsert(env.DB, {
+						teamId, actor: sessionUser.name, actorRole: sessionUser.role, monthKey, action, category,
+						isPostPublish: !!existing?.first_published_at || publishedEdit, details, onlyAfterChange: true,
+					}),
+					snapshotMonth(env.DB, teamId, monthKey, nowIso, sessionUser.name),
 					pruneVersions(env.DB, new Date(), teamId, { monthKey, updatedAt: nowIso }),
-				]);
-				if (!result.meta.changes) throw new ClientError("Concurrent change. Review the latest rota.", 409);
-				return jsonResponse(request, allowedOrigin, { ok: true, updatedAt: nowIso });
+				];
+				const primaryWriteIdx = 1;
+				const adjWriteIndices: number[] = [];
+				const syncedMonths: Record<string, { updatedAt: string }> = {};
+
+				const enqueueAdjacentBoundarySync = (adjKey: string, sharedIsos: string[]) => {
+					const adjRow = savedRowByKey.get(adjKey);
+					const adjSaved = savedHistory[adjKey];
+					if (!adjRow || !adjSaved?.hasGenerated || !month.hasGenerated || !sharedIsos.length) return;
+					const storedRecord = stored as unknown as MonthRecord;
+					const datesWrittenByRequest = previousMonth?.hasGenerated
+						? changedBoundaryDates(storedRecord, previousMonth, sharedIsos, members.results)
+						: sharedIsos.filter((iso) => Object.values(storedRecord.grid ?? {}).some((row) => row?.[iso] !== undefined));
+					const datesToSync = changedBoundaryDates(
+						storedRecord,
+						adjSaved,
+						datesWrittenByRequest,
+						members.results
+					);
+					if (!datesToSync.length) return;
+					const adjNowIso = new Date(Math.max(Date.now(), Date.parse(adjRow.updated_at) + 1, Date.parse(nowIso) + 1)).toISOString();
+					const syncedAdj = applyBoundaryCells(
+						storedRecord,
+						adjSaved,
+						datesToSync,
+						members.results,
+						adjNowIso
+					);
+					validateMonth(adjKey, syncedAdj, members.results);
+					const adjDetails = monthChanges(adjSaved, syncedAdj, members.results);
+					batchStmts.push(
+						snapshotMonth(env.DB, teamId, adjKey, adjRow.updated_at, null),
+						env.DB.prepare("UPDATE rota_months SET year=?,month_index=?,is_published=?,first_published_at=?,first_published_by=?,published_at=?,published_by=?,updated_at=?,payload=? WHERE team_id=? AND month_key=? AND updated_at=?")
+							.bind(
+								syncedAdj.year,
+								syncedAdj.monthIndex,
+								adjRow.is_published,
+								adjRow.first_published_at,
+								adjRow.first_published_by,
+								adjRow.published_at,
+								adjRow.published_by,
+								adjNowIso,
+								JSON.stringify(syncedAdj),
+								teamId,
+								adjKey,
+								adjRow.updated_at
+							),
+						buildAuditInsert(env.DB, {
+							teamId,
+							actor: sessionUser.name,
+							actorRole: sessionUser.role,
+							monthKey: adjKey,
+							action: `Synced shared boundary (${boundaryRangeLabel(datesToSync)}) from ${monthKey}`,
+							category: category === "manual_edit" ? "manual_edit" : "other",
+							isPostPublish: Boolean(adjRow.first_published_at || adjRow.is_published),
+							details: adjDetails,
+							onlyAfterChange: true,
+						}),
+						snapshotMonth(env.DB, teamId, adjKey, adjNowIso, sessionUser.name),
+						pruneVersions(env.DB, new Date(), teamId, { monthKey: adjKey, updatedAt: adjNowIso })
+					);
+					adjWriteIndices.push(batchStmts.length - 4);
+					syncedMonths[adjKey] = { updatedAt: adjNowIso };
+				};
+
+				// Forward sync overflow boundary cells (e.g. Jan 1–3 edited in Dec -> update Jan)
+				enqueueAdjacentBoundarySync(adjacentMonth(monthKey, 1), sharedBoundaryDates(stored.year, stored.monthIndex));
+
+				// Reverse sync shared opening cells back to previous month when Draft or explicitly edited post-publish
+				const prevKey = adjacentMonth(monthKey, -1);
+				const prevRow = savedRowByKey.get(prevKey);
+				const prevSaved = savedHistory[prevKey];
+				if (prevRow && prevSaved?.hasGenerated && (prevRow.is_published === 0 || (Boolean(stored.isPublished) && isManualReviewSave))) {
+					enqueueAdjacentBoundarySync(prevKey, sharedBoundaryDates(prevSaved.year, prevSaved.monthIndex));
+				}
+
+				const batchResults = await env.DB.batch(batchStmts);
+				if (!batchResults[primaryWriteIdx]?.meta.changes || adjWriteIndices.some(i => !batchResults[i]?.meta.changes)) {
+					throw new ClientError("Concurrent change. Review the latest rota.", 409);
+				}
+				return jsonResponse(request, allowedOrigin, {
+					ok: true,
+					updatedAt: nowIso,
+					...(Object.keys(syncedMonths).length ? { syncedMonths } : {}),
+				});
 			}
 
 			if (monthMatch && request.method === "DELETE") {

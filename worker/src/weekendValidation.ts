@@ -1,7 +1,7 @@
 import type { MonthRecord } from '../../src/types';
 import { changedWeekendViolations, type WeekendViolation } from '../../src/engine/weekendWeekRules';
 
-function adjacentMonth(key: string, offset: number): string {
+export function adjacentMonth(key: string, offset: number): string {
   const [year, month] = key.split('-').map(Number);
   return new Date(Date.UTC(year, month - 1 + offset, 1)).toISOString().slice(0, 7);
 }
