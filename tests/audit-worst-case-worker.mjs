@@ -314,6 +314,35 @@ try {
     assert.equal(after.auditLog.length,before.auditLog.length+3);
     return {commits:1,months:3,auditEntries:3};
   });
+  await check('Approving a mirrored CO in a draft cannot authorize publication without earned credit',async()=>{
+    const key='2027-10', prior='2027-09', iso='2027-10-01';
+    const draft=structuredClone((await state()).months[key]);
+    draft.grid.m7[iso]='CO';
+    const noReason=await put(draft);
+    assert.equal(noReason.status,400);
+    assert.match(noReason.body.error,/no earned weekend comp-off/);
+    const approved=await put(draft,{manualSaveReason:reason});
+    assert.equal(approved.status,200);
+    const saved=await state();
+    for(const k of [prior,key]) assert.equal(saved.months[k].grid.m7[iso],'CO');
+    const publish=record=>put({...record,isPublished:true},{
+      audit:{category:'publish',action:'Publish'},acknowledgeCoverage:true
+    });
+    const blocked=await publish(saved.months[key]);
+    assert.equal(blocked.status,400);
+    assert.match(blocked.body.error,/no earned weekend comp-off/);
+    assert.equal((await state(false)).months[key],undefined);
+    const after=await state();
+    assert.deepEqual(after.months,saved.months);
+    assert.equal(after.auditLog.length,saved.auditLog.length);
+    const corrected=structuredClone(after.months[key]);
+    corrected.grid.m7[iso]='CL';
+    assert.equal((await put(corrected)).status,200);
+    assert.equal((await publish((await state()).months[key])).status,200);
+    const publicState=await state(false);
+    for(const k of [prior,key]) assert.equal(publicState.months[k].grid.m7[iso],'CL');
+    return {overrideSaved:true,publishBlocked:true,correctionPublished:true};
+  });
   const db=await worker.getD1Database('DB');
   assert.equal((await db.prepare('PRAGMA quick_check').first()).quick_check,'ok');
   await mkdir('audit-results',{recursive:true});

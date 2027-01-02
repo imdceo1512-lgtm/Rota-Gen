@@ -767,23 +767,20 @@ function getWeekRecoveryQuota(
 ): { workedPriorWeekend: boolean; quota: number } {
   const prevSat = addDaysIso(weekMonIso, -2);
   const prevSun = addDaysIso(weekMonIso, -1);
-  const firstRecoveryWeekMon =
-    days.length > 0 ? addDaysIso(days[0].weekMonIso, days[0].isSunday ? 7 : 0) : '';
   const carry = carryOver?.[memberId];
-
-  const workedInGrid =
-    isActiveWorkingShift(grid[memberId]?.[prevSat] ?? '') ||
-    isActiveWorkingShift(grid[memberId]?.[prevSun] ?? '');
-  const workedInPrevGrid =
-    isActiveWorkingShift(previousMonthGrid?.[memberId]?.[prevSat] ?? '') ||
-    isActiveWorkingShift(previousMonthGrid?.[memberId]?.[prevSun] ?? '');
-  const workedInCarry =
+  // A mirrored CO records time off, never proof of work. Prefer actual duty
+  // cells (including an explicit blank) to the previous month's overlap.
+  const sat = grid[memberId]?.[prevSat] ?? previousMonthGrid?.[memberId]?.[prevSat];
+  const sun = grid[memberId]?.[prevSun] ?? previousMonthGrid?.[memberId]?.[prevSun];
+  const first = days[0];
+  const splitWeekend = first?.iso === prevSun;
+  const workedInCarry = (sat == null || sun == null) && (
     carry?.lastWeekendSatIso === prevSat ||
-    Boolean(carry?.prevBoundaryWeekendWorked && weekMonIso === days[0]?.weekMonIso) ||
-    Boolean(carry?.workedFinalWeekendOfPrevMonth && weekMonIso === firstRecoveryWeekMon) ||
-    Boolean(carry?.prevSpilloverCODates?.some((d) => getWeekMondayIso(d) === weekMonIso));
-
-  const workedPriorWeekend = workedInGrid || workedInPrevGrid || workedInCarry;
+    (splitWeekend && sat == null && carry?.prevBoundaryWeekendWorked) ||
+    ((first?.iso === weekMonIso || splitWeekend) && carry?.workedFinalWeekendOfPrevMonth)
+  );
+  const workedPriorWeekend = isActiveWorkingShift(sat ?? '') ||
+    isActiveWorkingShift(sun ?? '') || Boolean(workedInCarry);
   if (!workedPriorWeekend) return { workedPriorWeekend: false, quota: 0 };
 
   let usedInPrevMonth = 0;

@@ -481,3 +481,52 @@ console.log('Lead manual case-by-case override coverage & Flag Summary tests pas
   );
 }
 console.log('Unbacked CO & Pending CO Flag Summary regression tests passed.');
+
+// A CO copied to an adjacent month must never create its own entitlement.
+{
+  const member = roster[0], id = member.id;
+  let checks = 0;
+  for (let month = 0; month < 12; month++) {
+    const days = api.getExtendedMonthDays(2027, month);
+    const { iso, dow, weekMonIso } = days[0];
+    if (dow < 2 || dow > 5) continue;
+    const sat = api.addDaysIso(weekMonIso, -2), sun = api.addDaysIso(sat, 1);
+    const monthKey = sat.slice(0, 7);
+    for (const shift of ['', 'STANDBY', 'IA', 'Gen']) for (const mirrored of [false, true]) {
+      const worked = shift === 'IA' || shift === 'Gen';
+      const row = { [sat]: shift, [sun]: shift, ...(mirrored ? { [iso]: 'CO' } : {}) };
+      const previous = { monthKey, year: Number(sat.slice(0, 4)), monthIndex: Number(sat.slice(5, 7)) - 1,
+        hasGenerated: true, grid: { [id]: row }, holidays: {}, weekends: [], leaveRequests: [], metadata: null };
+      const carryOver = api.computeCarryOver([member], { [monthKey]: previous }, 2027, month);
+      const input = { member, roster: [member], dateIso: iso, days, carryOver,
+        grid: { [id]: { [iso]: 'CO' } }, previousMonthGrid: previous.grid };
+      const status = api.getMemberCOStatusForDate(input);
+      assert.equal(status.workedPriorWeekend, worked, iso);
+      assert.equal(status.weekendQuota, worked ? 2 : 0, iso);
+      assert.equal(api.findUnbackedCOCells(input).length, worked ? 0 : 1, iso);
+      assert.equal(api.getMemberCOStatusForDate({ ...input, previousMonthGrid: null }).workedPriorWeekend, worked);
+      checks++;
+    }
+  }
+  assert.equal(checks, 56);
+
+  // January 1 is Friday. Two December recovery days consume the full allowance.
+  const first = '2027-01-01';
+  const used = { member, roster: [member], days: api.getExtendedMonthDays(2027, 0), dateIso: first,
+    grid: { [id]: { [first]: 'CO' } }, previousMonthGrid: { [id]: {
+      '2026-12-26': 'IM', '2026-12-28': 'CO', '2026-12-29': 'CO', [first]: 'CO',
+    } } };
+  assert.equal(api.getMemberCOStatusForDate(used).weekendQuota, 0);
+  assert.deepEqual(api.findUnbackedCOCells(used).map(c => c.dateIso), [first]);
+  const redeemed = { ...used, previousMonthRedeemed: { [id]: { '2026-12-29': true } } };
+  assert.equal(api.getMemberCOStatusForDate(redeemed).weekendQuota, 1);
+  assert.deepEqual(api.findUnbackedCOCells(redeemed), []);
+
+  // Saturday, October 31 supports recovery starting Monday, November 2 only.
+  const split = { member, days: api.getExtendedMonthDays(2026, 10), grid: { [id]: {} },
+    carryOver: { [id]: { prevBoundaryWeekendWorked: true } } };
+  for (const [dateIso, expected] of [['2026-11-01', 0], ['2026-11-02', 2], ['2026-11-09', 0]]) {
+    assert.equal(api.getMemberCOStatusForDate({ ...split, dateIso }).weekendQuota, expected);
+  }
+  console.log('Cross-month CO duty, standby, mirroring, redemption and split-weekend tests passed.', checks);
+}
